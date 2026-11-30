@@ -1,7 +1,7 @@
 (function (root) {
   'use strict';
 
-  const endpoint = 'https://telemetry.audiox.wklab.net/v1/batches';
+  const endpoint = 'https://telemetry.axdsp.com/v1/batches';
   const description = 'Help improve AudioX by sharing one summary every 10 seconds: firmware and Pi model, ' +
     'device counts by category, configured/enabled effect counts by type, soundboard/MIDI/scene usage counts, ' +
     'sample rate, block size, X-runs, observed audio activity, CPU usage and temperature. ' +
@@ -9,13 +9,13 @@
     'scripts or logs are sent. A persistent random installation ID lets reports from this installation ' +
     'be grouped across restarts. It is not derived from hardware or network identifiers; reports are ' +
     'pseudonymous, not anonymous. Disabling telemetry deletes this ID; enabling it again creates a new one. ' +
-    'Daily aggregate statistics will be PUBLIC at https://telemetry.audiox.wklab.net/. ' +
+    'Daily aggregate statistics will be PUBLIC at https://telemetry.axdsp.com/. ' +
     'The public dashboard excludes installation IDs and raw reports, but with few participants even daily ' +
     'totals can reveal individual activity. There is no minimum participant count. ' +
     'Opting out cannot recall uploaded reports or copies of published statistics. ' +
     'Cloudflare sees your connection IP. Up to 8,640 points are stored on this device. ' +
     'When this WebUI is open and at least 100 points are pending, all queued points are sent to ' +
-    'telemetry.audiox.wklab.net. Raw reports expire after 30 days. You can disable this and clear pending ' +
+    'telemetry.axdsp.com. Raw reports expire after 30 days. You can disable this and clear pending ' +
     'data on the System page. Telemetry is optional and off until you enable it.';
 
   function createRelay({ deviceRequest, request, onStatus = () => {}, onUnknown = () => {}, now = Date.now }) {

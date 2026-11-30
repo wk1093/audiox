@@ -88,7 +88,7 @@ without a page reload. Short sessions can accumulate across reboots.
 Browser background throttling, suspension and lack of internet can delay upload.
 
 The browser sends HTTPS directly to
-`https://telemetry.audiox.wklab.net/v1/batches`, then acknowledges that exact batch
+`https://telemetry.axdsp.com/v1/batches`, then acknowledges that exact batch
 to the Pi only after receiving a matching collector receipt. Failed uploads
 retain the queue and back off from one minute to one hour. Retried requests or
 multiple browser tabs are deduplicated by point ID in the database. Opt-out is
@@ -126,7 +126,7 @@ accept the public-reporting notice before reports can be uploaded.
 The collector source is in
 [`tools/telemetry/`](https://github.com/wk1093/audiox/tree/main/tools/telemetry). It uses
 a Worker, one D1 database, and a Worker Custom Domain. Your registrar can remain
-elsewhere: what matters is that **wklab.net is an active zone in your Cloudflare
+elsewhere: what matters is that **axdsp.com is an active zone in your Cloudflare
 account**, with its assigned Cloudflare nameservers.
 
 These are operator steps; AudioX does not deploy infrastructure automatically.
@@ -147,7 +147,7 @@ npx wrangler login
 npx wrangler whoami
 ```
 
-The browser login must select the account containing the active `wklab.net` zone.
+The browser login must select the account containing the active `axdsp.com` zone.
 No domain transfer, home server, router change, or port forwarding is needed.
 
 ### 2. Create and initialize D1
@@ -173,7 +173,7 @@ The checked-in configuration already declares:
 
 ```json
 "routes": [
-  { "pattern": "telemetry.audiox.wklab.net", "custom_domain": true }
+  { "pattern": "telemetry.axdsp.com", "custom_domain": true }
 ]
 ```
 
@@ -187,13 +187,13 @@ npm run deploy
 
 Cloudflare creates/manages the Custom Domain DNS record and certificate.
 In **Workers & Pages > audiox-telemetry > Settings > Domains & Routes**, verify
-`telemetry.audiox.wklab.net` is active, including certificate provisioning.
+`telemetry.axdsp.com` is active, including certificate provisioning.
 This is a Worker **Custom Domain**, not a route to an existing origin server.
 If adding it through the dashboard instead, use **Add > Custom Domain**.
 See [Cloudflare Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/).
 
 ```sh
-curl --fail --show-error https://telemetry.audiox.wklab.net/health
+curl --fail --show-error https://telemetry.axdsp.com/health
 ```
 
 Expected: `{"service":"audiox-telemetry","schema":3}`. Wait for DNS/certificate
@@ -207,7 +207,7 @@ precomputed aggregate JSON. Raw database browsing stays inside your Cloudflare a
 
 ```sh
 curl --include --request OPTIONS \
-  https://telemetry.audiox.wklab.net/v1/batches \
+  https://telemetry.axdsp.com/v1/batches \
   --header 'Origin: http://audiox.local' \
   --header 'Access-Control-Request-Method: POST' \
   --header 'Access-Control-Request-Headers: content-type'
@@ -307,7 +307,7 @@ dashboard needs its own authenticated read path; do not expose D1 publicly.
 
 ## Public graphs and aggregate API
 
-After deployment, visit `https://telemetry.audiox.wklab.net/`. The same Worker
+After deployment, visit `https://telemetry.axdsp.com/`. The same Worker
 serves bundled static assets; no separate Pages project, chart CDN, public D1
 credential, or browser database access is needed. The dashboard renders SVG
 charts, bar charts and a daily table, including an explicit empty/error state.
@@ -354,7 +354,7 @@ There is intentionally no public refresh/admin endpoint.
 Apply migrations before deploy, then wait for the hourly cron at minute 17:
 
 ```sh
-curl --fail https://telemetry.audiox.wklab.net/api/public/summary
+curl --fail https://telemetry.axdsp.com/api/public/summary
 ```
 
 The response contains `format`, `updated_at`, and 30 `days`. Before any renewed

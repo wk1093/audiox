@@ -62,12 +62,15 @@ The device's DNS server answers:
 - `audiox.lan`
 - `audiox.local`
 - `audiox.wklab.net`
+- `ui.axdsp.com`
+- `control.axdsp.com`
+- `my.axdsp.com`
 
 All map to the device's default USB address. Requests for unrelated names are refused rather than forwarded upstream. Whether the host falls back to another DNS server is host-dependent; AudioX does not resolve the public internet for it.
 
 Some hosts never query this DNS server because a VPN, another adapter, or a router using the same `lan` domain wins. That is why the independent mDNS responder exists. Include `http://`; a browser may interpret a bare `audiox` as a search.
 
-### `http://audiox.wklab.net/`
+### `http://ui.axdsp.com/`
 
 This fallback name has a public DNS record pointing at `172.31.73.1`; the device's own DNS also answers it. It can help when a VPN intercepts `.local`, but public DNS lookup may need internet if the host does not ask AudioX.
 
@@ -128,6 +131,6 @@ This is a build-time setting, not a System-page field:
 2. Update `root/etc/dnsmasq.conf` to match: host record, DHCP pool/subnet, and advertised DNS address.
 3. Rebuild and validate with `make test-dnsmasq-config`; the build checks consistency.
 4. Update host static profiles and upload targets. `PI_HOST` defaults to the configured device address, but an existing device still uses its currently installed address.
-5. Remember that the public `audiox.wklab.net` record still points at the default address; it will not follow your private build's new subnet.
+5. Remember that the public `ui.axdsp.com` record still points at the default address; it will not follow your private build's new subnet.
 
 See [Development](/guide/development) for build and upload safety, and [Config](/guide/config) for USB function settings.

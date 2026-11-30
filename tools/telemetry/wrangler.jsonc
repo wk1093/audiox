@@ -12,12 +12,12 @@
 	},
 	"routes": [
 		{
-			"pattern": "telemetry.audiox.wklab.net",
+			"pattern": "telemetry.axdsp.com",
 			"custom_domain": true
 		}
 	],
 	"vars": {
-		"ALLOWED_ORIGINS": "http://audiox.local,http://172.31.73.1,http://audiox,http://audiox.lan,http://audiox.wklab.net"
+		"ALLOWED_ORIGINS": "http://audiox.local,http://172.31.73.1,http://audiox,http://audiox.lan,http://audiox.wklab.net,http://ui.axdsp.com,http://control.axdsp.com,http://my.axdsp.com"
 	},
 	"d1_databases": [
 		{

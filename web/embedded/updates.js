@@ -3,7 +3,7 @@
 
   const repository = 'wk1093/audiox';
   const api = `https://api.github.com/repos/${repository}`;
-  const mirror = 'https://wklab.net/audiox/';
+  const mirror = 'https://axdsp.com/';
   const maxArchiveSize = 256 * 1024 * 1024;
   const noticeKey = 'audiox.updateNotice';
   const dismissedKey = 'audiox.updateDismissed';

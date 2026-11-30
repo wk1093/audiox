@@ -122,7 +122,7 @@ RUNTIME_LIBS += $(LUA_STATIC_LIB) -lm
 AUDIOX_VERSION_MAJOR ?= 2
 AUDIOX_VERSION_MINOR ?= 0
 AUDIOX_VERSION_PATCH ?= 0
-AUDIOX_VERSION_PRERELEASE ?= beta.12
+AUDIOX_VERSION_PRERELEASE ?= beta.13
 AUDIOX_VERSION_NIGHTLY ?= 0
 ifeq ($(filter 0 1,$(AUDIOX_VERSION_NIGHTLY)),)
 $(error AUDIOX_VERSION_NIGHTLY must be 0 or 1, got '$(AUDIOX_VERSION_NIGHTLY)')
@@ -523,7 +523,7 @@ $(DNSMASQ_BIN): tools/build/build_dnsmasq.sh
 check_dnsmasq_conf:
 	@ip="$(AUDIOX_DEVICE_IP)"; net="$${ip%.*}"; conf="$(DNSMASQ_CONF)"; \
 	test -f "$$conf" || { echo "Error: missing $$conf"; exit 1; }; \
-	grep -qx "host-record=audiox,audiox.lan,audiox.local,audiox.wklab.net,$$ip" "$$conf" && \
+	grep -qx "host-record=audiox,audiox.lan,audiox.local,audiox.wklab.net,ui.axdsp.com,control.axdsp.com,my.axdsp.com,$$ip" "$$conf" && \
 	grep -qx "dhcp-option=option:dns-server,$$ip" "$$conf" && \
 	grep -q "^dhcp-range=$$net\.[0-9]*,$$net\.[0-9]*,255\.255\.255\.0," "$$conf" || { \
 		echo "Error: $$conf does not match CONFIG_DEVICE_IP=$$ip"; \

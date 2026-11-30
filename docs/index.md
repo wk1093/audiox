@@ -58,7 +58,7 @@ cannot change routing.
 ## Downloads and source
 
 Download board-specific images and firmware from the
-[AudioX website](https://wklab.net/audiox/), or browse the
+[AudioX website](https://axdsp.com/), or browse the
 [source repository](https://github.com/wk1093/audiox).
 
 The device's HTTP control server has no authentication or TLS. Keep it on a

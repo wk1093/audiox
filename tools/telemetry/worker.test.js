@@ -48,7 +48,7 @@ function environment() {
     },
   };
 }
-const request = (body = fixture(), extra = {}) => new Request('https://telemetry.audiox.wklab.net/v1/batches', {
+const request = (body = fixture(), extra = {}) => new Request('https://telemetry.axdsp.com/v1/batches', {
   method: 'POST', headers: { Origin: 'http://audiox.local', 'Content-Type': 'application/json' },
   body: JSON.stringify(body), ...extra,
 });
@@ -146,10 +146,10 @@ test('oversized, malformed, rate-limited and unavailable storage requests never 
 
 test('health endpoint exposes no reports and raw report URLs remain unavailable', async () => {
   const env = environment();
-  const response = await worker.fetch(new Request('https://telemetry.audiox.wklab.net/health'), env);
+  const response = await worker.fetch(new Request('https://telemetry.axdsp.com/health'), env);
   assert.equal(response.status, 200);
   assert.equal((await response.json()).schema, 3);
-  assert.equal((await worker.fetch(new Request('https://telemetry.audiox.wklab.net/points'), env)).status, 404);
+  assert.equal((await worker.fetch(new Request('https://telemetry.axdsp.com/points'), env)).status, 404);
 });
 
 function sqliteEnvironment() {
@@ -233,7 +233,7 @@ test('real aggregate SQL excludes older private reports, groups days and retains
   const again = JSON.parse(env.db.prepare('SELECT payload FROM public_dashboard').get().payload);
   assert.equal(again.days.at(-1).points, 1);
   const before = env.statements.length;
-  const response = await worker.fetch(new Request('https://telemetry.audiox.wklab.net/api/public/summary'), env);
+  const response = await worker.fetch(new Request('https://telemetry.axdsp.com/api/public/summary'), env);
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('Access-Control-Allow-Origin'), '*');
   assert.deepEqual(env.statements.slice(before), ['SELECT payload FROM public_dashboard WHERE singleton = 1']);

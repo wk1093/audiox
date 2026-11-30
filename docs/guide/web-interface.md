@@ -15,7 +15,7 @@ need internet. For a local development preview, run
 `npm ci --prefix web/embedded` and
 `node web/embedded/build.js --target device --out out/web-device`, then serve
 `out/web-device`. To try the interface without a device, open the
-[Live Demo](https://wklab.net/audiox/demo/), which runs the same interface on
+[Live Demo](https://axdsp.com/demo/), which runs the same interface on
 simulated data, or build it locally with `make site-serve`.
 
 The interface is designed for both a desktop browser and a phone or tablet.

@@ -13,11 +13,11 @@ image. Automatic update reversion cannot recover from every early-boot failure.
 ## Install and connect
 
 1. Download the image for your board from the
-   [AudioX website](https://wklab.net/audiox/#download).
-2. Flash an SD card using the [installation guide](https://wklab.net/audiox/docs/guide/getting-started).
+   [AudioX website](https://axdsp.com/#download).
+2. Flash an SD card using the [installation guide](https://axdsp.com/docs/guide/getting-started).
 3. Connect the Pi's USB-C device port to a computer with a data-capable cable.
 4. Open `http://audiox.local/` or `http://172.31.73.1/`.
-5. Follow the [routing guide](https://wklab.net/audiox/docs/guide/routing) to
+5. Follow the [routing guide](https://axdsp.com/docs/guide/routing) to
    connect an input to an output.
 
 Flashing erases the selected drive. The device serves an unauthenticated,
@@ -40,7 +40,7 @@ Raspberry Pi OS application and does not use PipeWire or JACK.
 
 ## Guides
 
-The [documentation site](https://wklab.net/audiox/docs/) covers setup, operation,
+The [documentation site](https://axdsp.com/docs/) covers setup, operation,
 and development. Markdown sources are in [`docs/`](docs/).
 
 | Topic | Guide |

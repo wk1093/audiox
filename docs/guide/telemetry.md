@@ -70,7 +70,7 @@ the local ID, not previously uploaded reports.
 
 ## Public dashboard
 
-Anyone can view [AudioX public telemetry](https://telemetry.audiox.wklab.net/).
+Anyone can view [AudioX public telemetry](https://telemetry.axdsp.com/).
 Enabling telemetry in this version agrees to publishing **daily aggregate
 statistics**: observations, effects, broad device categories, Pi/firmware
 families, reliability, and feature activity.
@@ -96,7 +96,7 @@ fabricated.
 
 Reports are stored on the device until at least **100 points** are pending.
 While the WebUI is open, it checks once per minute and uploads the queued backlog
-through your browser to `https://telemetry.audiox.wklab.net/v1/batches`.
+through your browser to `https://telemetry.axdsp.com/v1/batches`.
 For example, 120 or 500 points upload together. Backlogs over 1,000 points use
 consecutive batches of up to 1,000, including the final smaller remainder;
 no page reload is needed.

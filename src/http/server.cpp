@@ -2056,6 +2056,9 @@ static bool allowedRequestHost(const char *host) {
         !strcasecmp(candidate, "audiox") ||
         !strcasecmp(candidate, "audiox.lan") ||
         !strcasecmp(candidate, "audiox.wklab.net") ||
+        !strcasecmp(candidate, "ui.axdsp.com") ||
+        !strcasecmp(candidate, "control.axdsp.com") ||
+        !strcasecmp(candidate, "my.axdsp.com") ||
         !strcasecmp(candidate, "localhost");
 }
 

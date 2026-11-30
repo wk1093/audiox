@@ -109,7 +109,7 @@ The above last two features are mainly to improve my setup, but could probably b
     - [x] Verify on Windows
   - [x] Windows also works with the DNS sometimes, but if tailscale is used, it won't (and probably if a home router uses .local). Maybe I should consider not using "audiox.local" and instead do some weird DNS on my actual real domain to somehow make it route to a local server, so someone could do "audiox.wklab.net" and it would route to THEIR local server, if they didn't have an audiox machine, it would just fail. Or maybe I could just fake it and have the mDNS responder respond with "audiox.wklab.net"? IDK if mDNS allows using a real domain instead of .local though...
     - Decision: keep `http://audiox.local/` as the primary URL and `http://172.31.73.1/` as the always-works fallback. Tailscale "Use Tailscale DNS" on Windows sends every name (including `.local`) to 100.100.100.100 via NRPT (tailscale/tailscale#15093), so no device-side name can bypass it except a public DNS record.
-    - [x] Backup URL `http://audiox.wklab.net/` (public `A` record to `172.31.73.1`, also in the device's dnsmasq `host-record`); README documents the plain-HTTP browser warning. No shared TLS certificate: its private key would ship in every image and get revoked.
+    - [x] Backup URL `http://audiox.wklab.net/` and `http://ui.axdsp.com/` (public `A` record to `172.31.73.1`, also in the device's dnsmasq `host-record`); README documents the plain-HTTP browser warning. No shared TLS certificate: its private key would ship in every image and get revoked.
     - Hosts only send mDNS for `.local`, so the responder cannot serve `audiox.wklab.net`. The public record above is the workaround.
   - [x] Convert the SVG icon text to path so that it doesn't rely on external fonts.
 
@@ -126,7 +126,7 @@ The above last two features are mainly to improve my setup, but could probably b
 - [x] Lua text typing with adjustable intervals (US-layout ASCII), live note-on event values, and bounded per-macro state. Unicode/other host layouts are not supported; held keys automatically release on completion/cancellation.
 - [x] Expand safe Lua utilities: trigger-time clocks, formatting/conversion, string/table/math helpers, random choices, queued logging, soundboard playback and controller MIDI messages.
 - [x] Improve documentation for the project, including OS setup guides and usage examples
-  - [x] Set up VitePress at wklab.net/audiox/docs with Pages deployment and descriptive Lua guides, reference and cookbook.
+  - [x] Set up VitePress at axdsp.com/docs with Pages deployment and descriptive Lua guides, reference and cookbook.
   - [x] Write OS setup, hardware/networking, every WebUI page, audio routing, Bluetooth, display, backups, updates/recovery, troubleshooting and development guides.
 
 ## Last few improvements - v1.12
@@ -241,7 +241,7 @@ The above last two features are mainly to improve my setup, but could probably b
 - [x] Validate Lua keyboard and LED features with physical hardware.
 - [x] Validate plugin sandbox support and performance on physical Pi devices with stock kernels.
 - [x] Listen to physical Pi audio and validate realtime performance.
-- [x] Deploy the telemetry collector at telemetry.audiox.wklab.net and validate real consent, reconnect/reboot persistence, and upload behavior on both installations.
+- [x] Deploy the telemetry collector at telemetry.axdsp.com and validate real consent, reconnect/reboot persistence, and upload behavior on both installations.
 - [x] Validate pitch quality modes and worst-block X-run behavior with real audio on Pi hardware.
 - [x] Validate power/throttling telemetry on physical Pi 4 and Pi 5 hardware, and Pi 5 fan RPM/stall feedback and onboard power-button shutdown.
 - [x] Validate live WebUI/MIDI scene recall with different effect inventories, audible transition quality, and recall latency on hardware.

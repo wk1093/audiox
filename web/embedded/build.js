@@ -40,7 +40,7 @@ function replaceOnce(text, search, replacement, what) {
   return text.replace(search, replacement);
 }
 
-// GitHub Pages serves the demo below /audiox/demo/, so root-relative asset
+// GitHub Pages serves the demo below /demo/, so root-relative asset
 // paths must become relative. /api/ paths are never requested by the demo.
 function demoHtml(html) {
   html = replaceOnce(html, '<script src="/api.js"></script>',

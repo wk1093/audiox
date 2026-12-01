@@ -481,7 +481,7 @@ targets:
   directly.
 - `demo` replaces `api.js` with `demo/mock-api.js`, a stateful in-browser
   simulation seeded by `demo/mock-data.js`, and rewrites root-relative URLs so the
-  UI works below `/audiox/demo/` on the public site.
+  UI works below `/demo/` on the public site.
 
 ```bash
 node web/embedded/build.js --target device --out out/web-device [--no-minify]
@@ -492,9 +492,9 @@ When you add or change an API endpoint, update the matching route in
 `demo/mock-api.js` so the Live Demo keeps working.
 
 `make site` stages the complete public website the same way the Pages workflow
-does (download page, VitePress docs, and Live Demo) into `out/site/audiox`,
+does (download page, VitePress docs, and Live Demo) into `out/site`,
 without the release-archive mirror. `make site-serve` builds it and serves it
-with `python3 -m http.server` at `http://127.0.0.1:8000/audiox/`
+with `python3 -m http.server` at `http://127.0.0.1:8000/`
 (`SITE_PORT` changes the port).
 
 Release tooling builds Pi 4 and Pi 5 images, checksums, manifests, and

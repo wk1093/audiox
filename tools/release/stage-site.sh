@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stages the public AudioX website into OUTPUT (served at /audiox/):
+# Stages the public AudioX website into OUTPUT (served at /):
 #   download page, shared release scripts and branding, VitePress docs (docs/),
 #   and the Live Demo build of the device web UI (demo/).
 # --static only copies the download page files (used by mirror-updates.sh).

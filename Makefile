@@ -703,17 +703,17 @@ web_assets: $(CURDIR)/web/embedded/node_modules/.audiox-assets-installed
 	node "$(CURDIR)/web/embedded/build.js" --target device --out "$(OUT_DIR)/web-device" --index "$(WEB_INDEX_HTML)" $(WEB_BUILD_FLAGS)
 
 # Public website (download page, docs and Live Demo), staged like the Pages
-# workflow minus the release-archive mirror. Served at http://127.0.0.1:$(SITE_PORT)/audiox/
+# workflow minus the release-archive mirror. Served at http://127.0.0.1:$(SITE_PORT)/
 SITE_DIR ?= $(OUT_DIR)/site
 SITE_PORT ?= 8000
 
 .PHONY: site site-serve
 site:
 	rm -rf "$(SITE_DIR)"
-	bash "$(CURDIR)/tools/release/stage-site.sh" "$(SITE_DIR)/audiox"
+	bash "$(CURDIR)/tools/release/stage-site.sh" "$(SITE_DIR)"
 
 site-serve: site
-	@echo "Serving AudioX site at http://127.0.0.1:$(SITE_PORT)/audiox/ (Live Demo: /audiox/demo/)"
+	@echo "Serving AudioX site at http://127.0.0.1:$(SITE_PORT)/ (Live Demo: /demo/)"
 	cd "$(SITE_DIR)" && python3 -m http.server "$(SITE_PORT)" --bind 127.0.0.1
 
 $(CURDIR)/web/embedded/node_modules/.audiox-assets-installed: $(CURDIR)/web/embedded/package.json $(CURDIR)/web/embedded/package-lock.json

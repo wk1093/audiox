@@ -64,7 +64,7 @@ test('site opens on Home and recognizes a Download deep link on load or refresh'
     const download = hash === '#download';
     assert.equal(ui.elements.get('page-home').hidden, download);
     assert.equal(ui.elements.get('page-download').hidden, !download);
-    assert.equal(ui.document.title, download ? 'AudioX Downloads' : 'AudioX');
+    assert.equal(ui.document.title, download ? 'AudioX Downloads' : 'AudioX - Open-Source Raspberry Pi Audio Workstation & DSP');
     assert.equal(ui.elements.get(download ? 'nav-download' : 'nav-home').attributes['aria-current'], 'page');
     assert.equal(ui.elements.get(download ? 'nav-home' : 'nav-download').attributes['aria-current'], undefined);
   }
@@ -81,7 +81,7 @@ test('hash navigation updates visibility, title and active links without resetti
     const download = hash === '#download';
     assert.equal(ui.elements.get('page-download').hidden, !download);
     assert.equal(ui.elements.get('nav-download').classes.has('active'), download);
-    assert.equal(ui.document.title, download ? 'AudioX Downloads' : 'AudioX');
+    assert.equal(ui.document.title, download ? 'AudioX Downloads' : 'AudioX - Open-Source Raspberry Pi Audio Workstation & DSP');
   }
   assert.equal(ui.elements.get('channel-nightly').attributes['aria-pressed'], 'true');
 });

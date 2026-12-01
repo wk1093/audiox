@@ -62,7 +62,7 @@ test('device WebUI provides a persistent manual link without leaving the control
   assert.ok(header, 'Device header must exist');
   const help = header.match(/<a class="docs-link"([^>]+)>([^<]+)<\/a>/);
   assert.ok(help, 'Help link must be visible in the shared header, not a single page');
-  assert.match(help[1], /href="https:\/\/wklab\.net\/audiox\/docs\/guide\/web-interface"/);
+  assert.match(help[1], /href="https:\/\/axdsp\.com\/docs\/guide\/web-interface"/);
   assert.match(help[1], /target="_blank"/);
   assert.match(help[1], /rel="noopener noreferrer"/);
   assert.match(help[1], /title="[^"]*requires internet[^"]*"/);

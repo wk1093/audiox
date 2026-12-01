@@ -98,7 +98,7 @@ function showSitePage() {
     if (active) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  document.title = selected === 'download' ? 'AudioX Downloads' : 'AudioX';
+  document.title = selected === 'download' ? 'AudioX Downloads' : 'AudioX - Open-Source Raspberry Pi Audio Workstation & DSP';
 }
 
 window.addEventListener('hashchange', showSitePage);

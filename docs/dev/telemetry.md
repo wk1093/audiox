@@ -121,165 +121,7 @@ aggregates use the `public_daily` and `public_dashboard` tables.
 The device requires `consent_version=3` when enabling telemetry. Users must
 accept the public-reporting notice before reports can be uploaded.
 
-## Deploy the collector on Cloudflare
-
-The collector source is in
-[`tools/telemetry/`](https://github.com/wk1093/audiox/tree/main/tools/telemetry). It uses
-a Worker, one D1 database, and a Worker Custom Domain. Your registrar can remain
-elsewhere: what matters is that **axdsp.com is an active zone in your Cloudflare
-account**, with its assigned Cloudflare nameservers.
-
-These are operator steps; AudioX does not deploy infrastructure automatically.
-Keep Cloudflare tokens and account credentials out of the repository and device.
-Use the free Workers plan initially and check the dashboard's usage/limits.
-Plan availability and quotas can change:
-[Workers limits](https://developers.cloudflare.com/workers/platform/limits/),
-[D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/).
-
-### 1. Install the deployment tool and log in
-
-Run on your development computer, not on the Pi:
-
-```sh
-cd tools/telemetry
-npm ci
-npx wrangler login
-npx wrangler whoami
-```
-
-The browser login must select the account containing the active `axdsp.com` zone.
-No domain transfer, home server, router change, or port forwarding is needed.
-
-### 2. Create and initialize D1
-
-```sh
-npx wrangler d1 create audiox-telemetry
-```
-
-Copy the returned database UUID into `database_id` in `wrangler.jsonc`, replacing
-`REPLACE_WITH_DATABASE_ID`. Leave the binding named `DB`.
-The UUID is not an API credential.
-
-```sh
-npx wrangler d1 migrations apply audiox-telemetry --remote
-```
-
-The migrations create a private `points` table and retention index plus
-precomputed public aggregate tables. Raw reports never have a public read route.
-
-### 3. Attach your hostname and deploy
-
-The checked-in configuration already declares:
-
-```json
-"routes": [
-  { "pattern": "telemetry.axdsp.com", "custom_domain": true }
-]
-```
-
-Ensure this exact hostname is unused; do **not** point it at your home IP or
-manually create a CNAME to `workers.dev`. Do not remove unrelated DNS records.
-If it already has a record, inspect that record and resolve the conflict first.
-
-```sh
-npm run deploy
-```
-
-Cloudflare creates/manages the Custom Domain DNS record and certificate.
-In **Workers & Pages > audiox-telemetry > Settings > Domains & Routes**, verify
-`telemetry.axdsp.com` is active, including certificate provisioning.
-This is a Worker **Custom Domain**, not a route to an existing origin server.
-If adding it through the dashboard instead, use **Add > Custom Domain**.
-See [Cloudflare Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/).
-
-```sh
-curl --fail --show-error https://telemetry.axdsp.com/health
-```
-
-Expected: `{"service":"audiox-telemetry","schema":3}`. Wait for DNS/certificate
-activation if needed; do not disable certificate validation.
-
-`workers.dev` and preview URLs are disabled. Public routes are the health check,
-write-only batch ingestion, dashboard assets, and `/api/public/summary` for
-precomputed aggregate JSON. Raw database browsing stays inside your Cloudflare account.
-
-### 4. Verify CORS and the first real upload
-
-```sh
-curl --include --request OPTIONS \
-  https://telemetry.axdsp.com/v1/batches \
-  --header 'Origin: http://audiox.local' \
-  --header 'Access-Control-Request-Method: POST' \
-  --header 'Access-Control-Request-Headers: content-type'
-```
-
-Expected: status `204`, `Access-Control-Allow-Origin: http://audiox.local`, and
-allowed method/header values. The configured allowlist also covers the stock
-USB IP and documented alternate AudioX hostnames. If you use another local
-address or a development port, add its **exact origin** to `ALLOWED_ORIGINS` and
-redeploy. Do not use wildcard origins.
-
-Install the firmware and open the WebUI. Choose Enable telemetry, leave AudioX
-actively processing audio or receiving usage events for at least 100 completed
-10-second intervals (16 minutes 40 seconds), then inspect System. With internet
-available, the pending backlog should drain after the next browser
-check. Do not lower the threshold or send synthetic production rows just to
-test it: the local tests cover the 99/100-point boundary.
-
-If uploads fail, check the System telemetry status, browser Network panel,
-hostname certificate and CORS allowlist. Plain HTTP local UI to public HTTPS
-ingestion is supported; HTTPS pages fetching a local HTTP device would be a
-different mixed-content scenario.
-
-### 5. View your data privately
-
-Use **Storage & databases > D1 > audiox-telemetry > Console** in Cloudflare, or:
-
-```sh
-npx wrangler d1 execute audiox-telemetry --remote \
-  --command "SELECT received_day, COUNT(*) AS retained_points FROM points GROUP BY received_day ORDER BY received_day DESC"
-```
-
-```sh
-npx wrangler d1 execute audiox-telemetry --remote \
-  --command "SELECT json_extract(payload, '$.version') AS version, COUNT(*) AS points FROM points GROUP BY version"
-```
-
-```sh
-npx wrangler d1 execute audiox-telemetry --remote \
-  --command "SELECT received_day, SUM(json_extract(payload, '$.metrics.soundboard_triggers')) AS soundboard_triggers, SUM(json_extract(payload, '$.metrics.xruns')) AS xruns FROM points GROUP BY received_day ORDER BY received_day DESC"
-```
-
-```sh
-npx wrangler d1 execute audiox-telemetry --remote \
-  --command "SELECT json_extract(payload, '$.effects[3][1]') AS enabled_reverbs, COUNT(*) AS points FROM points GROUP BY enabled_reverbs"
-```
-
-`received_day` is the collector's UTC receipt date, **not** the collection date.
-The device may have been offline and has no guaranteed accurate wall clock.
-Points describe retained 10-second intervals, not a complete uptime history;
-idle intervals are omitted. They do not measure precise audible-processing
-duration. Use each report's `interval_ms` when summing observed time.
-
-Filter and group reports by installation using the JSON field:
-
-```sh
-npx wrangler d1 execute audiox-telemetry --remote \
-  --command "SELECT json_extract(payload, '$.installation_id') AS installation_id, COUNT(*) AS retained_points, SUM(json_extract(payload, '$.interval_ms')) / 1000 AS observed_interval_seconds FROM points GROUP BY installation_id"
-```
-
-```sh
-npx wrangler d1 execute audiox-telemetry --remote \
-  --command "SELECT received_day, payload FROM points WHERE json_extract(payload, '$.installation_id') = 'REPLACE_WITH_64_HEX_ID' ORDER BY received_day DESC, id LIMIT 100"
-```
-
-Legacy reports form a `NULL` group; it is not one installation. Point IDs are
-random and `received_day` has only date precision, so this ordering groups
-receipt days, **not** the original sampling order within a day. Installation
-IDs change on opt-out/re-enable or reinstallation, and cloned storage can share
-one, so they are not reliable unique-user or physical-device counts.
-
-### Retention, privacy and abuse
+## Retention, privacy, and abuse
 
 An hourly scheduled job deletes rows received 30 or more UTC dates ago. Reports
 can remain until that hour's cleanup runs. This application-level deletion is
@@ -307,13 +149,11 @@ dashboard needs its own authenticated read path; do not expose D1 publicly.
 
 ## Public graphs and aggregate API
 
-After deployment, visit `https://telemetry.axdsp.com/`. The same Worker
-serves bundled static assets; no separate Pages project, chart CDN, public D1
-credential, or browser database access is needed. The dashboard renders SVG
-charts, bar charts and a daily table, including an explicit empty/error state.
-The read-only `GET /api/public/summary` endpoint can also be fetched by another
-public website (its aggregate JSON permits wildcard CORS without credentials).
-The ingestion origin allowlist is separate and remains restricted.
+The collector at `https://telemetry.axdsp.com/` serves bundled static assets from
+[`tools/telemetry/`](https://github.com/wk1093/audiox/tree/main/tools/telemetry)
+alongside `GET /api/public/summary` (precomputed aggregate JSON with wildcard
+CORS and no credentials). The ingestion origin allowlist is separate and
+remains restricted.
 
 The hourly cron (`17 * * * *`) first prunes expired raw reports, then rebuilds
 current/yesterday's daily statistics, retaining older daily aggregates for the
@@ -348,25 +188,6 @@ window. Provider backups have separate retention. If manually deleting private
 source reports for a privacy request, also remove/rebuild affected public daily
 rows and the snapshot; source deletion alone does not update older aggregates.
 There is intentionally no public refresh/admin endpoint.
-
-### Verify the public page
-
-Apply migrations before deploy, then wait for the hourly cron at minute 17:
-
-```sh
-curl --fail https://telemetry.axdsp.com/api/public/summary
-```
-
-The response contains `format`, `updated_at`, and 30 `days`. Before any renewed
-consents upload, zero observations are expected; do not mark older reports as
-public to populate the charts. Check **Workers & Pages > audiox-telemetry >
-Settings > Trigger Events** if the hourly refresh does not run. Snapshot refresh
-errors are surfaced as failed scheduled invocations and public `503` responses.
-
-For local scheduled-event testing, use **local-only bindings** (remove any
-`remote: true` bindings from a temporary local config), run `wrangler dev --test-scheduled`,
-and call `http://localhost:8787/__scheduled`. Never trigger tests against the
-production database or submit synthetic reports to the public collector.
 
 ## Development checks
 

@@ -6,10 +6,11 @@ to install AudioX and [Development](./development) to build without publishing.
 ## Build workflow
 
 CI builds Pi 4 and Pi 5 separately, and builds the Linux desktop artifact.
-Windows and macOS desktop support is deferred. Main-branch and pull-request
-builds do not publish releases. The nightly check runs daily at
-08:00 UTC and can also be started from **Actions > Release AudioX > Run
-workflow** on `main`.
+Windows and macOS desktop support is deferred. Pull-request builds do not
+publish releases. Merging a PR into `main` (with build input changes) and the
+daily 08:00 UTC schedule run **Release AudioX** to publish a Nightly release;
+running **Actions > Release AudioX > Run workflow** on `main` bumps the version
+(unless `manual` is selected) and publishes a Stable release.
 
 The workflow compares firmware and desktop inputs selected by its `push.paths` filter.
 Documentation, tests, Imager catalogs, and mirror-only edits do not trigger a
@@ -33,12 +34,12 @@ Configured build metadata is rejected because the workflow supplies it.
 
 ## Publish a Stable release
 
-1. Commit the intended version in the Makefile.
-2. Select `main` and run **Actions > Release AudioX > Run workflow**, or wait
-   for the scheduled run.
-3. CI builds both boards and the Linux desktop app and stages images, checksums,
+1. Select `main` and run **Actions > Release AudioX > Run workflow**.
+2. Choose `patch`, `minor`, `major`, or `manual` in the **Version bump for release** dropdown (`manual` skips the bump and uses the version already in `Makefile`).
+3. Unless `manual` is selected, the workflow increments the selected field in `Makefile` (resetting lower fields to `0` and clearing `AUDIOX_VERSION_PRERELEASE`), commits and pushes the bump to `main`, and tags `vX.Y.Z`.
+4. CI builds both boards and the Linux desktop app and stages images, checksums,
    manifests, AXU archives, and desktop artifacts in a draft release.
-4. After uploads succeed, the workflow publishes the release as the latest
+5. After uploads succeed, the workflow publishes the release as the latest
    Stable.
 
 The tag must identify the same commit when a release is retried. Use

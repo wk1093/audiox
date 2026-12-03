@@ -122,7 +122,7 @@ RUNTIME_LIBS += $(LUA_STATIC_LIB) -lm
 AUDIOX_VERSION_MAJOR ?= 2
 AUDIOX_VERSION_MINOR ?= 0
 AUDIOX_VERSION_PATCH ?= 0
-AUDIOX_VERSION_PRERELEASE ?= beta.13
+AUDIOX_VERSION_PRERELEASE ?= 
 AUDIOX_VERSION_NIGHTLY ?= 0
 ifeq ($(filter 0 1,$(AUDIOX_VERSION_NIGHTLY)),)
 $(error AUDIOX_VERSION_NIGHTLY must be 0 or 1, got '$(AUDIOX_VERSION_NIGHTLY)')
@@ -641,8 +641,8 @@ $(GRAPH_COMPILER_BIN): tools/build/graph-compiler.cpp include/audio/graph_native
 $(HOST_GRAPH_COMPILER): tools/build/graph-compiler.cpp include/audio/graph_native.hpp include/audio/plugin_native.hpp include/audio/graph_block.hpp include/audio/effects/native.hpp
 	@mkdir -p "$(dir $@)"
 	@command -v "$(HOST_LLVM_CONFIG)" >/dev/null || { echo "LLVM development files required for native graph tests"; exit 1; }
-	$(HOSTCXX) $(HOST_CXXFLAGS) -Iinclude -isystem "$$($(HOST_LLVM_CONFIG) --includedir)" \
-		$$($(HOST_LLVM_CONFIG) --cflags) -std=c++17 -o "$@" "$<" \
+	$(HOSTCXX) $(HOST_CXXFLAGS) -Iinclude $(addprefix -isystem ,$(filter-out /usr/include,$(shell $(HOST_LLVM_CONFIG) --includedir))) \
+		$(filter-out -I/usr/include,$(shell $(HOST_LLVM_CONFIG) --cflags)) -std=c++17 -o "$@" "$<" \
 		$$($(HOST_LLVM_CONFIG) --ldflags --libs core nativecodegen object runtimedyld executionengine passes --system-libs)
 
 $(DSP_BITCODE_DIR)/%.bc: src/audio/effects/%.cpp $(wildcard include/audio/effects/*.hpp) include/audio/graph_block.hpp include/defs.hpp Makefile $(AUDIOX_CONFIG_FILE)

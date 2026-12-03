@@ -11,7 +11,21 @@ if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A
     exit 1
 fi
 prerelease="${BASH_REMATCH[5]}"
-if [[ -n "$prerelease" ]]; then
+if [[ "${RELEASE_CHANNEL:-}" == nightly ]]; then
+    channel=nightly
+    if [[ -n "$prerelease" ]]; then
+        tag="v${version}.nightly+${GITHUB_RUN_ID}"
+    else
+        tag="v${version}-nightly+${GITHUB_RUN_ID}"
+    fi
+elif [[ "${RELEASE_CHANNEL:-}" == stable ]]; then
+    if [[ -n "$prerelease" ]]; then
+        echo "::error::Stable releases cannot have a prerelease suffix in Makefile: $version" >&2
+        exit 1
+    fi
+    channel=stable
+    tag="v$version"
+elif [[ -n "$prerelease" ]]; then
     IFS=. read -r -a identifiers <<< "$prerelease"
     for identifier in "${identifiers[@]}"; do
         if [[ "$identifier" =~ ^0[0-9]+$ ]]; then

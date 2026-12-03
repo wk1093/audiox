@@ -23,8 +23,12 @@
 #include <string.h>
 
 namespace audiox::effects {
+#ifdef AUDIOX_DSP_RUNTIME_ONLY
 namespace { thread_local const DspTable *compiledDsp = nullptr; }
 void setCompiledDsp(const DspTable *table) { compiledDsp = table; }
+#else
+void setCompiledDsp(const DspTable *table) { (void)table; }
+#endif
 
 namespace {
 

@@ -31,7 +31,7 @@ grep -Fq -- '--test -C' "$WORK/targets"
 echo "PASS: host tests use the direct audio runtime through the root Makefile"
 grep -Fq -- '-isystem "$(GRAPH_LLVM_ROOT)/source/llvm/include"' Makefile
 grep -Fq -- '-isystem "$(GRAPH_LLVM_ROOT)/build/include"' Makefile
-grep -Fq -- '-isystem "$$($(HOST_LLVM_CONFIG) --includedir)"' Makefile
+grep -Fq -- '$(addprefix -isystem ,$(filter-out /usr/include,$(shell $(HOST_LLVM_CONFIG) --includedir)))' Makefile
 echo "PASS: graph compiler builds treat LLVM headers as system headers"
 grep -Fq '$(RUNTIME_OBJ_DIR)/audio/effects/slot.o: RUNTIME_FLAGS += -ffp-contract=off' Makefile
 grep -Fq '$(RUNTIME_OBJ_DIR)/audio/effects/slot.o: Makefile' Makefile

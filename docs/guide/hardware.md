@@ -10,7 +10,7 @@ power.
 | Board | Repository status | Build defaults |
 | --- | --- | --- |
 | Raspberry Pi 4 Model B | Hardware-tested target; not a claim that every peripheral or host combination is tested | `make pi4_defconfig` (also `make defconfig`), `kernel8.img`, `fe980000.usb`, `vc4-kms-v3d-pi4` |
-| Raspberry Pi 5 | Hardware-tested target; framebuffer UI remains untested with a connected display | `make pi5_defconfig`, `kernel_2712.img`, `1000480000.usb`, `vc4-kms-v3d-pi5` |
+| Raspberry Pi 5 | Hardware-tested target; HDMI display verified, touch overlay and HDMI reconnect remain untested | `make pi5_defconfig`, `kernel_2712.img`, `1000480000.usb`, `vc4-kms-v3d-pi5` |
 | Other Raspberry Pi models/Compute Modules | No matching board preset or release path documented here | Do not assume the Pi 4 image is compatible |
 
 The kernel, device trees, firmware, overlays, USB controller, and modules must match the board. Pi 5's preset is not simply a faster Pi 4 preset: it uses different boot/display/controller defaults. Do not rename a Pi 4 download to make it look like a Pi 5 build.

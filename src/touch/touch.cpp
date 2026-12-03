@@ -20,21 +20,6 @@ static inline int touchQueryBits(int fd, unsigned int ev, unsigned long *bits, s
     return ioctl(fd, EVIOCGBIT(ev, bits_len), bits);
 }
 
-static inline void touchCopyString(char *dst, size_t dst_size, const char *src) {
-    if (!dst || dst_size == 0) {
-        return;
-    }
-
-    if (!src) {
-        dst[0] = '\0';
-        return;
-    }
-
-    size_t len = strnlen(src, dst_size - 1);
-    memcpy(dst, src, len);
-    dst[len] = '\0';
-}
-
 static inline int touchIsCandidateDevice(int fd, int *score_out) {
     unsigned long ev_bits[(EV_MAX / (8 * sizeof(unsigned long))) + 2];
     unsigned long abs_bits[(ABS_MAX / (8 * sizeof(unsigned long))) + 2];

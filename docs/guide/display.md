@@ -4,10 +4,9 @@ The framebuffer and touch UI provide local metering and soundboard controls.
 They are optional and do not replace the WebUI's routing, effects, and
 configuration editors.
 
-The Pi 5 framebuffer UI remains **untested on hardware** because Pi 5 testing
-was performed without a connected screen. Display rendering, touch interaction,
-and display hotplug still need validation on that board; audio and WebUI
-operation have been tested.
+On Pi 5, HDMI display rendering has been verified on hardware, while touch
+overlay interaction and physical HDMI hotplug reconnect still need target-side
+validation; audio and WebUI operation have been tested.
 
 The UI draws through the kernel's KMS (DRM) display driver on both Pi 4 and
 Pi 5, so DSI panels, DPI panels and HDMI monitors all work the same way; a

@@ -6,9 +6,10 @@ named Lua automations. Control it from a browser, a MIDI controller, or a
 supported touchscreen.
 
 AudioX is under active development and is not yet stable. Raspberry Pi 4 Model B
-and Raspberry Pi 5 are hardware-tested; the Pi 5 framebuffer UI has not been
-tested with a connected display. Keep a configuration backup and a known-good
-image. Automatic update reversion cannot recover from every early-boot failure.
+and Raspberry Pi 5 are hardware-tested; HDMI display rendering is verified on
+Pi 5, while touch overlay and HDMI reconnect remain untested. Keep a
+configuration backup and a known-good image. Automatic update reversion cannot
+recover from every early-boot failure.
 
 ## Install and connect
 

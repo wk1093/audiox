@@ -111,6 +111,10 @@ commit
 expect_nightly true
 echo "PASS: desktop changes trigger a nightly release"
 
+fixture 2.0.0
+RELEASE_CHANNEL=nightly expect_output "$(printf 'channel=nightly\ntag=v2.0.0-nightly+123456789\npublish=true')"
+echo "PASS: push/schedule nightly channel works even when Makefile has a stable version"
+
 fixture
 release v1.9.0
 expect_nightly false
@@ -122,6 +126,10 @@ release misc-tools
 release v2.0.0-beta.2.nightly+43 '{"assets": []}'
 expect_nightly true
 echo "PASS: drafts, unrelated releases, and missing manifests do not suppress nightlies"
+
+fixture 2.0.0
+RELEASE_CHANNEL=nightly expect_output "$(printf 'channel=nightly\ntag=v2.0.0-nightly+123456789\npublish=true')"
+echo "PASS: push/schedule nightly channel works even when Makefile has a stable version"
 
 fixture
 release v1.9.0 '{"published_at": "2026-10-30T08:00:00Z"}'
@@ -332,6 +340,20 @@ cd "$ROOT"
 version="$(make --silent print-version AUDIOX_VERSION_PRERELEASE=beta.2 AUDIOX_VERSION_NIGHTLY=1)"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.2\.nightly\+[a-f0-9]{12}$ ]]
 echo "PASS: Makefile provides stable and nightly versions"
+
+bump_makefile="$WORK/bump-Makefile"
+cp "$ROOT/Makefile" "$bump_makefile"
+[[ "$(bash "$ROOT/tools/release/bump-version.sh" patch "$bump_makefile")" == "2.0.1" ]]
+[[ "$(make -f "$bump_makefile" --silent print-version AUDIOX_VERSION_NIGHTLY=0)" == "2.0.1" ]]
+[[ "$(bash "$ROOT/tools/release/bump-version.sh" minor "$bump_makefile")" == "2.1.0" ]]
+[[ "$(make -f "$bump_makefile" --silent print-version AUDIOX_VERSION_NIGHTLY=0)" == "2.1.0" ]]
+[[ "$(bash "$ROOT/tools/release/bump-version.sh" major "$bump_makefile")" == "3.0.0" ]]
+[[ "$(make -f "$bump_makefile" --silent print-version AUDIOX_VERSION_NIGHTLY=0)" == "3.0.0" ]]
+if bash "$ROOT/tools/release/bump-version.sh" invalid "$bump_makefile" 2>/dev/null; then
+    echo "Expected invalid bump argument to fail" >&2
+    exit 1
+fi
+echo "PASS: bump-version.sh increments major, minor, and patch in Makefile"
 
 desktop_out="$WORK/desktop-build"
 make -C desktop "$desktop_out/linux/$(uname -m)/audiox-companion" OUT_DIR="$desktop_out"

@@ -270,9 +270,8 @@ The above last two features are mainly to improve my setup, but could probably b
 - [x] Harden HTTP API (USB/NCM-only binding, strict request framing and size limits, cross-origin write rejection, JSON API errors; auth/ACL deferred for local-only access)
   - [x] Add generic WebSocket pub/sub for meters, MIDI capture, system info and routing topology; retain HTTP for on-demand and slow-poll data
 - [x] Send Bluetooth AVRCP media-key taps from Lua; hardware interoperability remains to be validated.
-- [ ] Create a lightweight desktop companion app with keyboard shortcuts that trigger actions on the Pi through an API.
-  - [ ] Expose controller-event injection through the same shared mapping/action system as local keyboards and MIDI, with release cleanup on connection loss.
-  - [ ] Implement a mechanism for scripts to communicate with the desktop and access host state and actions. Support per-app USB-channel routing configured and stored on the Pi, not the host.
+- [x] Create a lightweight Linux desktop companion app with a system tray, capability/MPRIS reporting, default-sink control, and Pi-stored per-app USB-channel routing.
+  - [x] Expose host media status, default-sink inspection/switching, and stream routing to Lua scripts (`desktop.*` APIs and `desktop_default_change`).
 
 ### Before announcing the main release
 - [x] Complete or explicitly defer every open pre-release hardware validation item above; document any known limitations.
@@ -283,6 +282,9 @@ The above last two features are mainly to improve my setup, but could probably b
 
 
 ## Future
+- [ ] Post-2.0: Add desktop companion keyboard shortcuts that trigger actions on the Pi through an API.
+  - [ ] Expose controller-event injection through the same shared mapping/action system as local keyboards and MIDI, with release cleanup on connection loss.
+  - [ ] Allow scripts to trigger desktop actions and respond to desktop shortcut events.
 - [ ] Post-2.0: Add Windows desktop companion support, including independent stereo virtual audio endpoints, native installation/signing, and hardware validation.
 - [ ] Post-2.0: Add macOS desktop companion support, native audio integration, packaging, and hardware validation.
 - [ ] Post-2.0: Support Bluetooth phone calls, routing call audio and microphone through AudioX and providing answer/end controls on the phone, WebUI, and Lua.

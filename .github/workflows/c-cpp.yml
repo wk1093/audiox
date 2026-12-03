@@ -245,7 +245,11 @@ jobs:
             echo "AUDIOX_VERSION_BUILD=" >> "$GITHUB_ENV"
           else
             base_version="$(make --silent print-version AUDIOX_VERSION_NIGHTLY=0)"
-            expected_tag="v${base_version}.nightly+${RUN_ID}"
+            if [[ "$base_version" == *-* ]]; then
+              expected_tag="v${base_version}.nightly+${RUN_ID}"
+            else
+              expected_tag="v${base_version}-nightly+${RUN_ID}"
+            fi
             if [[ "$RELEASE_TAG" != "$expected_tag" ]]; then
               echo "::error::Nightly tag $RELEASE_TAG does not match configured version and run ID ($expected_tag)."
               exit 1

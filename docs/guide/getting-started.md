@@ -2,7 +2,7 @@
 
 AudioX is a small, purpose-built Raspberry Pi audio system, not an application installed on Raspberry Pi OS. Its image boots directly into an audio engine, a local framebuffer interface, and a browser-based control interface. There is no general-purpose desktop setup wizard.
 
-The project is work in progress. Raspberry Pi 4 Model B and Raspberry Pi 5 are hardware-tested targets. The Pi 5 framebuffer UI remains untested with a connected display. Board testing does not establish compatibility with every peripheral or host OS. Read [Hardware and cabling](/guide/hardware) before powering a new setup.
+The project is work in progress. Raspberry Pi 4 Model B and Raspberry Pi 5 are hardware-tested targets. HDMI display rendering has been verified on Pi 5, while touch overlay and physical HDMI reconnect behavior on Pi 5 remain untested. Board testing does not establish compatibility with every peripheral or host OS. Read [Hardware and cabling](/guide/hardware) before powering a new setup.
 
 ## What you need
 
@@ -27,7 +27,7 @@ An AXU is not something to flash with an imaging tool. Conversely, do not upload
 
 ### Stable or Nightly?
 
-The [download page](https://axdsp.com/#download) separates Stable and Nightly releases and offers Pi 4 and Pi 5 files. Stable is the release channel; Nightly tracks development and may be unstable. The website's Nightly tab and the device's online updater use the latest stable release when no newer nightly version is available. Versions are compared using SemVer precedence, not publication dates. A Stable label does not override the project's overall development status or the remaining Pi 5 framebuffer testing limitation.
+The [download page](https://axdsp.com/#download) separates Stable and Nightly releases and offers Pi 4 and Pi 5 files. Stable is the release channel; Nightly tracks development and may be unstable. The website's Nightly tab and the device's online updater use the latest stable release when no newer nightly version is available. Releases are compared by GitHub publication date (with SemVer precedence breaking ties when dates are missing or identical). A Stable label does not override the project's overall development status or the remaining Pi 5 touch and HDMI reconnect testing limitations.
 
 Use the board-matched image, AXU, and checksum from the **same release**. For a
 reproducible installation, record the release version alongside the checksum.

@@ -342,7 +342,13 @@ version="$(make --silent print-version AUDIOX_VERSION_PRERELEASE=beta.2 AUDIOX_V
 echo "PASS: Makefile provides stable and nightly versions"
 
 bump_makefile="$WORK/bump-Makefile"
-cp "$ROOT/Makefile" "$bump_makefile"
+awk '
+    /^AUDIOX_VERSION_MAJOR[[:space:]]*\?=/ { print "AUDIOX_VERSION_MAJOR ?= 2"; next }
+    /^AUDIOX_VERSION_MINOR[[:space:]]*\?=/ { print "AUDIOX_VERSION_MINOR ?= 0"; next }
+    /^AUDIOX_VERSION_PATCH[[:space:]]*\?=/ { print "AUDIOX_VERSION_PATCH ?= 0"; next }
+    /^AUDIOX_VERSION_PRERELEASE[[:space:]]*\?=/ { print "AUDIOX_VERSION_PRERELEASE ?= beta.13"; next }
+    { print }
+' "$ROOT/Makefile" > "$bump_makefile"
 [[ "$(bash "$ROOT/tools/release/bump-version.sh" patch "$bump_makefile")" == "2.0.1" ]]
 [[ "$(make -f "$bump_makefile" --silent print-version AUDIOX_VERSION_NIGHTLY=0)" == "2.0.1" ]]
 [[ "$(bash "$ROOT/tools/release/bump-version.sh" minor "$bump_makefile")" == "2.1.0" ]]

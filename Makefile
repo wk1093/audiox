@@ -13,6 +13,44 @@ MAKEFLAGS += -j$(shell nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)
 endif
 endif
 
+# Verbosity: V=1 prints full compiler/linker commands and unbuffered test output.
+V ?= 0
+ifeq ($(V),1)
+Q :=
+define step_count
+endef
+define step_msg
+endef
+define step_run
+	$(3)
+endef
+define run_test
+	$(2)
+endef
+else
+Q := @
+ifeq ($(findstring --no-print-directory,$(MAKEFLAGS)),)
+MAKEFLAGS += --no-print-directory
+endif
+ifeq ($(MAKELEVEL),0)
+ifeq ($(findstring n,$(firstword -$(MAKEFLAGS)))$(findstring q,$(firstword -$(MAKEFLAGS))),)
+_AUDIOX_RESET_PROGRESS := $(shell rm -f "$(CURDIR)/out/.progress-runtime" "$(CURDIR)/out/.progress-bootloader" "$(CURDIR)/out/.progress-bitcode" "$(CURDIR)/out/.progress-host-bitcode" "$(CURDIR)/out/.progress-tests" 2>/dev/null || true)
+endif
+endif
+define step_count
+	@bash "$(CURDIR)/tools/build/step.sh" count "$(1)" "$(2)" "$(3)" "$(4)"
+endef
+define step_msg
+	@bash "$(CURDIR)/tools/build/step.sh" msg "$(1)" "$(2)"
+endef
+define step_run
+	@bash "$(CURDIR)/tools/build/step.sh" run "$(1)" "$(2)" $(3)
+endef
+define run_test
+	@bash "$(CURDIR)/tools/build/run_test.sh" "$(1)" $(2)
+endef
+endif
+
 # AUDIOX_QEMU=1 builds the QEMU debug variant (make debug): virtio disk
 # (/dev/vda) instead of the SD card, usbip-vudc instead of the dwc2 UDC, and a
 # generic arm64 kernel. Its build output goes to out/qemu; toolchain deps are
@@ -399,13 +437,13 @@ include $(CURDIR)/tests/Makefile
 
 fetch_deps:
 	@mkdir -p $(OUT_DIR)
-	@$(TOOLS_DIR)/build/sync_firmware.sh "$(FIRMWARE_GIT_URL)" "$(FIRMWARE_GIT_REF)" "$(OUT_DIR)" "$(KERNEL_IMAGE)" "$(BOARD_DTBS)" "$(BOARD_FIRMWARE_FILES)" "$(BOOT_OVERLAYS)"
+	$(call step_run,FIRMWARE,$(KERNEL_IMAGE),$(TOOLS_DIR)/build/sync_firmware.sh "$(FIRMWARE_GIT_URL)" "$(FIRMWARE_GIT_REF)" "$(OUT_DIR)" "$(KERNEL_IMAGE)" "$(BOARD_DTBS)" "$(BOARD_FIRMWARE_FILES)" "$(BOOT_OVERLAYS)")
 
 fetch_modules: $(MODULES_SOURCE_TARGET)
-	@$(TOOLS_DIR)/build/resolve_modules.sh "$(KV)" "$(OUT_DIR)" "$(DEP_FILE)" "module-load" "modules_staging" "$(AUDIOX_BOARD)" "$(MODULES_ROOT)"
+	$(call step_run,MODULES,runtime,$(TOOLS_DIR)/build/resolve_modules.sh "$(KV)" "$(OUT_DIR)" "$(DEP_FILE)" "module-load" "modules_staging" "$(AUDIOX_BOARD)" "$(MODULES_ROOT)")
 
 fetch_boot_modules: $(MODULES_SOURCE_TARGET)
-	@$(TOOLS_DIR)/build/resolve_modules.sh "$(KV)" "$(OUT_DIR)" "$(BOOT_DEP_FILE)" "bootmodule-load" "bootmodules_staging" "$(AUDIOX_BOARD)" "$(MODULES_ROOT)"
+	$(call step_run,MODULES,bootloader,$(TOOLS_DIR)/build/resolve_modules.sh "$(KV)" "$(OUT_DIR)" "$(BOOT_DEP_FILE)" "bootmodule-load" "bootmodules_staging" "$(AUDIOX_BOARD)" "$(MODULES_ROOT)")
 
 qemu_kernel:
 	@$(TOOLS_DIR)/qemu/fetch_qemu_kernel.sh "$(QEMU_KERNEL_DIR)" "$(QEMU_KERNEL_VERSION)" \
@@ -592,11 +630,13 @@ $(BT_FIRMWARE_FILE):
 
 $(BOOTLOADER_OBJ_DIR)/%.o: src/%.cpp
 	@mkdir -p $(dir $@)
-	$(BOOTLOADER_COMPILER) $(BOOTLOADER_FLAGS) $(BOOTLOADER_DEFINES) $(DEPFLAGS) -c -o $@ $<
+	$(call step_count,$(OUT_DIR)/.progress-bootloader,$(words $(BOOTLOADER_OBJS)),CXX,$<)
+	$(Q)$(BOOTLOADER_COMPILER) $(BOOTLOADER_FLAGS) $(BOOTLOADER_DEFINES) $(DEPFLAGS) -c -o $@ $<
 
 $(RUNTIME_OBJ_DIR)/%.o: src/%.cpp
 	@mkdir -p $(dir $@)
-	$(RUNTIME_COMPILER) $(RUNTIME_FLAGS) $(RUNTIME_DEFINES) $(DEPFLAGS) -c -o $@ $<
+	$(call step_count,$(OUT_DIR)/.progress-runtime,$(words $(RUNTIME_OBJS) $(RUNTIME_MAIN_OBJ) $(AUDIO_WORKER_OBJ)),CXX,$<)
+	$(Q)$(RUNTIME_COMPILER) $(RUNTIME_FLAGS) $(RUNTIME_DEFINES) $(DEPFLAGS) -c -o $@ $<
 
 $(RUNTIME_OBJ_DIR)/audio/effects/slot.o: Makefile
 $(RUNTIME_OBJ_DIR)/audio/effects/slot.o: RUNTIME_FLAGS += -ffp-contract=off
@@ -606,56 +646,61 @@ $(addprefix $(RUNTIME_OBJ_DIR)/audio/effects/,dynamics.o equalizer.o noise_reduc
 $(RUNTIME_OBJS) $(RUNTIME_MAIN_OBJ) $(AUDIO_WORKER_OBJ): | $(RUNTIME_DEPS) $(SBC_STATIC_LIB) $(SBC_HEADER) $(LUA_STATIC_LIB) $(LUA_HEADERS)
 
 $(BOOTLOADER_ROOTFS_DIR)/init: $(BOOTLOADER_OBJS)
-	@echo "Compiling bootloader init..."
-	mkdir -p $(BOOTLOADER_ROOTFS_DIR)
-	$(BOOTLOADER_COMPILER) $(BOOTLOADER_FLAGS) \
+	$(call step_msg,LINK,$@)
+	$(Q)mkdir -p $(BOOTLOADER_ROOTFS_DIR)
+	$(Q)$(BOOTLOADER_COMPILER) $(BOOTLOADER_FLAGS) \
 		-o $(BOOTLOADER_ROOTFS_DIR)/init $(BOOTLOADER_OBJS) $(LIBS)
 
 
 $(ROOTFS_DIR)/init: $(WATCHDOG_OBJ)
-	@echo "Compiling PID 1 watchdog..."
-	mkdir -p $(ROOTFS_DIR)
-	$(RUNTIME_COMPILER) $(RUNTIME_FLAGS) \
+	$(call step_msg,LINK,$@)
+	$(Q)mkdir -p $(ROOTFS_DIR)
+	$(Q)$(RUNTIME_COMPILER) $(RUNTIME_FLAGS) \
 		-o $(ROOTFS_DIR)/init $(WATCHDOG_OBJ) $(LIBS)
 
 $(ROOTFS_DIR)/sbin/audiox-main: $(RUNTIME_DEPS) $(RUNTIME_OBJS) $(RUNTIME_MAIN_OBJ) $(SBC_STATIC_LIB) $(LUA_STATIC_LIB)
-	@echo "Compiling audiox main process..."
-	mkdir -p $(dir $@)
-	$(RUNTIME_COMPILER) $(RUNTIME_FLAGS) \
+	$(call step_msg,LINK,$@)
+	$(Q)mkdir -p $(dir $@)
+	$(Q)$(RUNTIME_COMPILER) $(RUNTIME_FLAGS) \
 		-o $@ $(RUNTIME_OBJS) $(RUNTIME_MAIN_OBJ) $(RUNTIME_LIBS)
 
 $(ROOTFS_DIR)/sbin/audiox-audio-worker: $(RUNTIME_DEPS) $(RUNTIME_OBJS) $(AUDIO_WORKER_OBJ) $(SBC_STATIC_LIB) $(LUA_STATIC_LIB)
-	@mkdir -p "$(dir $@)"
-	$(RUNTIME_COMPILER) $(RUNTIME_FLAGS) -o "$@" $(RUNTIME_OBJS) $(AUDIO_WORKER_OBJ) $(RUNTIME_LIBS)
+	$(call step_msg,LINK,$@)
+	$(Q)mkdir -p "$(dir $@)"
+	$(Q)$(RUNTIME_COMPILER) $(RUNTIME_FLAGS) -o "$@" $(RUNTIME_OBJS) $(AUDIO_WORKER_OBJ) $(RUNTIME_LIBS)
 
 $(GRAPH_LLVM_ROOT)/ready: tools/build/build_graph_llvm.sh
 	+bash "$<" "$(GRAPH_LLVM_ROOT)" "$(CC)" "$(CXX)"
 
 $(GRAPH_COMPILER_BIN): tools/build/graph-compiler.cpp include/audio/graph_native.hpp include/audio/plugin_native.hpp include/audio/graph_block.hpp include/audio/effects/native.hpp $(GRAPH_LLVM_ROOT)/ready Makefile
-	@mkdir -p "$(dir $@)"
-	$(CXX) $(CXXFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections \
+	$(call step_msg,LINK,$@)
+	$(Q)mkdir -p "$(dir $@)"
+	$(Q)$(CXX) $(CXXFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections \
 		-isystem "$(GRAPH_LLVM_ROOT)/source/llvm/include" \
 		-isystem "$(GRAPH_LLVM_ROOT)/build/include" -o "$@" "$<" \
 		-Wl,--start-group $(wildcard $(GRAPH_LLVM_ROOT)/build/lib/libLLVM*.a) -Wl,--end-group $(LIBS) -ldl
 
 $(HOST_GRAPH_COMPILER): tools/build/graph-compiler.cpp include/audio/graph_native.hpp include/audio/plugin_native.hpp include/audio/graph_block.hpp include/audio/effects/native.hpp
-	@mkdir -p "$(dir $@)"
+	$(call step_msg,LINK,$@)
+	$(Q)mkdir -p "$(dir $@)"
 	@command -v "$(HOST_LLVM_CONFIG)" >/dev/null || { echo "LLVM development files required for native graph tests"; exit 1; }
-	$(HOSTCXX) $(HOST_CXXFLAGS) -Iinclude $(addprefix -isystem ,$(filter-out /usr/include,$(shell $(HOST_LLVM_CONFIG) --includedir))) \
+	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Iinclude $(addprefix -isystem ,$(filter-out /usr/include,$(shell $(HOST_LLVM_CONFIG) --includedir))) \
 		$(filter-out -I/usr/include,$(shell $(HOST_LLVM_CONFIG) --cflags)) -std=c++17 -o "$@" "$<" \
 		$$($(HOST_LLVM_CONFIG) --ldflags --libs core nativecodegen object runtimedyld executionengine passes --system-libs)
 
 $(DSP_BITCODE_DIR)/%.bc: src/audio/effects/%.cpp $(wildcard include/audio/effects/*.hpp) include/audio/graph_block.hpp include/defs.hpp Makefile $(AUDIOX_CONFIG_FILE)
 	@mkdir -p "$(dir $@)"
 	@command -v "$(DSP_CLANGXX)" >/dev/null || { echo "LLVM 21 Clang required for target DSP bitcode (DSP_CLANGXX)"; exit 1; }
-	$(DSP_CLANGXX) --target=aarch64-linux-gnu --gcc-toolchain=/usr -std=c++17 -O1 \
+	$(call step_count,$(OUT_DIR)/.progress-bitcode,$(words $(DSP_BITCODE_FILES)),BITCODE,$<)
+	$(Q)$(DSP_CLANGXX) --target=aarch64-linux-gnu --gcc-toolchain=/usr -std=c++17 -O1 \
 		-fPIC -fno-exceptions -fno-rtti -fno-stack-protector -ffp-contract=off -fno-unwind-tables -fno-asynchronous-unwind-tables \
 		-DAUDIOX_DSP_BITCODE -DAUDIOX_SAMPLE_RATE=$(AUDIOX_SAMPLE_RATE) -DAUDIOX_BUFFER_FRAMES=$(AUDIOX_BUFFER_FRAMES) \
 		-Iinclude -emit-llvm -c "$<" -o "$@"
 
 $(HOST_DSP_BITCODE_DIR)/%.bc: src/audio/effects/%.cpp $(wildcard include/audio/effects/*.hpp) include/audio/graph_block.hpp include/defs.hpp Makefile
 	@mkdir -p "$(dir $@)"
-	$(HOST_CLANGXX) -std=c++17 -O1 -fPIC -fno-exceptions -fno-rtti -fno-stack-protector -ffp-contract=off \
+	$(call step_count,$(OUT_DIR)/.progress-host-bitcode,$(words $(HOST_DSP_BITCODE_FILES)),BITCODE,$<)
+	$(Q)$(HOST_CLANGXX) -std=c++17 -O1 -fPIC -fno-exceptions -fno-rtti -fno-stack-protector -ffp-contract=off \
 		-fno-unwind-tables -fno-asynchronous-unwind-tables -DAUDIOX_DSP_BITCODE \
 		-DAUDIOX_SAMPLE_RATE=48000 -DAUDIOX_BUFFER_FRAMES=128 -Iinclude -emit-llvm -c "$<" -o "$@"
 
@@ -668,30 +713,33 @@ $(OUT_DIR)/plugins/gain.bc: examples/plugins/gain/gain.c include/audio/plugin_ap
 $(OUT_DIR)/plugins/softclip.bc: examples/plugins/softclip/softclip.c include/audio/plugin_api.h
 $(OUT_DIR)/plugins/gain.bc $(OUT_DIR)/plugins/softclip.bc:
 	@mkdir -p "$(dir $@)"
-	$(DSP_CLANGXX) --target=aarch64-linux-gnu -x c -std=c11 -O1 -fPIC -fno-stack-protector \
+	$(call step_msg,BITCODE,$<)
+	$(Q)$(DSP_CLANGXX) --target=aarch64-linux-gnu -x c -std=c11 -O1 -fPIC -fno-stack-protector \
 		-ffp-contract=off -fno-unwind-tables -fno-asynchronous-unwind-tables \
 		-Iinclude -emit-llvm -c -o "$@" "$<"
 
 $(OUT_DIR)/plugins/%.axm: $(OUT_DIR)/plugins/%.bc examples/plugins/%/axm.txt $(OUT_DIR)/host/axm-pack
-	@rm -f "$@"
-	"$(OUT_DIR)/host/axm-pack" "examples/plugins/$*/axm.txt" "$<" "$@" $(wildcard examples/plugins/$*/*.html examples/plugins/$*/*.js examples/plugins/$*/*.css)
+	$(call step_msg,AXM,$@)
+	$(Q)rm -f "$@"
+	$(Q)"$(OUT_DIR)/host/axm-pack" "examples/plugins/$*/axm.txt" "$<" "$@" $(wildcard examples/plugins/$*/*.html examples/plugins/$*/*.js examples/plugins/$*/*.css)
 
 $(OUT_DIR)/host/axm-pack: tools/plugins/axm-pack.cpp src/audio/plugin_package.cpp include/audio/plugin_package.hpp include/audio/plugin_api.h
-	@mkdir -p "$(dir $@)"
-	$(HOSTCXX) $(HOST_CXXFLAGS) -Iinclude -o "$@" tools/plugins/axm-pack.cpp src/audio/plugin_package.cpp
+	$(call step_msg,HOSTCXX,$@)
+	$(Q)mkdir -p "$(dir $@)"
+	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Iinclude -o "$@" tools/plugins/axm-pack.cpp src/audio/plugin_package.cpp
 
 bootloader_rootfs: $(BOOTLOADER_ROOTFS_DIR)/init $(BOOT_MODULE_LOAD_LIST) $(BOOT_MODULE_LOAD_BASE_LIST)
-	@echo "Creating bootloader rootfs structure..."
-	mkdir -p $(BOOTLOADER_ROOTFS_DIR)/etc $(BOOTLOADER_ROOTFS_DIR)/lib/modules
-	mkdir -p $(BOOTLOADER_ROOTFS_DIR)/proc $(BOOTLOADER_ROOTFS_DIR)/sys $(BOOTLOADER_ROOTFS_DIR)/dev
-	mkdir -p $(BOOTLOADER_ROOTFS_DIR)/mnt/boot $(BOOTLOADER_ROOTFS_DIR)/mnt/rootfs
-	rm -rf $(BOOTLOADER_ROOTFS_DIR)/lib/modules/*
-	cp -r "$(OUT_DIR)/bootmodules_staging/$(KV)" $(BOOTLOADER_ROOTFS_DIR)/lib/modules/
-	cp $(BOOT_MODULE_LOAD_BASE_LIST) $(BOOTLOADER_ROOTFS_DIR)/etc/bootmodule-load.list
+	$(call step_msg,STAGE,bootloader rootfs)
+	$(Q)mkdir -p $(BOOTLOADER_ROOTFS_DIR)/etc $(BOOTLOADER_ROOTFS_DIR)/lib/modules
+	$(Q)mkdir -p $(BOOTLOADER_ROOTFS_DIR)/proc $(BOOTLOADER_ROOTFS_DIR)/sys $(BOOTLOADER_ROOTFS_DIR)/dev
+	$(Q)mkdir -p $(BOOTLOADER_ROOTFS_DIR)/mnt/boot $(BOOTLOADER_ROOTFS_DIR)/mnt/rootfs
+	$(Q)rm -rf $(BOOTLOADER_ROOTFS_DIR)/lib/modules/*
+	$(Q)cp -r "$(OUT_DIR)/bootmodules_staging/$(KV)" $(BOOTLOADER_ROOTFS_DIR)/lib/modules/
+	$(Q)cp $(BOOT_MODULE_LOAD_BASE_LIST) $(BOOTLOADER_ROOTFS_DIR)/etc/bootmodule-load.list
 
 $(LUA_STAGED_LICENSE): $(LUA_LICENSE)
-	@mkdir -p "$(dir $@)"
-	install -m 0644 "$<" "$@"
+	$(Q)mkdir -p "$(dir $@)"
+	$(Q)install -m 0644 "$<" "$@"
 
 # The device web UI is compiled from web/embedded (see web/embedded/build.js).
 # WEB_MINIFY=0 keeps readable scripts for on-device debugging.
@@ -700,7 +748,8 @@ WEB_BUILD_FLAGS := $(if $(filter 0,$(WEB_MINIFY)),--no-minify,)
 
 .PHONY: web_assets
 web_assets: $(CURDIR)/web/embedded/node_modules/.audiox-assets-installed
-	node "$(CURDIR)/web/embedded/build.js" --target device --out "$(OUT_DIR)/web-device" --index "$(WEB_INDEX_HTML)" $(WEB_BUILD_FLAGS)
+	$(call step_msg,WEBUI,$(OUT_DIR)/web-device)
+	$(Q)node "$(CURDIR)/web/embedded/build.js" --target device --out "$(OUT_DIR)/web-device" --index "$(WEB_INDEX_HTML)" $(WEB_BUILD_FLAGS) >/dev/null
 
 # Public website (download page, docs and Live Demo), staged like the Pages
 # workflow minus the release-archive mirror. Served at http://127.0.0.1:$(SITE_PORT)/
@@ -721,18 +770,17 @@ $(CURDIR)/web/embedded/node_modules/.audiox-assets-installed: $(CURDIR)/web/embe
 	touch "$@"
 
 rootfs: $(ROOTFS_DIR)/init $(ROOTFS_DIR)/sbin/audiox-main $(ROOTFS_DIR)/sbin/audiox-audio-worker $(GRAPH_COMPILER_BIN) $(DSP_BITCODE_FILES) $(MODULE_LOAD_LIST) $(MODULE_LOAD_BASE_LIST) $(MODULE_LOAD_NORMAL_LIST) bluetooth_firmware $(SBC_STATIC_LIB) $(LUA_STAGED_LICENSE) $(DNSMASQ_BIN) check_dnsmasq_conf web_assets
-	@echo "Creating runtime rootfs structure..."
-	rm -f "$(ROOTFS_DIR)/sbin/audiox-plugin-worker"
-	mkdir -p $(ROOTFS_DIR)/bin $(ROOTFS_DIR)/sbin $(ROOTFS_DIR)/etc
-	mkdir -p $(ROOTFS_DIR)/proc $(ROOTFS_DIR)/sys $(ROOTFS_DIR)/dev $(ROOTFS_DIR)/tmp
-	mkdir -p $(ROOTFS_DIR)/etc/www
-	mkdir -p "$(ROOTFS_DIR)/usr/share/audiox/dsp"
-	cp $(DSP_BITCODE_FILES) "$(ROOTFS_DIR)/usr/share/audiox/dsp/"
-	mkdir -p $(ROOTFS_DIR)/lib/modules
-	mkdir -p $(ROOTFS_DIR)/lib/firmware/brcm
-	rm -f $(ROOTFS_DIR)/lib/firmware/brcm/*.hcd
-	cp "$(BT_FIRMWARE_FILE)" "$(ROOTFS_DIR)/lib/firmware/brcm/$(BT_FIRMWARE).hcd"
-	@echo "Staging glibc runtime for /audiox/ffmpeg from $(FFMPEG_CROSS_LIB_DIR)..."
+	$(call step_msg,STAGE,runtime rootfs)
+	$(Q)rm -f "$(ROOTFS_DIR)/sbin/audiox-plugin-worker"
+	$(Q)mkdir -p $(ROOTFS_DIR)/bin $(ROOTFS_DIR)/sbin $(ROOTFS_DIR)/etc
+	$(Q)mkdir -p $(ROOTFS_DIR)/proc $(ROOTFS_DIR)/sys $(ROOTFS_DIR)/dev $(ROOTFS_DIR)/tmp
+	$(Q)mkdir -p $(ROOTFS_DIR)/etc/www
+	$(Q)mkdir -p "$(ROOTFS_DIR)/usr/share/audiox/dsp"
+	$(Q)cp $(DSP_BITCODE_FILES) "$(ROOTFS_DIR)/usr/share/audiox/dsp/"
+	$(Q)mkdir -p $(ROOTFS_DIR)/lib/modules
+	$(Q)mkdir -p $(ROOTFS_DIR)/lib/firmware/brcm
+	$(Q)rm -f $(ROOTFS_DIR)/lib/firmware/brcm/*.hcd
+	$(Q)cp "$(BT_FIRMWARE_FILE)" "$(ROOTFS_DIR)/lib/firmware/brcm/$(BT_FIRMWARE).hcd"
 	@for lib in $(FFMPEG_RUNTIME_LIBS); do \
 		if [ ! -e "$(FFMPEG_CROSS_LIB_DIR)/$$lib" ]; then \
 			echo "Error: missing $$lib in $(FFMPEG_CROSS_LIB_DIR)"; \
@@ -740,66 +788,54 @@ rootfs: $(ROOTFS_DIR)/init $(ROOTFS_DIR)/sbin/audiox-main $(ROOTFS_DIR)/sbin/aud
 		fi; \
 		cp -Lf "$(FFMPEG_CROSS_LIB_DIR)/$$lib" "$(ROOTFS_DIR)/lib/$$lib"; \
 	done
-	
-	@echo "Staging root folder contents..."
 	@if [ -d "$(CURDIR)/root" ]; then \
 		cp -a $(CURDIR)/root/* $(ROOTFS_DIR)/; \
 	fi
-	
-	@echo "Staging kernel objects into target lib tree..."
 	@mkdir -p "$(ROOTFS_DIR)/usr/share/licenses/audiox/libsbc"
-	cp "$(SBC_SRC_DIR)/COPYING.LIB" "$(ROOTFS_DIR)/usr/share/licenses/audiox/libsbc/COPYING.LIB"
-	@echo "Staging static dnsmasq $(DNSMASQ_VERSION)..."
+	$(Q)cp "$(SBC_SRC_DIR)/COPYING.LIB" "$(ROOTFS_DIR)/usr/share/licenses/audiox/libsbc/COPYING.LIB"
 	@mkdir -p "$(ROOTFS_DIR)/usr/share/licenses/audiox/llvm/BLAKE3"
-	cp "$(GRAPH_LLVM_ROOT)/source/llvm/LICENSE.TXT" "$(ROOTFS_DIR)/usr/share/licenses/audiox/llvm/LICENSE.TXT"
-	cp "$(GRAPH_LLVM_ROOT)/source/llvm/lib/Support/BLAKE3/LICENSE" "$(ROOTFS_DIR)/usr/share/licenses/audiox/llvm/BLAKE3/LICENSE"
+	$(Q)cp "$(GRAPH_LLVM_ROOT)/source/llvm/LICENSE.TXT" "$(ROOTFS_DIR)/usr/share/licenses/audiox/llvm/LICENSE.TXT"
+	$(Q)cp "$(GRAPH_LLVM_ROOT)/source/llvm/lib/Support/BLAKE3/LICENSE" "$(ROOTFS_DIR)/usr/share/licenses/audiox/llvm/BLAKE3/LICENSE"
 	@for source in regex_impl.h regstrlcpy.c regfree.c regutils.h regex2.h regexec.c regerror.c regcomp.c \
 		xxhash.cpp UnicodeNameToCodepointGenerated.cpp MD5.cpp SHA256.cpp ConvertUTF.cpp SHA1.cpp; do \
 		sed '/^#/,$$d' "$(GRAPH_LLVM_ROOT)/source/llvm/lib/Support/$$source" \
 			> "$(ROOTFS_DIR)/usr/share/licenses/audiox/llvm/$$source.NOTICE"; \
 	done
-	install -m 0755 "$(DNSMASQ_BIN)" "$(ROOTFS_DIR)/sbin/dnsmasq"
+	$(Q)install -m 0755 "$(DNSMASQ_BIN)" "$(ROOTFS_DIR)/sbin/dnsmasq"
 	@mkdir -p "$(ROOTFS_DIR)/usr/share/licenses/audiox/dnsmasq"
-	cp "$(dir $(DNSMASQ_BIN))COPYING" "$(dir $(DNSMASQ_BIN))COPYING-v3" \
+	$(Q)cp "$(dir $(DNSMASQ_BIN))COPYING" "$(dir $(DNSMASQ_BIN))COPYING-v3" \
 		"$(ROOTFS_DIR)/usr/share/licenses/audiox/dnsmasq/"
-	rm -rf $(ROOTFS_DIR)/lib/modules/*
-	cp -r "$(OUT_DIR)/modules_staging/$(KV)" $(ROOTFS_DIR)/lib/modules/
-	cp $(MODULE_LOAD_LIST) $(ROOTFS_DIR)/etc/module-load.list
-	cp $(MODULE_LOAD_BASE_LIST) $(ROOTFS_DIR)/etc/module-load.base.list
-	cp $(MODULE_LOAD_NORMAL_LIST) $(ROOTFS_DIR)/etc/module-load.normal.list
+	$(Q)rm -rf $(ROOTFS_DIR)/lib/modules/*
+	$(Q)cp -r "$(OUT_DIR)/modules_staging/$(KV)" $(ROOTFS_DIR)/lib/modules/
+	$(Q)cp $(MODULE_LOAD_LIST) $(ROOTFS_DIR)/etc/module-load.list
+	$(Q)cp $(MODULE_LOAD_BASE_LIST) $(ROOTFS_DIR)/etc/module-load.base.list
+	$(Q)cp $(MODULE_LOAD_NORMAL_LIST) $(ROOTFS_DIR)/etc/module-load.normal.list
 	@echo "$(AUDIOX_VERSION_STRING) (built $$(date -u +%Y-%m-%dT%H:%M:%SZ))" > "$(ROOTFS_DIR)/etc/audiox-version"
 	@if [ -f "$(BOOT_LOGO_PPM)" ]; then \
-		echo "Staging boot logo from $(BOOT_LOGO_PPM)..."; \
 		cp "$(BOOT_LOGO_PPM)" "$(ROOTFS_DIR)/etc/logo_boot.ppm"; \
 	else \
 		echo "Warning: boot logo file not found at $(BOOT_LOGO_PPM)"; \
 	fi
-	@echo "Staging compiled web UI from $(OUT_DIR)/web-device/..."
-	mkdir -p "$(ROOTFS_DIR)/etc/www"
-	cp -a "$(OUT_DIR)/web-device/." "$(ROOTFS_DIR)/etc/www/"
+	$(Q)mkdir -p "$(ROOTFS_DIR)/etc/www"
+	$(Q)cp -a "$(OUT_DIR)/web-device/." "$(ROOTFS_DIR)/etc/www/"
 	@if [ "$(WEB_LOGO_SVG)" != "$(CURDIR)/assets/branding/logo_nobg.svg" ] && [ -f "$(WEB_LOGO_SVG)" ]; then \
-		echo "Staging web logo svg from $(WEB_LOGO_SVG)..."; \
 		cp "$(WEB_LOGO_SVG)" "$(ROOTFS_DIR)/etc/www/logo_nobg.svg"; \
 	fi
 	@if [ -f "$(WEB_LOGO_PNG)" ]; then \
-		echo "Staging web logo png from $(WEB_LOGO_PNG)..."; \
 		cp "$(WEB_LOGO_PNG)" "$(ROOTFS_DIR)/etc/www/logo_nobg.png"; \
 	fi
 	@if [ "$(WEB_FAVICON_SVG)" != "$(CURDIR)/assets/branding/logo_small.svg" ] && [ -f "$(WEB_FAVICON_SVG)" ]; then \
-		echo "Staging web favicon svg from $(WEB_FAVICON_SVG)..."; \
 		cp "$(WEB_FAVICON_SVG)" "$(ROOTFS_DIR)/etc/www/logo_small.svg"; \
 	elif [ ! -f "$(WEB_FAVICON_SVG)" ]; then \
 		echo "Warning: web favicon svg not found at $(WEB_FAVICON_SVG)"; \
 	fi
 	@if [ -f "$(WEB_FAVICON_PNG)" ]; then \
-		echo "Staging web favicon png from $(WEB_FAVICON_PNG)..."; \
 		cp "$(WEB_FAVICON_PNG)" "$(ROOTFS_DIR)/etc/www/logo_small.png"; \
 	else \
 		echo "Warning: web favicon png not found at $(WEB_FAVICON_PNG)"; \
 	fi
 	@if [ "$(ENABLE_ALSA)" = "1" ]; then \
 		if [ -f "$(ALSA_CONF_DIR)/alsa.conf" ]; then \
-			echo "Staging ALSA config from $(ALSA_CONF_DIR)..."; \
 			mkdir -p "$(ROOTFS_DIR)$(ALSA_PREFIX)/share"; \
 			cp -a "$(ALSA_CONF_DIR)" "$(ROOTFS_DIR)$(ALSA_PREFIX)/share/"; \
 		else \
@@ -819,28 +855,27 @@ stage_ffmpeg: ffmpeg
 	fi
 
 bootloader_initramfs: bootloader_rootfs
-	@echo "Packaging bootloader initramfs..."
-	rm -rf $(BOOTLOADER_STAGE_DIR)
-	mkdir -p $(BOOTLOADER_STAGE_DIR)
-	cp -a $(BOOTLOADER_ROOTFS_DIR)/. $(BOOTLOADER_STAGE_DIR)/
-	$(STRIP) --strip-all $(BOOTLOADER_STAGE_DIR)/init
-	cd $(BOOTLOADER_STAGE_DIR) && \
-	find . -print0 | cpio --null --create --format=newc | gzip -9 > $(INITRAMFS)
+	$(call step_msg,INITRAMFS,$(INITRAMFS))
+	$(Q)rm -rf $(BOOTLOADER_STAGE_DIR)
+	$(Q)mkdir -p $(BOOTLOADER_STAGE_DIR)
+	$(Q)cp -a $(BOOTLOADER_ROOTFS_DIR)/. $(BOOTLOADER_STAGE_DIR)/
+	$(Q)$(STRIP) --strip-all $(BOOTLOADER_STAGE_DIR)/init
+	$(Q)cd $(BOOTLOADER_STAGE_DIR) && \
+	find . -print0 | cpio --quiet --null --create --format=newc | gzip -9 > $(INITRAMFS)
 
 # Binaries are stripped only in the packaged copy; $(ROOTFS_DIR) keeps symbols for debugging.
 program_initramfs: rootfs
-	@echo "Packaging runtime initramfs..."
-	rm -rf $(PROGRAM_STAGE_DIR)
-	mkdir -p $(PROGRAM_STAGE_DIR)/program
-	cp -a $(ROOTFS_DIR)/. $(PROGRAM_STAGE_DIR)/program/
-	$(STRIP) --strip-all $(PROGRAM_STAGE_DIR)/program/init $(PROGRAM_STAGE_DIR)/program/sbin/*
-	$(STRIP) --strip-unneeded $(addprefix $(PROGRAM_STAGE_DIR)/program/lib/,$(FFMPEG_RUNTIME_LIBS))
-	cd $(PROGRAM_STAGE_DIR) && \
-	find . -print0 | cpio --null --create --format=newc | gzip -9 > $(PROGRAM_INITRAMFS)
+	$(call step_msg,INITRAMFS,$(PROGRAM_INITRAMFS))
+	$(Q)rm -rf $(PROGRAM_STAGE_DIR)
+	$(Q)mkdir -p $(PROGRAM_STAGE_DIR)/program
+	$(Q)cp -a $(ROOTFS_DIR)/. $(PROGRAM_STAGE_DIR)/program/
+	$(Q)$(STRIP) --strip-all $(PROGRAM_STAGE_DIR)/program/init $(PROGRAM_STAGE_DIR)/program/sbin/*
+	$(Q)$(STRIP) --strip-unneeded $(addprefix $(PROGRAM_STAGE_DIR)/program/lib/,$(FFMPEG_RUNTIME_LIBS))
+	$(Q)cd $(PROGRAM_STAGE_DIR) && \
+	find . -print0 | cpio --quiet --null --create --format=newc | gzip -9 > $(PROGRAM_INITRAMFS)
 
 initramfs: bootloader_initramfs program_initramfs
-	@echo "Success! audiox bootloader built at: $(INITRAMFS)"
-	@echo "Success! audiox runtime built at: $(PROGRAM_INITRAMFS)"
+	$(call step_msg,DONE,$(INITRAMFS) & $(PROGRAM_INITRAMFS))
 
 $(COMBINED_INITRAMFS): initramfs
 	cat $(INITRAMFS) $(PROGRAM_INITRAMFS) > $(COMBINED_INITRAMFS)

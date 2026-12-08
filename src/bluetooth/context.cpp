@@ -1,4 +1,5 @@
 #include "bluetooth/context.hpp"
+#include "config/file.hpp"
 #include "config/schema.hpp"
 #include "json.hpp"
 #include "bluetooth/a2dp.hpp"
@@ -3533,10 +3534,10 @@ bool BluetoothContext::savePaired() {
         printf("[BT] [WARN] cannot create %s: %s\n", BT_STATE_DIR, strerror(errno));
         return false;
     }
-    const char *tmpPath = BT_PAIRED_FILE ".tmp";
-    FILE *fp = fopen(tmpPath, "w");
+    audiox::AtomicConfigFile file(BT_PAIRED_FILE);
+    FILE *fp = file.get();
     if (!fp) {
-        printf("[BT] [WARN] cannot write %s: %s\n", tmpPath, strerror(errno));
+        printf("[BT] [WARN] cannot write %s: %s\n", BT_PAIRED_FILE, strerror(errno));
         return false;
     }
     fprintf(fp, "# audiox bluetooth paired v%u\n", BLUETOOTH_PAIRED_SCHEMA_VERSION);
@@ -3561,23 +3562,8 @@ bool BluetoothContext::savePaired() {
                     device.audioSink ? 1U : 0U);
         }
     }
-    bool saved = fflush(fp) == 0;
-    if (!saved) {
-        printf("[BT] [WARN] cannot flush %s: %s\n", tmpPath, strerror(errno));
-    }
-    if (fsync(fileno(fp)) != 0) {
-        printf("[BT] [WARN] cannot sync %s: %s\n", tmpPath, strerror(errno));
-        saved = false;
-    }
-    if (fclose(fp) != 0) {
-        printf("[BT] [WARN] cannot close %s: %s\n", tmpPath, strerror(errno));
-        saved = false;
-    }
-    if (!saved) {
-        return false;
-    }
-    if (rename(tmpPath, BT_PAIRED_FILE) != 0) {
-        printf("[BT] [WARN] cannot replace %s: %s\n", BT_PAIRED_FILE, strerror(errno));
+    if (file.commit() < 0) {
+        printf("[BT] [WARN] cannot save %s: %s\n", BT_PAIRED_FILE, strerror(errno));
         return false;
     }
     return true;

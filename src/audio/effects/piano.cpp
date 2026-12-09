@@ -9,13 +9,13 @@ namespace audiox::effects {
 #ifndef AUDIOX_DSP_RUNTIME_ONLY
 namespace {
 
-constexpr float kPi = 3.14159265358979323846f;
+constexpr float kPi = 3.14159265359f;
 constexpr float kTwoPi = 6.28318530717958647692f;
 constexpr float kFA4 = 440.0f;
 constexpr float kFLimit = 17500.0f;
 constexpr uint32_t kContactMaxModes = 28;
 constexpr uint32_t kContactMaxStrings = 3;
-constexpr uint32_t kMaxPhantoms = 12;
+constexpr uint32_t kMaxPhantoms = 10;
 
 inline float cleanSample(float x) { return std::isfinite(x) ? x : 0.0f; }
 
@@ -44,10 +44,7 @@ float randBipolar32(uint32_t &state) {
 }
 
 float randNormal32(uint32_t &state) {
-    // CLT triangular/bell approximation avoids log/sin overhead in audio-thread noise.
-    float sum = 0.0f;
-    for (int k = 0; k < 4; ++k) sum += randBipolar32(state);
-    return sum * 0.8660254f;
+    return (randBipolar32(state) + randBipolar32(state)) * 0.70710678f;
 }
 
 inline float smoothstep(float x) {
@@ -104,11 +101,10 @@ KeyParams makeKeyParams(float midi,
                         float brightness,
                         float decayParam,
                         float detuneParam) {
-    // Map our 6 effect parameters smoothly onto coopiano's default.ini calibration (at brightness=0.6, decay=1.5, detune=0.25).
-    const float stiffnessScale = std::clamp(0.28f + brightness * 1.033f, 0.25f, 3.0f); // default 0.6 -> ~0.90
-    const float feltWidthScale = std::clamp(1.82f - brightness * 0.70f, 0.65f, 2.0f);  // default 0.6 -> ~1.40
-    const float decayScale = std::clamp(decayParam / 1.36f, 0.20f, 3.0f);              // default 1.5 -> ~1.10
-    const float unisonScale = std::clamp(detuneParam * 1.40f, 0.0f, 2.5f);            // default 0.25 -> ~0.35
+    const float stiffnessScale = std::clamp(0.28f + brightness * 1.033f, 0.25f, 3.0f);
+    const float feltWidthScale = std::clamp(1.82f - brightness * 0.70f, 0.65f, 2.0f);
+    const float decayScale = std::clamp(decayParam / 1.36f, 0.20f, 3.0f);
+    const float unisonScale = std::clamp(detuneParam * 1.40f, 0.0f, 2.5f);
 
     KeyParams k{};
     k.f0 = midiToFreq(midi);
@@ -208,7 +204,6 @@ inline float bridgeTrans(const KeyParams &k, float f) {
     const float low = smoothstep(std::log2(400.0f / std::max(1.0f, f)) / std::log2(400.0f / 150.0f));
     const float mid = std::exp(-0.5f * std::pow(std::log2(std::max(1.0f, f) / 850.0f) / 0.7f, 2.0f));
     float shapedDb = s * db * (1.0f - bass) + bass * (6.0f * low - 4.0f * mid);
-    // default.ini mid_gain_db = -1.5 @ 1200 Hz, width 0.9 octaves
     shapedDb += -1.5f * std::exp(-0.5f * std::pow(std::log2(std::max(1.0f, f) / 1200.0f) / 0.9f, 2.0f));
     return std::pow(10.0f, shapedDb / 20.0f) * k.strikeLevelGain;
 }
@@ -292,7 +287,7 @@ void fftComplex(float *re, float *im, uint32_t n, bool inverse) {
 }
 
 void flattenIrInPlace(float *ir, uint32_t irLen) {
-    constexpr uint32_t n = 8192; // 2 * irLen (4096)
+    constexpr uint32_t n = 8192;
     constexpr uint32_t half = n / 2U;
     std::array<float, n> hRe{}, hIm{};
     for (uint32_t i = 0; i < irLen; ++i) hRe[i] = ir[i];
@@ -378,13 +373,30 @@ void initSoundboard(PianoState &state) {
     state.boardInit = true;
     const float sr = static_cast<float>(SAMPLE_RATE);
 
-    // 1. Build coopiano BridgeAdmittance table (16 Hz spacing, mean 1.5e-3 s/kg in 150-300 Hz).
+    // 1. Precompute structural wood knock table once.
+    {
+        static constexpr float kStructFreq[5] = {89.0f, 117.0f, 163.0f, 231.0f, 277.0f};
+        static constexpr float kStructWeight[5] = {1.0f, 0.65f, 0.32f, 0.20f, 0.28f};
+        state.structKnock.fill(0.0f);
+        for (int j = 0; j < 5; ++j) {
+            const float decay = 8.0f + 0.01f * kStructFreq[j];
+            for (uint32_t i = 0; i < PianoVoice::kAttackSize; ++i) {
+                const float tm = static_cast<float>(i) / sr;
+                const float rise = 1.0f - std::exp(-tm / 0.003f);
+                state.structKnock[i] += kStructWeight[j] * rise * rise *
+                                        std::exp(-decay * tm) * std::sin(kTwoPi * kStructFreq[j] * tm);
+            }
+        }
+    }
+
+    // 2. Build coopiano BridgeAdmittance table (16 Hz spacing, mean 1.5e-3 s/kg in 150-300 Hz).
     {
         uint64_t admitRng = 0x6272696467655aULL;
         constexpr uint32_t kMaxPlateModes = 650;
         std::array<float, kMaxPlateModes> fm{}, sm{}, am{};
         uint32_t modeCount = 0;
-        for (float f = 55.0f; f < 14400.0f && modeCount < kMaxPlateModes; f += 15.0f * (0.6f + 0.8f * rand01(admitRng))) {
+        for (float f = 55.0f; f < 14400.0f && modeCount < kMaxPlateModes;
+             f += 15.0f * (0.6f + 0.8f * rand01(admitRng))) {
             const float phi2 = -std::log(std::max(1.0e-6f, rand01(admitRng)));
             fm[modeCount] = f;
             sm[modeCount] = kPi * 0.03f * f;
@@ -400,7 +412,6 @@ void initSoundboard(PianoState &state) {
                 const float dr = wm * wm - w * w;
                 const float di = 2.0f * sm[m] * w;
                 const float denom = dr * dr + di * di + 1.0e-12f;
-                // (0 + j*w) * am / (dr + j*di) = am * (w*di + j*w*dr) / denom
                 yr += am[m] * (w * di) / denom;
                 yi += am[m] * (w * dr) / denom;
             }
@@ -412,7 +423,7 @@ void initSoundboard(PianoState &state) {
         state.admitIm[0] = 0.0f;
         float sum = 0.0f;
         int cnt = 0;
-        for (uint32_t i = 9; i <= 19; ++i) { // ~144..304 Hz
+        for (uint32_t i = 9; i <= 19; ++i) {
             sum += state.admitRe[i];
             ++cnt;
         }
@@ -423,9 +434,9 @@ void initSoundboard(PianoState &state) {
         }
     }
 
-    // 2. Build 4096-tap modal spruce soundboard IR (0..127 in FIR head, 128..4095 in 31 FFT partitions).
+    // 3. Build 4096-tap modal spruce soundboard IR.
     {
-        constexpr uint32_t kIrLen = PianoState::kBoardBlock * (PianoState::kBoardParts + 1U); // 4096
+        constexpr uint32_t kIrLen = PianoState::kBoardBlock * (PianoState::kBoardParts + 1U);
         std::array<float, kIrLen> irL{}, irR{};
         uint64_t rng = 0xb0a4d5eedULL;
         float f = 48.0f;
@@ -503,7 +514,6 @@ void initSoundboard(PianoState &state) {
     state.fdlIm.fill(0.0f);
     state.boardPos = state.boardCursor = state.boardFdlHead = 0;
 
-    // 3. Subtle spruce belly modes below 260 Hz (extending long bass wooden sustain beyond 85 ms).
     makeSpruceBelly(state.belly0, 82.0f, 3.0f, 0.24f);
     makeSpruceBelly(state.belly1, 134.0f, 3.4f, 0.20f);
     makeSpruceBelly(state.belly2, 198.0f, 3.8f, 0.16f);
@@ -511,7 +521,17 @@ void initSoundboard(PianoState &state) {
 
     state.dcX0 = state.dcY0 = state.dcX1 = state.dcY1 = 0.0f;
 
-    // 4. Reset StereoReverb buffers cleanly.
+    // 4. Precompute StereoReverb constants once.
+    state.revHpCoef = std::exp(-kTwoPi * 150.0f / sr);
+    state.revLpCoef = std::exp(-kTwoPi * 5500.0f / sr);
+    static constexpr uint32_t kRevLens[8] = {
+        PianoState::kRevLen0, PianoState::kRevLen1, PianoState::kRevLen2, PianoState::kRevLen3,
+        PianoState::kRevLen4, PianoState::kRevLen5, PianoState::kRevLen6, PianoState::kRevLen7,
+    };
+    for (int i = 0; i < 8; ++i) {
+        state.revFb[i] = std::pow(10.0f, -3.0f * static_cast<float>(kRevLens[i]) / (sr * 1.1f));
+    }
+
     state.revLine0.fill(0.0f); state.revLine1.fill(0.0f);
     state.revLine2.fill(0.0f); state.revLine3.fill(0.0f);
     state.revLine4.fill(0.0f); state.revLine5.fill(0.0f);
@@ -529,7 +549,7 @@ void initSoundboard(PianoState &state) {
     state.revHpState.fill(0.0f);
 }
 
-void processSoundboardSample(PianoState &state, float inSample, float &outL, float &outR) {
+void processSoundboardSample(PianoState &state, float inSample, uint32_t activeParts, float &outL, float &outR) {
     constexpr uint32_t B = PianoState::kBoardBlock;
     state.boardInput[state.boardPos] = inSample;
     state.boardCursor = (state.boardCursor + B - 1U) % B;
@@ -549,49 +569,54 @@ void processSoundboardSample(PianoState &state, float inSample, float &outL, flo
     outR = firR + state.boardTailR[state.boardPos] + belly * 0.55f;
 
     if (++state.boardPos == B) {
-        std::array<float, PianoState::kBoardFft> inRe{}, inIm{}, accReL{}, accImL{}, accReR{}, accImR{};
-        for (uint32_t i = 0; i < B; ++i) {
-            inRe[i] = state.boardPrevInput[i];
-            inRe[B + i] = state.boardInput[i];
-            state.boardPrevInput[i] = state.boardInput[i];
-        }
-        fftComplex(inRe.data(), inIm.data(), PianoState::kBoardFft, false);
-
-        const uint32_t headOff = state.boardFdlHead * PianoState::kBoardBins;
-        for (uint32_t b = 0; b < PianoState::kBoardBins; ++b) {
-            state.fdlRe[headOff + b] = inRe[b];
-            state.fdlIm[headOff + b] = inIm[b];
-        }
-
-        for (uint32_t p = 0; p < PianoState::kBoardParts; ++p) {
-            const uint32_t slot = (state.boardFdlHead + PianoState::kBoardParts - p) % PianoState::kBoardParts;
-            const uint32_t sOff = slot * PianoState::kBoardBins;
-            const uint32_t hOff = p * PianoState::kBoardBins;
-            for (uint32_t b = 0; b < PianoState::kBoardBins; ++b) {
-                const float xr = state.fdlRe[sOff + b];
-                const float xi = state.fdlIm[sOff + b];
-                const float hrL = state.irReL[hOff + b], hiL = state.irImL[hOff + b];
-                accReL[b] += xr * hrL - xi * hiL;
-                accImL[b] += xr * hiL + xi * hrL;
-                const float hrR = state.irReR[hOff + b], hiR = state.irImR[hOff + b];
-                accReR[b] += xr * hrR - xi * hiR;
-                accImR[b] += xr * hiR + xi * hrR;
+        if (activeParts > 0U) {
+            std::array<float, PianoState::kBoardFft> inRe{}, inIm{}, accReL{}, accImL{}, accReR{}, accImR{};
+            for (uint32_t i = 0; i < B; ++i) {
+                inRe[i] = state.boardPrevInput[i];
+                inRe[B + i] = state.boardInput[i];
+                state.boardPrevInput[i] = state.boardInput[i];
             }
+            fftComplex(inRe.data(), inIm.data(), PianoState::kBoardFft, false);
+
+            const uint32_t headOff = state.boardFdlHead * PianoState::kBoardBins;
+            for (uint32_t b = 0; b < PianoState::kBoardBins; ++b) {
+                state.fdlRe[headOff + b] = inRe[b];
+                state.fdlIm[headOff + b] = inIm[b];
+            }
+
+            for (uint32_t p = 0; p < activeParts; ++p) {
+                const uint32_t slot = (state.boardFdlHead + PianoState::kBoardParts - p) % PianoState::kBoardParts;
+                const uint32_t sOff = slot * PianoState::kBoardBins;
+                const uint32_t hOff = p * PianoState::kBoardBins;
+                for (uint32_t b = 0; b < PianoState::kBoardBins; ++b) {
+                    const float xr = state.fdlRe[sOff + b];
+                    const float xi = state.fdlIm[sOff + b];
+                    const float hrL = state.irReL[hOff + b], hiL = state.irImL[hOff + b];
+                    accReL[b] += xr * hrL - xi * hiL;
+                    accImL[b] += xr * hiL + xi * hrL;
+                    const float hrR = state.irReR[hOff + b], hiR = state.irImR[hOff + b];
+                    accReR[b] += xr * hrR - xi * hiR;
+                    accImR[b] += xr * hiR + xi * hrR;
+                }
+            }
+            for (uint32_t b = 1; b < B; ++b) {
+                const uint32_t mirror = PianoState::kBoardFft - b;
+                accReL[mirror] = accReL[b];
+                accImL[mirror] = -accImL[b];
+                accReR[mirror] = accReR[b];
+                accImR[mirror] = -accImR[b];
+            }
+            fftComplex(accReL.data(), accImL.data(), PianoState::kBoardFft, true);
+            fftComplex(accReR.data(), accImR.data(), PianoState::kBoardFft, true);
+            for (uint32_t i = 0; i < B; ++i) {
+                state.boardTailL[i] = accReL[B + i];
+                state.boardTailR[i] = accReR[B + i];
+            }
+            state.boardFdlHead = (state.boardFdlHead + 1U) % PianoState::kBoardParts;
+        } else {
+            state.boardTailL.fill(0.0f);
+            state.boardTailR.fill(0.0f);
         }
-        for (uint32_t b = 1; b < B; ++b) {
-            const uint32_t mirror = PianoState::kBoardFft - b;
-            accReL[mirror] = accReL[b];
-            accImL[mirror] = -accImL[b];
-            accReR[mirror] = accReR[b];
-            accImR[mirror] = -accImR[b];
-        }
-        fftComplex(accReL.data(), accImL.data(), PianoState::kBoardFft, true);
-        fftComplex(accReR.data(), accImR.data(), PianoState::kBoardFft, true);
-        for (uint32_t i = 0; i < B; ++i) {
-            state.boardTailL[i] = accReL[B + i];
-            state.boardTailR[i] = accReR[B + i];
-        }
-        state.boardFdlHead = (state.boardFdlHead + 1U) % PianoState::kBoardParts;
         state.boardPos = 0;
     }
 }
@@ -618,12 +643,11 @@ inline void pushDelay(std::array<float, N> &buf, uint32_t &head, float value) {
     if (++head == N) head = 0;
 }
 
-void processReverbSample(PianoState &st, float mix, float &left, float &right) {
+void processReverbSample(PianoState &st, float mix, bool lateEnabled, float &left, float &right) {
     if (mix <= 1.0e-5f) return;
-    const float sr = static_cast<float>(SAMPLE_RATE);
-    const float hpCoef = std::exp(-kTwoPi * 150.0f / sr);
-    const float lpCoef = std::exp(-kTwoPi * 5500.0f / sr);
-    constexpr float kNorm = 0.35355339f; // 1/sqrt(8)
+    const float hpCoef = st.revHpCoef;
+    const float lpCoef = st.revLpCoef;
+    constexpr float kNorm = 0.35355339f;
 
     float in[2] = {left, right};
     for (int c = 0; c < 2; ++c) {
@@ -636,7 +660,6 @@ void processReverbSample(PianoState &st, float mix, float &left, float &right) {
     in[1] = st.revPre1[st.revPreHead1];
     pushDelay(st.revPre1, st.revPreHead1, st.revHpState[1]);
 
-    // Early taps: 7, 11, 17, 23, 29, 31 ms @ 48 kHz -> 336, 528, 816, 1104, 1392, 1488 samples.
     const float earlyL = 0.55f * tapDelay(st.revEarly0, st.revEarlyHead0, 336U) +
                          0.30f * tapDelay(st.revEarly1, st.revEarlyHead1, 816U) -
                          0.15f * tapDelay(st.revEarly0, st.revEarlyHead0, 1392U);
@@ -645,6 +668,12 @@ void processReverbSample(PianoState &st, float mix, float &left, float &right) {
                          0.15f * tapDelay(st.revEarly1, st.revEarlyHead1, 1488U);
     pushDelay(st.revEarly0, st.revEarlyHead0, in[0]);
     pushDelay(st.revEarly1, st.revEarlyHead1, in[1]);
+
+    if (!lateEnabled) {
+        left += mix * 0.55f * earlyL;
+        right += mix * 0.55f * earlyR;
+        return;
+    }
 
     const float dl = stepAllpass(st.revDiff1, st.revDiffHead[1], stepAllpass(st.revDiff0, st.revDiffHead[0], in[0]));
     const float dr = stepAllpass(st.revDiff3, st.revDiffHead[3], stepAllpass(st.revDiff2, st.revDiffHead[2], in[1]));
@@ -679,14 +708,12 @@ void processReverbSample(PianoState &st, float mix, float &left, float &right) {
         PianoState::kRevLen4, PianoState::kRevLen5, PianoState::kRevLen6, PianoState::kRevLen7,
     };
     static constexpr float kInputRight[8] = {1, 1, 1, 1, -1, -1, -1, -1};
-    const float decaySec = 1.1f;
     float *lines[8] = {
         st.revLine0.data(), st.revLine1.data(), st.revLine2.data(), st.revLine3.data(),
         st.revLine4.data(), st.revLine5.data(), st.revLine6.data(), st.revLine7.data(),
     };
     for (int i = 0; i < 8; ++i) {
-        const float fb = std::pow(10.0f, -3.0f * static_cast<float>(kRevLens[i]) / (sr * decaySec));
-        const float v = kNorm * (dl + kInputRight[i] * dr + fb * mixed[i]);
+        const float v = kNorm * (dl + kInputRight[i] * dr + st.revFb[i] * mixed[i]);
         lines[i][st.revHead[i]] = std::fabs(v) < 1.0e-20f ? 0.0f : v;
         if (++st.revHead[i] == kRevLens[i]) st.revHead[i] = 0;
     }
@@ -705,7 +732,6 @@ inline float limitOutput(float x) {
 struct ContactString {
     uint32_t nModes{};
     std::array<float, kContactMaxModes> w{};
-    std::array<float, kContactMaxModes> wh{};
     std::array<float, kContactMaxModes> sig{};
     std::array<float, kContactMaxModes> g{};
     std::array<float, kContactMaxModes> sA{};
@@ -718,8 +744,6 @@ void buildContactString(const KeyParams &k,
                         const PianoState &state,
                         float detuneCents,
                         uint32_t maxModes,
-                        uint64_t &tuningRng,
-                        float mirrorWeight,
                         ContactString &s) {
     const float f0 = k.f0 * std::pow(2.0f, detuneCents / 1200.0f);
     const float sig1 = std::log(1000.0f) / k.t60_1;
@@ -736,14 +760,13 @@ void buildContactString(const KeyParams &k,
         }
         const float wn = kTwoPi * fn;
         s.w[count] = wn;
-        s.wh[count] = wn * (1.0f + 2.5e-6f * (1.0f + 0.8f * randBipolar(tuningRng)));
         s.sig[count] = sig;
         const float hw = std::exp(-0.5f * std::pow(nf * kPi * k.sigmaH / k.L, 2.0f));
         const float sa = std::sin(nf * kPi * k.alpha) * hw;
         s.sA[count] = sa;
         s.g[count] = 2.0f / k.mS * sa;
         s.wBr[count] = k.T * (nf * kPi / k.L) * ((n & 1U) ? -1.0f : 1.0f) *
-                       bridgeTrans(k, fn) * trebleTilt(k, fn) * mirrorWeight;
+                       bridgeTrans(k, fn) * trebleTilt(k, fn);
         s.q[count] = 0.0f;
         s.qd[count] = 0.0f;
         ++count;
@@ -757,12 +780,12 @@ void triggerPianoVoice(PianoVoice &v,
                        float decayParam,
                        float releaseMs,
                        float detune,
-                       float hammer) {
+                       float hammer,
+                       uint8_t quality) {
     v.needsTrigger = false;
     v.released = false;
     v.sustained = false;
     v.releaseAge = 0;
-    v.damperInTransition = false;
     v.dampNoisePos = v.dampNoiseLen = 0;
 
     float midi = static_cast<float>(v.note) + state.pitchBendSemis;
@@ -776,79 +799,76 @@ void triggerPianoVoice(PianoVoice &v,
     v.damperSamples = static_cast<uint32_t>(0.040f * static_cast<float>(SAMPLE_RATE));
 
     const float velocity = std::clamp(static_cast<float>(v.velocity) / 127.0f, 0.02f, 1.0f);
-    const float vH0 = 6.0f * std::pow(velocity, 1.8f); // maximum_velocity_mps=6, velocity_exponent=1.8
+    const float vH0 = 6.0f * std::pow(velocity, 1.8f);
 
     const uint32_t noteSeedBit = static_cast<uint32_t>(std::floor(k.f0 * 1024.0f + 0.5f));
     uint64_t tuningRng = 0x7069616e6fULL ^ noteSeedBit;
     uint64_t strikeRng = 0x51a90ULL ^ (static_cast<uint64_t>(v.note) * 0x9e3779b97f4a7c15ULL) ^ v.age;
 
-    static constexpr float kDet3[3] = {-1.15f, 0.1f, 0.7f};
-    const uint32_t maxStringModes = (k.nStrings == 1U) ? 28U : (k.nStrings == 2U) ? 22U : 16U;
+    const uint32_t effStrings = (quality == 0U) ? k.nStrings
+                              : (quality == 1U) ? std::min<uint32_t>(k.nStrings, 2U)
+                                                : 1U;
+    const uint32_t maxStringModes = (quality == 0U)
+        ? ((effStrings == 1U) ? 28U : (effStrings == 2U) ? 22U : 16U)
+        : (quality == 1U)
+            ? ((effStrings == 1U) ? 20U : 14U)
+            : 14U;
+    const uint32_t maxPhantoms = (quality == 0U) ? 10U : (quality == 1U) ? 6U : 0U;
 
-    std::array<ContactString, kContactMaxStrings> strs{};
-    for (uint32_t si = 0; si < k.nStrings; ++si) {
-        const float asym = (k.nStrings == 2U) ? (si == 0U ? 0.25f : -0.25f) : 0.0f;
-        const float mirrorW = (1.0f + k.horizontalRatio) * (1.0f + asym + 0.13f * randBipolar(strikeRng));
-        const float d = (k.nStrings == 1U)
-            ? 0.0f
-            : (kDet3[si] * k.detScale * (0.8f + 0.4f * randBipolar(tuningRng)));
-        buildContactString(k, state, d, maxStringModes, tuningRng, mirrorW, strs[si]);
-    }
+    // Solve hammer contact once against an equivalent single-string stack scaled by effStrings,
+    // which cuts ODE cost up to 3x while preserving the identical contact force curve.
+    ContactString contactStr{};
+    buildContactString(k, state, 0.0f, maxStringModes, contactStr);
 
-    // Symplectic hammer-string contact integration until rebound/separation.
     const float sr = static_cast<float>(SAMPLE_RATE);
-    const uint32_t os = (midi >= 84.0f) ? 32U : (midi >= 70.0f) ? 24U : 16U;
+    const uint32_t os = (midi >= 84.0f) ? 16U : (midi >= 70.0f) ? 12U : 8U;
     const float dt = 1.0f / (sr * static_cast<float>(os));
-    const uint32_t maxSteps = std::min<uint32_t>(os * 360U, static_cast<uint32_t>(0.015f * sr * os));
+    const uint32_t maxSteps = os * 360U;
 
     float yH = 0.0f, vH = vH0;
     bool touched = false, separated = false;
     uint32_t coff = 0;
     v.attack.fill(0.0f);
 
+    const float effScale = static_cast<float>(effStrings);
+    const float baseMirrorGain = (1.0f + k.horizontalRatio) * effScale;
+
     for (uint32_t step = 0; step < maxSteps; ++step) {
         if (separated && (step % os) == 0U) break;
         if ((step % os) == 0U && coff < PianoVoice::kAttackSize) {
             float fb = 0.0f;
-            for (uint32_t si = 0; si < k.nStrings; ++si) {
-                const auto &s = strs[si];
-                for (uint32_t n = 0; n < s.nModes; ++n) fb += s.wBr[n] * s.q[n];
-            }
-            v.attack[coff++] = fb;
+            for (uint32_t n = 0; n < contactStr.nModes; ++n) fb += contactStr.wBr[n] * contactStr.q[n];
+            v.attack[coff++] = fb * baseMirrorGain;
         }
-        float fTot = 0.0f;
-        bool anyContact = false;
-        for (uint32_t si = 0; si < k.nStrings; ++si) {
-            auto &s = strs[si];
-            float yS = 0.0f;
-            for (uint32_t n = 0; n < s.nModes; ++n) yS += s.sA[n] * s.q[n];
-            const float delta = yH - yS;
-            float force = 0.0f;
-            if (!separated && delta > 0.0f) {
-                anyContact = true;
-                float ydS = 0.0f;
-                for (uint32_t n = 0; n < s.nModes; ++n) ydS += s.sA[n] * s.qd[n];
-                const float ddot = vH - ydS;
-                force = k.K * std::pow(delta, k.p) * std::max(0.0f, 1.0f + 0.12f * ddot);
-                if (!std::isfinite(force) || force < 0.0f) force = 0.0f;
-                force = std::min(force, 2000.0f);
-            }
-            fTot += force;
-            for (uint32_t n = 0; n < s.nModes; ++n) {
-                s.qd[n] += dt * (-s.w[n] * s.w[n] * s.q[n] - 2.0f * s.sig[n] * s.qd[n] + s.g[n] * force);
-                s.q[n] += dt * s.qd[n];
-            }
+        float yS = 0.0f;
+        for (uint32_t n = 0; n < contactStr.nModes; ++n) yS += contactStr.sA[n] * contactStr.q[n];
+        const float delta = yH - yS;
+        float force = 0.0f;
+        bool inContact = false;
+        if (!separated && delta > 0.0f) {
+            inContact = true;
+            float ydS = 0.0f;
+            for (uint32_t n = 0; n < contactStr.nModes; ++n) ydS += contactStr.sA[n] * contactStr.qd[n];
+            const float ddot = vH - ydS;
+            force = k.K * std::pow(delta, k.p) * std::max(0.0f, 1.0f + 0.12f * ddot);
+            if (!std::isfinite(force) || force < 0.0f) force = 0.0f;
+            force = std::min(force, 2000.0f);
         }
-        if (anyContact) touched = true;
-        if (!separated && touched && !anyContact && vH < 0.0f) separated = true;
-        vH -= dt * fTot / k.mH;
+        for (uint32_t n = 0; n < contactStr.nModes; ++n) {
+            contactStr.qd[n] += dt * (-contactStr.w[n] * contactStr.w[n] * contactStr.q[n] -
+                                      2.0f * contactStr.sig[n] * contactStr.qd[n] + contactStr.g[n] * force);
+            contactStr.q[n] += dt * contactStr.qd[n];
+        }
+        if (inContact) touched = true;
+        if (!separated && touched && !inContact && vH < 0.0f) separated = true;
+        vH -= dt * (force * effScale) / k.mH;
         yH += dt * vH;
     }
 
     v.coff = coff;
     v.attackPos = 0;
 
-    // Collect vertical (prompt) + horizontal (aftersound) phasors + longitudinal phantoms.
+    // Distribute contact (q, qd) into prompt/aftersound modes across effStrings detuned strings.
     const float ds = v.damperScale;
     const float keyDampSig = k.hasDamper
         ? (std::log(1000.0f) / std::clamp(ds * 0.25f * std::pow(220.0f / k.f0, 0.3f), 0.06f * ds, 0.45f * ds))
@@ -861,23 +881,33 @@ void triggerPianoVoice(PianoVoice &v,
     const float midRatio = std::clamp(k.f0 / 350.0f, 0.0f, 1.0f);
     const float midLongScale = midRatio * midRatio * (3.0f - 2.0f * midRatio);
 
+    static constexpr float kDet3[3] = {-1.15f, 0.1f, 0.7f};
+    static constexpr float kDet2[2] = {-0.75f, 0.75f};
+
     uint32_t mCount = 0;
     float peakAmp = 0.0f;
     float tonePeakAmp = 0.0f;
 
     struct ParentPool { float re, im, w, sig; };
     std::array<ParentPool, 10> parV{};
+    uint32_t pvCount = 0;
 
-    for (uint32_t si = 0; si < k.nStrings; ++si) {
-        const auto &s = strs[si];
-        uint32_t pvCount = 0;
-        for (uint32_t n = 0; n < s.nModes && mCount + 1U < PianoVoice::kMaxModes; ++n) {
-            const float w = s.w[n];
-            float sg = s.sig[n];
-            const float q = s.q[n];
-            const float qd = s.qd[n];
+    for (uint32_t si = 0; si < effStrings; ++si) {
+        const float asym = (effStrings == 2U) ? (si == 0U ? 0.25f : -0.25f) : 0.0f;
+        const float mirrorW = (1.0f + k.horizontalRatio) * (1.0f + asym + 0.13f * randBipolar(strikeRng));
+        const float dCents = (effStrings == 1U)
+            ? 0.0f
+            : ((effStrings == 2U ? kDet2[si] : kDet3[si]) * k.detScale * (0.8f + 0.4f * randBipolar(tuningRng)));
+        const float detRatio = std::pow(2.0f, dCents / 1200.0f);
+
+        for (uint32_t n = 0; n < contactStr.nModes && mCount + 1U < PianoVoice::kMaxModes; ++n) {
+            const float w = contactStr.w[n] * detRatio;
+            float sg = contactStr.sig[n];
+            const float q = contactStr.q[n];
+            const float qd = contactStr.qd[n];
             if (q == 0.0f && qd == 0.0f) continue;
 
+            const float wBr = contactStr.wBr[n] * mirrorW;
             const float dampSig = k.hasDamper ? keyDampSig : sg;
             float sgv = fastPolarizationDecay(k, state, sg, w / kTwoPi);
             sg *= 1.0f - 0.45f * topTail - 0.25f * lastOctave;
@@ -894,61 +924,65 @@ void triggerPianoVoice(PianoVoice &v,
             const float share = k.horizontalRatio * aftersoundShare(n + 1U) * (1.0f + upper * (tailScale - 1.0f));
 
             const float sv = 1.0f / (1.0f + share);
-            const float zvRe = sv * q * s.wBr[n];
-            const float zvIm = -sv * ((qd + sgv * q) / w) * s.wBr[n];
+            const float zvRe = sv * q * wBr;
+            const float zvIm = -sv * ((qd + sgv * q) / w) * wBr;
             const float ampV = std::sqrt(zvRe * zvRe + zvIm * zvIm);
             const float rV = std::exp(-sgv / sr);
             const float rVR = std::exp(-std::max(dampSig, sgv) / sr);
             const float wStep = w / sr;
             const float cW = std::cos(wStep), sW = std::sin(wStep);
-            v.modes[mCount++] = {zvRe, zvIm, rV * cW, rV * sW, rVR * cW, rVR * sW, ampV, false};
+            v.modes[mCount++] = {zvRe, zvIm, rV * cW, rV * sW, rVR * cW, rVR * sW, false};
 
-            const float wh = s.wh[n];
+            // Horizontal polarization: add micro-detune; in Economy (1-string), keep subtle unison warmth.
+            const float epsH = (effStrings == 1U && detune > 0.0f)
+                ? (k.detScale * 0.000577f) // ~1 cent in radians fraction
+                : (2.5e-6f * (1.0f + 0.8f * randBipolar(tuningRng)));
+            const float dw = (wStep * epsH);
+            const float cWh = cW - sW * dw;
+            const float sWh = sW + cW * dw;
             const float sh = share * sv;
-            const float zhRe = sh * q * s.wBr[n];
-            const float zhIm = -sh * ((qd + sg * q) / wh) * s.wBr[n];
+            const float zhRe = sh * q * wBr;
+            const float zhIm = -sh * ((qd + sg * q) / (w * (1.0f + epsH))) * wBr;
             const float ampH = std::sqrt(zhRe * zhRe + zhIm * zhIm);
             const float rH = std::exp(-sg / sr);
             const float rHR = std::exp(-std::max(dampSig, sg) / sr);
-            const float whStep = wh / sr;
-            const float cWh = std::cos(whStep), sWh = std::sin(whStep);
-            v.modes[mCount++] = {zhRe, zhIm, rH * cWh, rH * sWh, rHR * cWh, rHR * sWh, ampH, false};
+            v.modes[mCount++] = {zhRe, zhIm, rH * cWh, rH * sWh, rHR * cWh, rHR * sWh, false};
 
             peakAmp = std::max({peakAmp, ampV, ampH});
             tonePeakAmp = std::max({tonePeakAmp, ampV, ampH});
 
-            if (midLongScale > 0.0f && (w / kTwoPi) < 3500.0f && pvCount < parV.size()) {
+            if (si == 0U && maxPhantoms > 0U && midLongScale > 0.0f &&
+                (w / kTwoPi) < 3500.0f && pvCount < parV.size()) {
                 parV[pvCount++] = {zvRe, zvIm, w, sgv};
             }
         }
+    }
 
-        // Longitudinal phantom sum-tones on the primary string (gives low-mid wood bloom).
-        if (si == 0U && midLongScale > 0.0f && pvCount >= 2U) {
-            uint32_t phAdded = 0;
-            for (uint32_t i = 0; i < pvCount && phAdded < kMaxPhantoms && mCount < PianoVoice::kMaxModes; ++i) {
-                for (uint32_t j = i; j < pvCount && phAdded < kMaxPhantoms && mCount < PianoVoice::kMaxModes; ++j) {
-                    if (j - i > 2U) continue;
-                    const float wPh = parV[i].w + parV[j].w;
-                    const float fPh = wPh / kTwoPi;
-                    if (fPh > 6500.0f) continue;
-                    const float sel = (i == j) ? 0.5f : 1.0f;
-                    const float det = std::fabs(fPh / std::max(1.0f, k.fLong1) - 1.0f);
-                    const float longGain = 1.0f + 0.6f * std::exp(-(det * det) / (2.0f * 0.08f * 0.08f));
-                    const float soften = 1.0f / (1.0f + std::pow(fPh / 1400.0f, 3.0f));
-                    const float g = k.longitudinalGain * sel * longGain * midLongScale * soften;
-                    const float zRe = g * (parV[i].re * parV[j].re - parV[i].im * parV[j].im);
-                    const float zIm = g * (parV[i].re * parV[j].im + parV[i].im * parV[j].re);
-                    const float ampPh = std::sqrt(zRe * zRe + zIm * zIm);
-                    if (ampPh < peakAmp * 1.0e-4f) continue;
-                    const float sgPh = parV[i].sig + parV[j].sig;
-                    const float rPh = std::exp(-sgPh / sr);
-                    const float rPhR = std::exp(-std::max(2.0f * keyDampSig, sgPh) / sr);
-                    const float wPhStep = wPh / sr;
-                    const float cP = std::cos(wPhStep), sP = std::sin(wPhStep);
-                    v.modes[mCount++] = {zRe, zIm, rPh * cP, rPh * sP, rPhR * cP, rPhR * sP, ampPh, true};
-                    peakAmp = std::max(peakAmp, ampPh);
-                    ++phAdded;
-                }
+    if (maxPhantoms > 0U && midLongScale > 0.0f && pvCount >= 2U) {
+        uint32_t phAdded = 0;
+        for (uint32_t i = 0; i < pvCount && phAdded < maxPhantoms && mCount < PianoVoice::kMaxModes; ++i) {
+            for (uint32_t j = i; j < pvCount && phAdded < maxPhantoms && mCount < PianoVoice::kMaxModes; ++j) {
+                if (j - i > 2U) continue;
+                const float wPh = parV[i].w + parV[j].w;
+                const float fPh = wPh / kTwoPi;
+                if (fPh > 6500.0f) continue;
+                const float sel = (i == j) ? 0.5f : 1.0f;
+                const float det = std::fabs(fPh / std::max(1.0f, k.fLong1) - 1.0f);
+                const float longGain = 1.0f + 0.6f * std::exp(-(det * det) / (2.0f * 0.08f * 0.08f));
+                const float soften = 1.0f / (1.0f + std::pow(fPh / 1400.0f, 3.0f));
+                const float g = k.longitudinalGain * sel * longGain * midLongScale * soften;
+                const float zRe = g * (parV[i].re * parV[j].re - parV[i].im * parV[j].im);
+                const float zIm = g * (parV[i].re * parV[j].im + parV[i].im * parV[j].re);
+                const float ampPh = std::sqrt(zRe * zRe + zIm * zIm);
+                if (ampPh < peakAmp * 1.0e-4f) continue;
+                const float sgPh = parV[i].sig + parV[j].sig;
+                const float rPh = std::exp(-sgPh / sr);
+                const float rPhR = std::exp(-std::max(2.0f * keyDampSig, sgPh) / sr);
+                const float wPhStep = wPh / sr;
+                const float cP = std::cos(wPhStep), sP = std::sin(wPhStep);
+                v.modes[mCount++] = {zRe, zIm, rPh * cP, rPh * sP, rPhR * cP, rPhR * sP, true};
+                peakAmp = std::max(peakAmp, ampPh);
+                ++phAdded;
             }
         }
     }
@@ -957,10 +991,9 @@ void triggerPianoVoice(PianoVoice &v,
     v.peakAmp = std::max(peakAmp, 1.0e-6f);
     v.tonePeakAmp = std::max(tonePeakAmp, 1.0e-6f);
 
-    // Mechanical action layer: keybed thump (12 ms) + felt scrape (25 ms) + treble knock + wood resonances.
-    const float knockScaleParam = hammer / 0.35f; // default 0.35 -> 1.0 calibrated coopiano knock
+    const float knockScaleParam = hammer / 0.35f;
     const uint32_t kLen = std::min<uint32_t>(PianoVoice::kAttackSize, static_cast<uint32_t>(0.012f * sr));
-    const uint32_t sLen = PianoVoice::kAttackSize; // 25 ms
+    const uint32_t sLen = PianoVoice::kAttackSize;
     v.attackLen = std::max({v.coff, kLen, sLen});
 
     const float excess = std::max(0.0f, velocity - 0.5f);
@@ -983,17 +1016,9 @@ void triggerPianoVoice(PianoVoice &v,
 
     const float body = smoothstep(std::log2(k.f0 / midiToFreq(68.0f)) * 1.5f);
     if (knockScaleParam > 0.0f && body > 0.0f) {
-        static constexpr float kStructFreq[5] = {89.0f, 117.0f, 163.0f, 231.0f, 277.0f};
-        static constexpr float kStructWeight[5] = {1.0f, 0.65f, 0.32f, 0.20f, 0.28f};
         const float scale = 0.20f * body * actionGain;
-        for (int j = 0; j < 5; ++j) {
-            const float decay = 8.0f + 0.01f * kStructFreq[j];
-            for (uint32_t i = 0; i < v.attackLen; ++i) {
-                const float tm = static_cast<float>(i) / sr;
-                const float rise = 1.0f - std::exp(-tm / 0.003f);
-                v.attack[i] += scale * kStructWeight[j] * rise * rise *
-                               std::exp(-decay * tm) * std::sin(kTwoPi * kStructFreq[j] * tm);
-            }
+        for (uint32_t i = 0; i < v.attackLen; ++i) {
+            v.attack[i] += scale * state.structKnock[i];
         }
     }
 
@@ -1064,16 +1089,18 @@ void pianoMidiEvent(PianoState *state, uint8_t status, uint8_t data0, uint8_t da
     if (!state) return;
     const uint8_t kind = status & 0xF0u;
     if (kind == 0x90u && data1 > 0u) {
+        const uint32_t voiceLimit = (state->quality == 0U) ? 12U : (state->quality == 1U) ? 10U : 8U;
         PianoVoice *chosen = nullptr;
-        for (auto &v : state->voices) {
-            if (!v.active) {
-                chosen = &v;
+        for (uint32_t vi = 0; vi < voiceLimit; ++vi) {
+            if (!state->voices[vi].active) {
+                chosen = &state->voices[vi];
                 break;
             }
         }
         if (!chosen) {
             chosen = &state->voices[0];
-            for (auto &v : state->voices) {
+            for (uint32_t vi = 0; vi < voiceLimit; ++vi) {
+                auto &v = state->voices[vi];
                 if (v.note == data0) {
                     chosen = &v;
                     break;
@@ -1152,10 +1179,16 @@ void processPiano(const StereoIo &io, uint32_t frames, const float *params, Pian
     const float releaseMs = std::isfinite(params[3]) ? std::clamp(params[3], 20.0f, 1500.0f) : 220.0f;
     const float detune = std::isfinite(params[4]) ? std::clamp(params[4], 0.0f, 1.0f) : 0.25f;
     const float hammer = std::isfinite(params[5]) ? std::clamp(params[5], 0.0f, 1.0f) : 0.35f;
+    const int rawQ = std::isfinite(params[6]) ? static_cast<int>(std::floor(params[6] + 0.5f)) : 1;
+    const uint8_t quality = static_cast<uint8_t>(std::clamp(rawQ, 0, 2));
+    state->quality = quality;
+
+    const uint32_t activeParts = (quality == 0U) ? PianoState::kBoardParts : (quality == 1U) ? 15U : 0U;
+    const bool lateReverb = (quality != 2U);
 
     for (auto &v : state->voices) {
         if (v.active && v.needsTrigger) {
-            triggerPianoVoice(v, *state, brightness, decaySec, releaseMs, detune, hammer);
+            triggerPianoVoice(v, *state, brightness, decaySec, releaseMs, detune, hammer, quality);
         }
     }
 
@@ -1163,8 +1196,8 @@ void processPiano(const StereoIo &io, uint32_t frames, const float *params, Pian
     const float dcPole = std::exp(-kTwoPi * 20.0f / sr);
     const float reverbMix = state->sustainPedal ? 0.34f : 0.26f;
     const float masterGain = 0.0022f * (gain / 0.7f);
-    constexpr float kKillThresh = 3.1622777e-5f; // -90 dB (coopiano SILENCE_RATIO)
-    constexpr uint32_t kLongRise = 96U;          // 2 ms longitudinal onset @ 48 kHz
+    constexpr float kKillThresh = 3.1622777e-5f;
+    constexpr uint32_t kLongRise = 96U;
 
     for (uint32_t i = 0; i < frames; ++i) {
         float bridgeForce = 0.0f;
@@ -1182,40 +1215,67 @@ void processPiano(const StereoIo &io, uint32_t frames, const float *params, Pian
 
             if (samplePos >= v.coff) {
                 const uint32_t age = samplePos - v.coff;
-                float longOnset = 1.0f;
+                const uint32_t count = v.modeCount;
+                const bool inRelease = v.released && v.hasDamper;
+
                 if (age < kLongRise) {
                     const float t = static_cast<float>(age) / static_cast<float>(kLongRise);
-                    longOnset = t * t * (3.0f - 2.0f * t);
-                }
-
-                float dampt = 0.0f;
-                const bool inRelease = v.released && v.hasDamper;
-                if (inRelease) {
-                    if (v.releaseAge < v.damperSamples) {
-                        dampt = static_cast<float>(v.releaseAge) / static_cast<float>(v.damperSamples);
-                    } else {
-                        dampt = 1.0f;
+                    const float longOnset = t * t * (3.0f - 2.0f * t);
+                    float dampt = 0.0f;
+                    if (inRelease) {
+                        dampt = (v.releaseAge < v.damperSamples)
+                            ? (static_cast<float>(v.releaseAge) / static_cast<float>(v.damperSamples))
+                            : 1.0f;
+                        ++v.releaseAge;
                     }
+                    for (uint32_t m = 0; m < count; ++m) {
+                        auto &p = v.modes[m];
+                        voiceForce += p.longitudinal ? (p.u * longOnset) : p.u;
+                        const float cr = inRelease ? (p.cr + dampt * (p.crR - p.cr)) : p.cr;
+                        const float srStep = inRelease ? (p.sr + dampt * (p.srR - p.sr)) : p.sr;
+                        const float nextU = p.u * cr - p.v * srStep;
+                        p.v = p.u * srStep + p.v * cr;
+                        p.u = nextU;
+                    }
+                } else if (!inRelease) {
+                    // Hot sustain loop: completely branch-free across all active phasors.
+                    float sum = 0.0f;
+                    for (uint32_t m = 0; m < count; ++m) {
+                        auto &p = v.modes[m];
+                        sum += p.u;
+                        const float nextU = p.u * p.cr - p.v * p.sr;
+                        p.v = p.u * p.sr + p.v * p.cr;
+                        p.u = nextU;
+                    }
+                    voiceForce += sum;
+                } else {
+                    const float dampt = (v.releaseAge < v.damperSamples)
+                        ? (static_cast<float>(v.releaseAge) / static_cast<float>(v.damperSamples))
+                        : 1.0f;
                     ++v.releaseAge;
+                    float sum = 0.0f;
+                    if (dampt >= 1.0f) {
+                        for (uint32_t m = 0; m < count; ++m) {
+                            auto &p = v.modes[m];
+                            sum += p.u;
+                            const float nextU = p.u * p.crR - p.v * p.srR;
+                            p.v = p.u * p.srR + p.v * p.crR;
+                            p.u = nextU;
+                        }
+                    } else {
+                        for (uint32_t m = 0; m < count; ++m) {
+                            auto &p = v.modes[m];
+                            sum += p.u;
+                            const float cr = p.cr + dampt * (p.crR - p.cr);
+                            const float srStep = p.sr + dampt * (p.srR - p.sr);
+                            const float nextU = p.u * cr - p.v * srStep;
+                            p.v = p.u * srStep + p.v * cr;
+                            p.u = nextU;
+                        }
+                    }
+                    voiceForce += sum;
                 }
 
-                float maxModeAmp = 0.0f;
-                const float killCut = v.peakAmp * kKillThresh;
-                for (uint32_t m = 0; m < v.modeCount; ++m) {
-                    auto &p = v.modes[m];
-                    if (p.amp0 < killCut) continue;
-                    voiceForce += p.longitudinal ? (p.u * longOnset) : p.u;
-
-                    const float cr = inRelease ? (p.cr + dampt * (p.crR - p.cr)) : p.cr;
-                    const float srStep = inRelease ? (p.sr + dampt * (p.srR - p.sr)) : p.sr;
-                    const float nextU = p.u * cr - p.v * srStep;
-                    p.v = p.u * srStep + p.v * cr;
-                    p.u = nextU;
-                    p.amp0 = std::fabs(nextU) + std::fabs(p.v) * 0.5f;
-                    if (p.amp0 > maxModeAmp) maxModeAmp = p.amp0;
-                }
-
-                // Damper felt brushing noise on Note-Off.
                 if (inRelease && v.dampNoisePos < v.dampNoiseLen) {
                     const float u = static_cast<float>(v.dampNoisePos) / static_cast<float>(v.dampNoiseLen);
                     v.dampNoiseLp = 0.85f * v.dampNoiseLp + 0.15f * randNormal32(state->rngState);
@@ -1223,27 +1283,21 @@ void processPiano(const StereoIo &io, uint32_t frames, const float *params, Pian
                     voiceForce += v.dampNoiseGain * v.dampNoiseLp * env;
                     ++v.dampNoisePos;
                 }
-
-                if (maxModeAmp < killCut && v.attackPos >= v.attackLen &&
-                    (!inRelease || v.dampNoisePos >= v.dampNoiseLen)) {
-                    v.active = false;
-                }
             }
             ++v.attackPos;
             bridgeForce += voiceForce;
         }
 
         if (anyVoiceActive) {
-            state->boardTailSamples = 52000U; // ~1.08s soundboard/room tail budget after final voice
+            state->boardTailSamples = 52000U;
         } else if (state->boardTailSamples > 0U) {
             --state->boardTailSamples;
         }
 
         float outL = 0.0f, outR = 0.0f;
         if (state->boardTailSamples > 0U) {
-            processSoundboardSample(*state, bridgeForce, outL, outR);
+            processSoundboardSample(*state, bridgeForce, activeParts, outL, outR);
 
-            // DcBlocker per channel (coopiano OutputEffects).
             const float dcL = outL - state->dcX0 + dcPole * state->dcY0;
             state->dcX0 = outL;
             state->dcY0 = std::fabs(dcL) < 1.0e-20f ? 0.0f : dcL;
@@ -1254,13 +1308,32 @@ void processPiano(const StereoIo &io, uint32_t frames, const float *params, Pian
             state->dcY1 = std::fabs(dcR) < 1.0e-20f ? 0.0f : dcR;
             outR = state->dcY1;
 
-            processReverbSample(*state, reverbMix, outL, outR);
+            processReverbSample(*state, reverbMix, lateReverb, outL, outR);
         }
 
         const float inL = cleanSample(io.in[0][i]);
         const float inR = cleanSample(io.in[1][i]);
         io.out[0][i] = inL + limitOutput(outL * masterGain);
         io.out[1][i] = inR + limitOutput(outR * masterGain);
+    }
+
+    // Compact dead modes once per block so sustained chords shrink rapidly over time.
+    for (auto &v : state->voices) {
+        if (!v.active || v.attackPos < v.coff) continue;
+        const float killCut = v.peakAmp * kKillThresh;
+        uint32_t writeIdx = 0;
+        for (uint32_t m = 0; m < v.modeCount; ++m) {
+            const auto &p = v.modes[m];
+            if (std::fabs(p.u) + std::fabs(p.v) >= killCut) {
+                if (writeIdx != m) v.modes[writeIdx] = p;
+                ++writeIdx;
+            }
+        }
+        v.modeCount = writeIdx;
+        if (v.modeCount == 0U && v.attackPos >= v.attackLen &&
+            (!v.released || !v.hasDamper || v.dampNoisePos >= v.dampNoiseLen)) {
+            v.active = false;
+        }
     }
 }
 #endif

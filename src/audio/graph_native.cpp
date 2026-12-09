@@ -48,6 +48,18 @@ bool transfer(int fd, void *data, size_t size, bool writing, Clock::time_point d
     }
     return true;
 }
+
+unsigned compileTimeoutMs(const Schedule &schedule, bool coldCompile) {
+    unsigned nodeOps = 0;
+    unsigned routeOps = 0;
+    for (uint32_t i = 0; i < schedule.count; ++i) {
+        if (schedule.operations[i].kind == OperationKind::Node) ++nodeOps;
+        else ++routeOps;
+    }
+    const unsigned ms =
+        10000U + nodeOps * 1500U + routeOps * 250U + (coldCompile ? 10000U : 0U);
+    return ms < 90000U ? ms : 90000U;
+}
 }
 
 NativeGraph::NativeGraph(const char *compiler, const char *bitcode) : compiler_(compiler), bitcode_(bitcode) {
@@ -145,8 +157,10 @@ void NativeGraph::compile(const Schedule &schedule) {
         std::fprintf(stderr, "[GRAPH] [ERR] invalid schedule; built-in DSP muted\n");
         return;
     }
-    std::printf("[GRAPH] [INFO] compiling native DSP generation %u; enabled built-ins muted until ready\n",
-                schedule.generation);
+    const bool coldCompile = activeGeneration_.load(std::memory_order_relaxed) == 0;
+    const unsigned timeoutMs = compileTimeoutMs(schedule, coldCompile);
+    std::printf("[GRAPH] [INFO] compiling native DSP generation %u (%u ops, timeout %u ms); enabled built-ins muted until ready\n",
+                schedule.generation, schedule.count, timeoutMs);
     int sockets[2];
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets)) {
         std::fprintf(stderr, "[GRAPH] [ERR] compiler socket: %s\n", std::strerror(errno));
@@ -204,7 +218,7 @@ void NativeGraph::compile(const Schedule &schedule) {
             IMPORT(tanh); IMPORT(tanhf); IMPORT(floor); IMPORT(ceil);
             IMPORT(lround); IMPORT(lroundf); IMPORT(nextafterf);
 #undef IMPORT
-            const auto deadline = Clock::now() + std::chrono::seconds(10);
+            const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
             bool ok = candidate.memory &&
                       transfer(sockets[0], &request, sizeof(request), true, deadline) &&
                       transfer(sockets[0], &header, sizeof(header), false, deadline);

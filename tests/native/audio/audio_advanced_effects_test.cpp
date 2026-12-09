@@ -315,7 +315,7 @@ void testHarp() {
 
 void testPiano() {
     auto state = std::make_unique<PianoState>();
-    const float params[] = {0.7f, 0.6f, 1.2f, 60.0f, 0.25f, 0.35f};
+    const float params[] = {0.7f, 0.6f, 1.2f, 60.0f, 0.25f, 0.35f, 1.0f};
     std::vector<float> zero(2048, 0.0f), outL(2048, 0.0f), outR(2048, 0.0f);
 
     assert(!pianoHasPendingAudio(*state));
@@ -397,6 +397,18 @@ void testPiano() {
         chordPeak = std::max({chordPeak, std::fabs(outL[i]), std::fabs(outR[i])});
     }
     assert(chordPeak > 0.25f && chordPeak < 1.5f);
+
+    // High (0), Balanced (1), and Economy (2) quality modes all produce clean pitched output.
+    for (float q : {0.0f, 1.0f, 2.0f}) {
+        resetPiano(state.get());
+        const float qParams[] = {0.7f, 0.6f, 1.5f, 220.0f, 0.25f, 0.35f, q};
+        std::vector<float> qOutL(SAMPLE_RATE / 8, 0.0f), qOutR(SAMPLE_RATE / 8, 0.0f);
+        std::vector<float> qZero(SAMPLE_RATE / 8, 0.0f);
+        pianoMidiEvent(state.get(), 0x90, 60, 100);
+        processPiano({{qZero.data(), qZero.data()}, {qOutL.data(), qOutR.data()}}, uint32_t(qOutL.size()),
+                     qParams, state.get());
+        assert(amplitudeAt(qOutL, 512, 261.63f) > 0.01);
+    }
 }
 
 } // namespace

@@ -15,7 +15,6 @@ struct PianoPhasor {
     float sr{};
     float crR{};
     float srR{};
-    float amp0{};
     bool longitudinal{};
 };
 
@@ -38,12 +37,10 @@ struct PianoVoice {
     uint32_t coff{};
     uint32_t releaseAge{};
     uint32_t damperSamples{};
-    bool damperInTransition{};
 
     float f0{};
     float tonePeakAmp{};
     float peakAmp{};
-    float releaseGain{};
     float damperScale{1.0f};
 
     // Synthesized release damper felt noise state (30 ms @ 48 kHz).
@@ -92,19 +89,23 @@ struct PianoState {
     float pitchBendSemis{};
 
     bool boardInit{};
+    uint8_t quality{1}; // 0=High, 1=Balanced, 2=Economy
     uint32_t boardTailSamples{};
 
     // coopiano BridgeAdmittance lookup (real/imag s/kg, step = 16 Hz).
     std::array<float, kAdmittanceBins> admitRe{};
     std::array<float, kAdmittanceBins> admitIm{};
 
-    // Low-frequency spruce body modes (60..240 Hz) supplementing the 4096-tap soundboard FIR.
+    // Precomputed structural wood knock table (5 resonances over 25 ms).
+    std::array<float, PianoVoice::kAttackSize> structKnock{};
+
+    // Low-frequency spruce body modes (60..240 Hz).
     PianoBiquad belly0{};
     PianoBiquad belly1{};
     PianoBiquad belly2{};
     PianoBiquad belly3{};
 
-    // Zero-latency StreamingSoundboard: 128 direct FIR head + 31-partition 256-pt overlap-save tail.
+    // Zero-latency StreamingSoundboard: 128 direct FIR head + partitioned overlap-save tail.
     std::array<float, kBoardBlock> boardHeadL{};
     std::array<float, kBoardBlock> boardHeadR{};
     std::array<float, 2 * kBoardBlock> boardHistory{};
@@ -122,8 +123,10 @@ struct PianoState {
     uint32_t boardCursor{};
     uint32_t boardFdlHead{};
 
-    // DC blockers before room reverb.
+    // Precomputed StereoReverb coefficients + DC blockers.
     float dcX0{}, dcY0{}, dcX1{}, dcY1{};
+    float revHpCoef{}, revLpCoef{};
+    std::array<float, 8> revFb{};
 
     // Fixed-storage port of coopiano's StereoReverb (reverb.hpp).
     std::array<float, kRevLen0> revLine0{};
@@ -160,7 +163,8 @@ bool pianoHasPendingAudio(const PianoState &state, float threshold = 1.0e-12f);
 void pianoMidiEvent(PianoState *state, uint8_t status, uint8_t data0, uint8_t data1);
 
 // params: [0]=gain [0,4]=0.7, [1]=brightness [0,1]=0.6, [2]=decay [0.2,4]=1.5,
-//         [3]=release_ms [20,1500]=220, [4]=detune [0,1]=0.25, [5]=hammer [0,1]=0.35
+//         [3]=release_ms [20,1500]=220, [4]=detune [0,1]=0.25, [5]=hammer [0,1]=0.35,
+//         [6]=quality [0,2]=1 (0=High, 1=Balanced, 2=Economy)
 void processPiano(const StereoIo &io, uint32_t frames, const float *params, PianoState *state);
 
 } // namespace audiox::effects

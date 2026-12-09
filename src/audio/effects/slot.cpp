@@ -185,6 +185,7 @@ constexpr EffectParamSpec kPianoParams[] = {
     {"release_ms", "Release ms", 20, 1500, 220},
     {"detune", "Detune", 0, 1, 0.25f},
     {"hammer", "Hammer Thump", 0, 1, 0.35f},
+    {"quality", "Quality", 0, 2, 1},
 };
 
 constexpr EffectTypeSpec kTypeSpecs[] = {
@@ -205,7 +206,7 @@ constexpr EffectTypeSpec kTypeSpecs[] = {
     {EFFECT_MAXIMIZER, kMaximizerParams, 3},
     {EFFECT_DELAY, kDelayParams, 4},
     {EFFECT_HARP, kHarpParams, 6},
-    {EFFECT_PIANO, kPianoParams, 6},
+    {EFFECT_PIANO, kPianoParams, 7},
 };
 
 inline float clampValue(float value, float minValue, float maxValue) {
@@ -405,6 +406,7 @@ bool isIntegerEffectParam(uint8_t type, uint8_t index) {
     switch (type) {
     case EFFECT_CUT: return index == 0;
     case EFFECT_PITCH: return index == 6;
+    case EFFECT_PIANO: return index == 6;
     case EFFECT_ADVANCED_EQ:
         return index == 1 || (index >= kAdvancedEqFirstBandParam &&
                               (index - kAdvancedEqFirstBandParam) % kAdvancedEqParamsPerBand == 0);

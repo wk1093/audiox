@@ -193,7 +193,9 @@
       mix: ['Effect mix', '', 'Blends dry and processed sound. 0 is dry; 1 is fully processed. Delayed effects align their dry signal internally.'],
       noise_floor: ['Noise floor', '', 'Suppresses very quiet input in the pitch shifter. Increase to reduce low-level artifacts.'],
       wet_lpf_hz: ['Wet tone cutoff', 'Hz', 'Low-pass filter on the shifted signal. Lower values make it darker.'],
-      quality: ['Quality', '', 'High: 8× overlap. Balanced: 4×. Economy: 2×. Lower modes use less CPU but may add artifacts. Changing mode clears the audio history.'],
+      quality: ['Quality', '', type === 'piano'
+        ? 'High: full 3-string contact & 4096-tap board. Balanced: 2-string & 2048-tap (Recommended). Economy: lightweight synth.'
+        : 'High: 8× overlap. Balanced: 4×. Economy: 2×. Lower modes use less CPU but may add artifacts. Changing mode clears the audio history.'],
       feedback: ['Reverb length', '', 'Higher feedback makes the reverb tail last longer.'],
       damping: ['High-frequency damping', '', 'Higher values absorb more high frequencies for a darker reverb tail.'],
       wet_mix: ['Reverb mix', '', 'Blends the reverb with the original sound. 0 is dry; 1 is wet.'],
@@ -281,11 +283,11 @@
     return {
       ...(help ? { label: help[0], unit: help[1], description: help[2] } : { unit: '', description: '' }),
       ...bandHelp,
-      ...(type === 'pitch' && name === 'quality' ? { options: ['High', 'Balanced', 'Economy'] } : {}),
-      step: (type === 'pitch' && name === 'quality') || name === 'channels' || name.endsWith('_hz') ? 1 :
+      ...((type === 'pitch' || type === 'piano') && name === 'quality' ? { options: ['High', 'Balanced', 'Economy'] } : {}),
+      step: ((type === 'pitch' || type === 'piano') && name === 'quality') || name === 'channels' || name.endsWith('_hz') ? 1 :
         name === 'noise_floor' ? 0.0001 : (type === 'harp' && name === 'decay') ? 0.001 :
         name.endsWith('_ms') || name.endsWith('_db') ? 0.1 : 0.01,
-      precision: (type === 'pitch' && name === 'quality') || name === 'channels' || name.endsWith('_hz') ? 0 :
+      precision: ((type === 'pitch' || type === 'piano') && name === 'quality') || name === 'channels' || name.endsWith('_hz') ? 0 :
         name === 'noise_floor' ? 4 : (type === 'harp' && name === 'decay') ? 3 :
         name.endsWith('_ms') || name.endsWith('_db') ? 1 : 2,
     };

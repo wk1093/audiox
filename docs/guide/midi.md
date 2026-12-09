@@ -111,6 +111,16 @@ matched separately and can still be queued by their own bindings.
 Disabling **Keyboard Enabled** disables the pitched keyboard path, not MIDI
 input generally. **Reload** reads the saved sampler configuration.
 
+## MIDI instruments and synthesizers
+
+Built-in synthesizers (**Harp Synth** and **Piano Synth (WIP)**) and MIDI-capable
+`.axm` plugins (`midi=1`) can hook into the same configured **Keyboard Channel**
+as the sampler:
+
+- On **Effects**, any MIDI-capable effect exposes **Keyboard MIDI** (`Instrument (Toggle)`, `Always Follow`, or `Off`).
+- In **Instrument (Toggle)** mode (the default for synths), mapping a pad under **Instrument Toggle** lets you switch the keyboard channel to that synth with one button press, disabling any previously active synth. Pressing that synth's pad again or pressing **Sampler Toggle** disables all synths and switches the keyboard back to the soundboard sampler.
+- In **Always Follow** mode, an effect receives keyboard-channel MIDI messages alongside whichever instrument or sampler is active.
+
 ## Controller lighting
 
 AudioX sends note-on messages back to the selected controller. The global

@@ -228,6 +228,7 @@ bool compile(const CompileRequest &request, const char *directory) {
     LLVMModuleRef module = LLVMModuleCreateWithNameInContext("audiox_graph", context);
     const char *sources[]{"gain", "distortion", "pitch", "reverb", "gate", "dynamics",
                           "equalizer", "noise_reduction", "advanced_eq", "bass_enhancer", "stereo",
+                          "delay", "harp", "piano",
                           "native_kernels", "native_graph"};
     bool ok = true;
     for (const char *source : sources) {

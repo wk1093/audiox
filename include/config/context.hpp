@@ -64,6 +64,8 @@ struct MidiEffectState {
     float clip;
     float output;
     char name[64];
+    uint8_t midiHook;
+    uint8_t hasMidiHook;
 };
 
 struct MidiEffectParam {

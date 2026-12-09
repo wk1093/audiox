@@ -378,7 +378,10 @@ static int parseEffectStateLine(const char *value,
         strcmp(parts[1], "advanced_eq") != 0 &&
         strcmp(parts[1], "bass_enhancer") != 0 &&
         strcmp(parts[1], "crossfeed") != 0 &&
-        strcmp(parts[1], "maximizer") != 0 && !audiox::plugin::validTypeName(parts[1])) {
+        strcmp(parts[1], "maximizer") != 0 &&
+        strcmp(parts[1], "delay") != 0 &&
+        strcmp(parts[1], "harp") != 0 &&
+        strcmp(parts[1], "piano") != 0 && !audiox::plugin::validTypeName(parts[1])) {
         return RET_ERR;
     }
 
@@ -901,6 +904,25 @@ static int readMidiMapPath(const char *path, MidiMapData *out, bool scriptsOnly 
                 }
             }
             if (!valid) printf("[CONFIG] [WARN] invalid fx_name (must follow its fx_state)\n");
+        } else if (strcmp(key, "fx_midi_hook") == 0) {
+            char *comma = strchr(value, ',');
+            bool valid = false;
+            if (comma) {
+                *comma = '\0';
+                char *ep = NULL;
+                long hookVal = strtol(comma + 1, &ep, 10);
+                if (ep && *ep == '\0' && hookVal >= 0 && hookVal <= 2) {
+                    for (uint32_t i = 0; i < data.effectStateCount; ++i) {
+                        if (!strcmp(data.effectStates[i].effectId, value)) {
+                            data.effectStates[i].midiHook = (uint8_t)hookVal;
+                            data.effectStates[i].hasMidiHook = 1U;
+                            valid = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!valid) printf("[CONFIG] [WARN] invalid fx_midi_hook (must follow its fx_state)\n");
         } else if (strcmp(key, "fx_param") == 0) {
             if (parseEffectParamLine(value, data.effectParams, &data.effectParamCount) != RET_OK) {
                 printf("[CONFIG] [WARN] invalid fx_param in MIDI config\n");
@@ -1171,6 +1193,10 @@ static int writeMidiMapPath(const char *path, MidiMapData *data, bool scriptsOnl
                 fprintf(fd, "fx_name=%s,%s\n", data->effectStates[i].effectId,
                         scriptHexEncode(data->effectStates[i].name).c_str());
             }
+            if (data->effectStates[i].hasMidiHook || data->effectStates[i].midiHook != 0U) {
+                fprintf(fd, "fx_midi_hook=%s,%u\n", data->effectStates[i].effectId,
+                        (unsigned)data->effectStates[i].midiHook);
+            }
         }
     }
 
@@ -1370,6 +1396,9 @@ void midiEffectDisplayName(const MidiMapData &map, const char *id, const char *t
                         !strcmp(type, "bass_enhancer") ? "Bass Enhancer" :
                         !strcmp(type, "crossfeed") ? "Crossfeed" :
                         !strcmp(type, "maximizer") ? "Maximizer" :
+                        !strcmp(type, "delay") ? "Delay" :
+                        !strcmp(type, "harp") ? "Harp Synth" :
+                        !strcmp(type, "piano") ? "Piano Synth" :
                         !strcmp(type, "reverb") ? "Reverb" : "Gain";
     snprintf(out, capacity, "%s %s", label, !strncmp(id, "fx_", 3) ? id + 3 : id);
 }

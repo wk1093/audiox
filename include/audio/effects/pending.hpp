@@ -10,6 +10,9 @@
 #include "audio/effects/advanced_eq.hpp"
 #include "audio/effects/bass_enhancer.hpp"
 #include "audio/effects/stereo.hpp"
+#include "audio/effects/delay.hpp"
+#include "audio/effects/harp.hpp"
+#include "audio/effects/piano.hpp"
 #include "defs.hpp"
 #include <cmath>
 
@@ -50,6 +53,9 @@ inline bool builtinHasPendingAudio(uint8_t type, const void *memory, float thres
         return bassEnhancerHasPendingAudio(*static_cast<const BassEnhancerState *>(memory), threshold);
     case EFFECT_CROSSFEED: return crossfeedHasPendingAudio(*static_cast<const CrossfeedState *>(memory), threshold);
     case EFFECT_MAXIMIZER: return maximizerHasPendingAudio(*static_cast<const MaximizerState *>(memory), threshold);
+    case EFFECT_DELAY: return delayHasPendingAudio(*static_cast<const DelayState *>(memory), threshold);
+    case EFFECT_HARP: return harpHasPendingAudio(*static_cast<const HarpState *>(memory), threshold);
+    case EFFECT_PIANO: return pianoHasPendingAudio(*static_cast<const PianoState *>(memory), threshold);
     default: return false;
     }
 }

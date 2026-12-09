@@ -8,7 +8,7 @@ namespace audiox::effects {
 
 // Builtin graph nodes are stereo, with at most 64 nodes. Evict only the least
 // recently processed inactive identity rather than accumulating deleted effects.
-template <typename State> class StateBank {
+template <typename State, std::size_t Capacity = 128> class StateBank {
     struct Entry {
         char id[64]{};
         uint8_t channel{};
@@ -16,7 +16,7 @@ template <typename State> class StateBank {
         uint64_t used{};
         State state{};
     };
-    Entry entries_[128]{};
+    Entry entries_[Capacity]{};
     uint64_t sequence_{};
 
   public:

@@ -84,6 +84,7 @@ struct AudioWorkerSupervisor::State {
                 snprintf(effect.type, sizeof(effect.type), "%s",
                          audiox::effects::effectTypeToString(entry.second.type));
                 effect.enabled = entry.second.enabled;
+                effect.midiHook = entry.second.midiHook;
                 effect.revision = entry.second.pluginHost ? entry.second.pluginHost->revision() : 0;
                 std::copy_n(entry.second.values, audiox::effects::EFFECT_PARAM_MAX, effect.values);
             }
@@ -139,6 +140,22 @@ struct AudioWorkerSupervisor::State {
             shared->stopAll.fetch_add(1, std::memory_order_release);
         if (context.pendingSfxHoldStops.exchange(0, std::memory_order_acq_rel))
             shared->stopHeld.fetch_add(1, std::memory_order_release);
+    }
+
+    void publishMidi() {
+        std::lock_guard<std::mutex> lock(context.midiQueueMutex);
+        uint32_t read = context.midiQueueRead.load(std::memory_order_relaxed);
+        const uint32_t end = context.midiQueueWrite.load(std::memory_order_acquire);
+        uint32_t write = shared->midiWrite.load(std::memory_order_relaxed);
+        while (read != end &&
+               write - shared->midiRead.load(std::memory_order_acquire) < AudioContext::kMidiQueueCap) {
+            shared->midiEvents[write % AudioContext::kMidiQueueCap] =
+                context.midiQueue[read % AudioContext::kMidiQueueCap];
+            ++read;
+            ++write;
+            shared->midiWrite.store(write, std::memory_order_release);
+        }
+        context.midiQueueRead.store(read, std::memory_order_release);
     }
 
     bool readTelemetry() {
@@ -240,9 +257,12 @@ struct AudioWorkerSupervisor::State {
     void resetAfterExit() {
         std::lock_guard<std::mutex> lifecycle(context.workerStateMutex);
         std::lock_guard<std::mutex> queue(context.sfxQueueMutex);
+        std::lock_guard<std::mutex> midiLock(context.midiQueueMutex);
         std::lock_guard<std::mutex> bank(context.sfxBankMutex);
         context.sfxQueueRead.store(context.sfxQueueWrite.load(std::memory_order_acquire),
                                    std::memory_order_release);
+        context.midiQueueRead.store(context.midiQueueWrite.load(std::memory_order_acquire),
+                                    std::memory_order_release);
         for (auto &ref : shared->references) ref.store(0, std::memory_order_relaxed);
         for (auto &output : shared->bluetoothOutputs) {
             output.signalActive.store(0, std::memory_order_release);
@@ -285,6 +305,8 @@ struct AudioWorkerSupervisor::State {
         new (&shared->telemetry) audiox::worker::Mailbox<Telemetry>;
         shared->soundRead.store(0);
         shared->soundWrite.store(0);
+        shared->midiRead.store(0);
+        shared->midiWrite.store(0);
         shared->scriptRead.store(0);
         shared->scriptWrite.store(0);
         shared->stopAll.store(0);
@@ -425,6 +447,7 @@ void *AudioWorkerSupervisor::threadMain(void *arg) {
             } else {
                 state.publishControl();
                 state.publishSounds();
+                state.publishMidi();
                 if (!state.readTelemetry()) {
                     state.terminate();
                     state.failed(now, -EPROTO);
@@ -524,6 +547,7 @@ bool applyControl(AudioContext &ctx, const Control &control,
                 params.pluginHost = nullptr;
             }
             params.type = type;
+            params.midiHook = effect.midiHook;
             params.enabled = control.pluginsDisabled && audiox::plugin::isPluginType(type) ? 0 : effect.enabled;
             std::copy_n(effect.values, audiox::effects::EFFECT_PARAM_MAX, params.values);
             if (host) ctx.attachPlugin(effect.id, params, std::move(host));
@@ -607,6 +631,21 @@ void receiveSounds(AudioContext &ctx, Shared &shared, uint64_t revisions[AUDIO_S
     shared.soundRead.store(read, std::memory_order_release);
     if (shared.stopAll.exchange(0, std::memory_order_acq_rel)) ctx.stopAllSfx();
     if (shared.stopHeld.exchange(0, std::memory_order_acq_rel)) ctx.stopHeldSfx();
+}
+
+void receiveMidi(AudioContext &ctx, Shared &shared) {
+    unsigned read = shared.midiRead.load(std::memory_order_relaxed);
+    const unsigned end = shared.midiWrite.load(std::memory_order_acquire);
+    unsigned write = ctx.midiQueueWrite.load(std::memory_order_relaxed);
+    while (read != end &&
+           write - ctx.midiQueueRead.load(std::memory_order_acquire) < AudioContext::kMidiQueueCap) {
+        ctx.midiQueue[write % AudioContext::kMidiQueueCap] =
+            shared.midiEvents[read % AudioContext::kMidiQueueCap];
+        ++write;
+        ctx.midiQueueWrite.store(write, std::memory_order_release);
+        ++read;
+    }
+    shared.midiRead.store(read, std::memory_order_release);
 }
 
 struct SpectrumState {
@@ -742,6 +781,7 @@ int run(int fd, int parentPid) {
                     shared.controlHeartbeat.store(audiox::healthMonotonicMs(), std::memory_order_release);
                     if (shared.control.consume(control)) applyControl(ctx, control, pluginRevisions);
                     receiveSounds(ctx, shared, revisions);
+                    receiveMidi(ctx, shared);
                     ctx.pollPlugins();
                     updateSpectrum(ctx, spectrum);
                     publishTelemetry(ctx, shared, spectrum);

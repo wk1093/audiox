@@ -1,0 +1,12 @@
+id=plugin_delay
+name=Simple Delay
+version=1.0.0
+api=1
+param=delay_ms|Delay ms|0|2000|250
+control=delay_ms|float|ms|1|Delay time in milliseconds. 0 leaves the signal un-delayed.|
+param=feedback|Feedback|0|0.95|0.35
+control=feedback|float||0.01|Amount of delayed signal fed back for echoes. Set to 0 for a single pure delay with no echo.|
+param=mix|Mix|0|1|0.5
+control=mix|float||0.01|Dry/wet mix. 0 is dry, 1 is fully delayed.|
+param=output_gain|Output Gain|0|4|1
+control=output_gain|float|x|0.01|Output level multiplier.|

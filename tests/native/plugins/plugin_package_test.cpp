@@ -277,5 +277,14 @@ int main() {
     for (unsigned i = 0; i < 65; ++i) write(root + "/.stage-" + std::to_string(i), "");
     assert(!listPackages(root, installed, error));
     std::filesystem::remove_all(base);
+
+    // Optional midi=0|1 package metadata field.
+    PackageMetadata midiMeta{};
+    assert(parseMetadata(header + "midi=1\nparam=g|Gain|0|2|1\n", midiMeta, error));
+    assert(midiMeta.midi);
+    assert(parseMetadata(header + "midi=0\nparam=g|Gain|0|2|1\n", midiMeta, error));
+    assert(!midiMeta.midi);
+    assert(!parseMetadata(header + "midi=2\nparam=g|Gain|0|2|1\n", midiMeta, error));
+    assert(!parseMetadata(header + "midi=1\nmidi=1\nparam=g|Gain|0|2|1\n", midiMeta, error));
     return 0;
 }

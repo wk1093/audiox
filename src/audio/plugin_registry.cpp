@@ -83,6 +83,7 @@ bool registerPackage(const PackageMetadata &metadata, std::string &error,
     if (type.defined.load(std::memory_order_acquire)) {
         bool same = !strcmp(type.metadata.version, metadata.version) &&
                     !strcmp(type.metadata.name, metadata.name) &&
+                    type.metadata.midi == metadata.midi &&
                     type.metadata.paramCount == metadata.paramCount &&
                     type.metadata.textCount == metadata.textCount;
         for (unsigned i = 0; same && i < metadata.paramCount; ++i) {
@@ -128,6 +129,10 @@ bool available(uint8_t type) {
 bool hasUi(uint8_t type) {
     return isPluginType(type) &&
            types[type - TYPE_FIRST].ui.load(std::memory_order_acquire);
+}
+bool supportsMidi(uint8_t type) {
+    const PackageMetadata *metadata = metadataFor(type);
+    return metadata && metadata->midi;
 }
 const PackageMetadata *metadataFor(uint8_t type) {
     return isPluginType(type) && types[type - TYPE_FIRST].defined.load(

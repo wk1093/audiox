@@ -2148,6 +2148,8 @@ static void upsertEffectStateFromRuntime(MidiMapData *map,
 	MidiEffectState &state = map->effectStates[(uint32_t)idx];
 	copy_bound(state.type, sizeof(state.type), audiox::effects::effectTypeToString(params.type));
 	state.enabled = params.enabled ? 1U : 0U;
+	state.midiHook = params.midiHook;
+	state.hasMidiHook = 1U;
 	if (audiox::plugin::isPluginType(params.type) && !audiox::plugin::metadataFor(params.type)) return;
 
 	float value = 0.0f;
@@ -2201,8 +2203,70 @@ static int handleMidiSamplerMode(HttpServer *server, int cfd, const char *method
 		return server->sendResponse(cfd, "503 Service Unavailable", "text/plain; charset=utf-8", err, sizeof(err) - 1);
 	}
 	if (strcmp(method, "POST") == 0) server->app->midi->toggleSamplerMode();
-	const char *out = server->app->midi->samplerModeActive ? "{\"active\":true}\n" : "{\"active\":false}\n";
-	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out, strlen(out));
+	char out[192];
+	int n = snprintf(out, sizeof(out),
+					 "{\"active\":%s,\"active_instrument\":\"%s\"}\n",
+					 server->app->midi->samplerModeActive ? "true" : "false",
+					 audiox::json::escape(server->app->midi->activeInstrumentId).c_str());
+	if (n < 0 || (size_t)n >= sizeof(out)) n = 0;
+	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out, (size_t)n);
+}
+
+static bool effectSupportsMidi(const audiox::effects::SlotParams &params) {
+	return audiox::effects::isBuiltinMidiInstrument(params.type) ||
+		   audiox::plugin::supportsMidi(params.type) ||
+		   (params.pluginHost && params.pluginHost->supportsMidi());
+}
+
+static int handleMidiSamplerInstrument(HttpServer *server,
+									   int cfd,
+									   const char *method,
+									   const char *body,
+									   size_t body_len) {
+	if (!server || !server->app || !method) return -1;
+	if (strcmp(method, "GET") != 0 && strcmp(method, "POST") != 0 && strcmp(method, "PUT") != 0)
+		return sendMethodNotAllowed(server, cfd);
+	if (!server->app->midi) {
+		static const char err[] = "MIDI sampler is unavailable.\n";
+		return server->sendResponse(cfd, "503 Service Unavailable", "text/plain; charset=utf-8", err, sizeof(err) - 1);
+	}
+	MidiContext *midi = server->app->midi;
+	if (strcmp(method, "GET") != 0) {
+		char idBuf[64]{};
+		char toggleBuf[8]{};
+		const bool hasId = body && body_get_value(body, body_len, "id", idBuf, sizeof(idBuf));
+		const bool toggle = body && body_get_value(body, body_len, "toggle", toggleBuf, sizeof(toggleBuf)) &&
+							strcmp(toggleBuf, "1") == 0;
+		if (!hasId || !idBuf[0]) {
+			midi->setActiveInstrument("");
+		} else {
+			if (!effect_id_valid(idBuf) || !server->app->audio) {
+				static const char bad[] = "invalid effect id\n";
+				return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+			}
+			audiox::effects::SlotParams params = {};
+			if (server->app->audio->getEffectParams(idBuf, &params) != RET_OK) {
+				static const char nf[] = "effect not found\n";
+				return server->sendResponse(cfd, "404 Not Found", "text/plain; charset=utf-8", nf, sizeof(nf) - 1);
+			}
+			if (!effectSupportsMidi(params) || params.midiHook == audiox::effects::MIDI_HOOK_OFF) {
+				static const char bad[] = "effect is not hooked to the MIDI keyboard channel\n";
+				return server->sendResponse(cfd, "409 Conflict", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+			}
+			if (toggle) {
+				midi->toggleInstrument(idBuf);
+			} else {
+				midi->setActiveInstrument(idBuf);
+			}
+		}
+	}
+	char out[192];
+	int n = snprintf(out, sizeof(out),
+					 "{\"ok\":true,\"active_instrument\":\"%s\",\"sampler_mode\":%s}\n",
+					 audiox::json::escape(midi->activeInstrumentId).c_str(),
+					 midi->samplerModeActive ? "true" : "false");
+	if (n < 0 || (size_t)n >= sizeof(out)) n = 0;
+	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out, (size_t)n);
 }
 
 static int handleMidiPassthroughOnly(HttpServer *server, int cfd, const char *method) {
@@ -2894,11 +2958,20 @@ static int handleEffects(HttpServer *server,
 		        ",\"plugin_status\":\"" + state + "\",\"plugin_error\":\"" +
 		        audiox::json::escape(error.c_str()) + "\"";
 		}
+		const bool midiCapable = effectSupportsMidi(params);
+		const bool midiActive = params.enabled &&
+			((params.midiHook == audiox::effects::MIDI_HOOK_ALWAYS && midiCapable) ||
+			 (params.midiHook == audiox::effects::MIDI_HOOK_INSTRUMENT && server->app->midi &&
+			  strcmp(server->app->midi->activeInstrumentId, slots[i].thingId) == 0));
 		n = snprintf(out + off,
 					 sizeof(out) - off,
-					 "},\"light\":{\"enabled_vel\":%u,\"bypassed_vel\":%u}}%s}",
+					 "},\"light\":{\"enabled_vel\":%u,\"bypassed_vel\":%u}},\"midi_capable\":%s,\"midi_hook\":%u,\"midi_active\":%s%s}",
 					 (unsigned)lightEnabledVel,
-					 (unsigned)lightBypassedVel, pluginFields.c_str());
+					 (unsigned)lightBypassedVel,
+					 midiCapable ? "true" : "false",
+					 (unsigned)params.midiHook,
+					 midiActive ? "true" : "false",
+					 pluginFields.c_str());
 		if (n <= 0 || (size_t)n >= sizeof(out) - off) {
 			break;
 		}
@@ -2917,6 +2990,68 @@ static int handleEffects(HttpServer *server,
 	}
 
 	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out, off);
+}
+
+static int handleEffectMidiHook(HttpServer *server,
+								int cfd,
+								const char *method,
+								const char *body,
+								size_t body_len) {
+	if (!server || !server->app || !method || !server->app->audio || !server->app->config) {
+		return -1;
+	}
+	if (strcmp(method, "POST") != 0 && strcmp(method, "PUT") != 0) {
+		return sendMethodNotAllowed(server, cfd);
+	}
+	char idBuf[64]{};
+	char hookBuf[16]{};
+	if (!body ||
+		!body_get_value(body, body_len, "id", idBuf, sizeof(idBuf)) ||
+		!body_get_value(body, body_len, "hook", hookBuf, sizeof(hookBuf)) ||
+		!effect_id_valid(idBuf)) {
+		static const char bad[] = "expected id and hook\n";
+		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+	}
+	char *ep = NULL;
+	long hook = strtol(hookBuf, &ep, 10);
+	if (!ep || *ep != '\0' || hook < 0 || hook > 2) {
+		static const char bad[] = "hook must be 0, 1, or 2\n";
+		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+	}
+	audiox::effects::SlotParams params = {};
+	if (server->app->audio->getEffectParams(idBuf, &params) != RET_OK) {
+		static const char nf[] = "effect not found\n";
+		return server->sendResponse(cfd, "404 Not Found", "text/plain; charset=utf-8", nf, sizeof(nf) - 1);
+	}
+	if (hook > 0 && !effectSupportsMidi(params)) {
+		static const char bad[] = "effect does not support MIDI channel hooks\n";
+		return server->sendResponse(cfd, "409 Conflict", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+	}
+	if (server->app->audio->setEffectMidiHook(idBuf, (uint8_t)hook) != RET_OK ||
+		server->app->audio->getEffectParams(idBuf, &params) != RET_OK) {
+		static const char err[] = "failed to update midi hook\n";
+		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8", err, sizeof(err) - 1);
+	}
+	MidiMapData map = server->app->config->readMidiMapFile();
+	upsertEffectStateFromRuntime(&map, idBuf, params);
+	if (server->app->config->writeMidiMapFile(&map) != RET_OK) {
+		static const char err[] = "failed to write midi_map\n";
+		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8", err, sizeof(err) - 1);
+	}
+	if (server->app->midi) {
+		server->app->midi->cachedMidiMap = map;
+		if (hook != audiox::effects::MIDI_HOOK_INSTRUMENT &&
+			strcmp(server->app->midi->activeInstrumentId, idBuf) == 0) {
+			server->app->midi->setActiveInstrument("");
+		} else {
+			server->app->midi->refreshLightingFromState();
+		}
+	}
+	char out[128];
+	int n = snprintf(out, sizeof(out), "{\"ok\":true,\"id\":\"%s\",\"midi_hook\":%u}\n",
+					 idBuf, (unsigned)params.midiHook);
+	if (n < 0 || (size_t)n >= sizeof(out)) n = 0;
+	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out, (size_t)n);
 }
 
 static int handleEffectName(HttpServer *server, int cfd, const char *method,
@@ -3316,7 +3451,11 @@ static int handleEffectDelete(HttpServer *server,
 		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8", err, sizeof(err) - 1);
 	}
 	if (server->app->midi) {
+		if (strcmp(server->app->midi->activeInstrumentId, idBuf) == 0) {
+			server->app->midi->setActiveInstrument("");
+		}
 		server->app->midi->cachedMidiMap = map;
+		server->app->midi->refreshLightingFromState();
 	}
 
 	if (server->app->audio) {
@@ -3526,6 +3665,7 @@ static int handleEffectMidiToggleSet(HttpServer *server,
 	}
 	if (server->app->midi) {
 		server->app->midi->cachedMidiMap = map;
+		server->app->midi->refreshLightingFromState();
 	}
 
 	char out[96];
@@ -3583,6 +3723,7 @@ static int handleEffectMidiToggleDelete(HttpServer *server,
 	}
 	if (server->app->midi) {
 		server->app->midi->cachedMidiMap = map;
+		server->app->midi->refreshLightingFromState();
 	}
 
 	char out[80];
@@ -5945,7 +6086,8 @@ static int handlePlugins(HttpServer *server, int cfd, const char *method, const 
             if (i) out += ',';
             out += "{\"id\":\"" + audiox::json::escape(plugin.id) + "\",\"name\":\"" +
                 audiox::json::escape(plugin.name) + "\",\"version\":\"" + audiox::json::escape(plugin.version) +
-                "\",\"ui\":" + (hasUi ? "true" : "false") + ",\"params\":[";
+                "\",\"ui\":" + (hasUi ? "true" : "false") +
+                ",\"midi\":" + (plugin.midi ? "true" : "false") + ",\"params\":[";
             for (unsigned p = 0; p < plugin.paramCount; ++p) {
                 const auto &param = plugin.params[p];
                 char numbers[128];
@@ -6689,6 +6831,9 @@ int handleApiRequest(HttpServer *server,
 	if (strcmp(path, HTTP_MIDI_SAMPLER_MODE_PATH) == 0) {
 		return handleMidiSamplerMode(server, cfd, method);
 	}
+	if (strcmp(path, HTTP_API_PREFIX "midi/sampler_instrument") == 0) {
+		return handleMidiSamplerInstrument(server, cfd, method, body, body_len);
+	}
 	if (strcmp(path, HTTP_MIDI_PASSTHROUGH_ONLY_PATH) == 0) {
 		return handleMidiPassthroughOnly(server, cfd, method);
 	}
@@ -6721,6 +6866,9 @@ int handleApiRequest(HttpServer *server,
 	}
 	if (strcmp(path, HTTP_API_PREFIX "effect/name") == 0) {
 		return handleEffectName(server, cfd, method, body, body_len);
+	}
+	if (strcmp(path, HTTP_API_PREFIX "effect/midi_hook") == 0) {
+		return handleEffectMidiHook(server, cfd, method, body, body_len);
 	}
 
 	if (strcmp(path, HTTP_EFFECT_CREATE_PATH) == 0) {

@@ -6,7 +6,7 @@
 
 namespace audiox::plugin {
 
-constexpr uint8_t TYPE_FIRST = 16;
+constexpr uint8_t TYPE_FIRST = 32;
 constexpr uint8_t TYPE_COUNT = 16;
 constexpr uint8_t TYPE_INVALID = 255;
 constexpr const char *ROOT = ROOT_MOUNT_POINT "/plugins";
@@ -15,6 +15,7 @@ bool validTypeName(const char *name);
 bool registerPackage(const PackageMetadata &metadata, std::string &error,
                      bool ui = false);
 bool hasUi(uint8_t type);
+bool supportsMidi(uint8_t type);
 uint8_t reserveType(const char *name);
 uint8_t findType(const char *name);
 bool isPluginType(uint8_t type);

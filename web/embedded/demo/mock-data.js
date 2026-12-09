@@ -48,6 +48,14 @@
     crossfeed: [['fcut_hz', 'Cutoff Hz', 300, 2000, 700], ['feed_db', 'Feed dB', 1, 15, 4.5], ['output_gain', 'Output Gain', 0, 4, 1]],
     maximizer: [['threshold_db', 'Threshold dB', -30, 0, 0], ['ceiling_db', 'Ceiling dB', -30, 0, -1],
       ['release_ms', 'Release ms', 1, 1000, 25]],
+    delay: [['delay_ms', 'Delay ms', 0, 2000, 250], ['feedback', 'Feedback', 0, 0.95, 0.35],
+      ['mix', 'Mix', 0, 1, 0.5], ['output_gain', 'Output Gain', 0, 4, 1]],
+    harp: [['gain', 'Output Gain', 0, 4, 0.8], ['decay', 'Decay', 0.9, 0.999, 0.994],
+      ['brightness', 'Brightness', 0, 1, 0.65], ['damping', 'Release Damp', 0, 1, 0.15],
+      ['stereo_width', 'Stereo Width', 0, 1, 0.5], ['body', 'Body Resonance', 0, 1, 0.25]],
+    piano: [['gain', 'Output Gain', 0, 4, 0.7], ['brightness', 'Brightness', 0, 1, 0.6],
+      ['decay', 'Decay', 0.2, 4, 1.5], ['release_ms', 'Release ms', 20, 1500, 220],
+      ['detune', 'Detune', 0, 1, 0.25], ['hammer', 'Hammer Thump', 0, 1, 0.35]],
   };
 
   const plugins = [{

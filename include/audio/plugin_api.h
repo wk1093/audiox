@@ -41,6 +41,15 @@ typedef struct AudioxPluginV1 {
     int (*tail)(void *instance, float threshold);
 } AudioxPluginV1;
 
+#define AUDIOX_PLUGIN_FLAG_MIDI_HOOK 1u
+#define AUDIOX_PLUGIN_FLAG_MIDI_INSTRUMENT 2u
+
+typedef struct AudioxPluginMidiV1 {
+    AudioxPluginV1 base;
+    void (*midi)(void *instance, uint8_t status, uint8_t data0, uint8_t data1);
+    uint32_t flags;
+} AudioxPluginMidiV1;
+
 typedef const AudioxPluginV1 *(*AudioxPluginEntryV1)(void);
 AUDIOX_PLUGIN_EXPORT const AudioxPluginV1 *audiox_plugin_v1(void);
 

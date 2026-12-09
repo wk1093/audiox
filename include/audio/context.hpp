@@ -165,6 +165,14 @@ struct AudioSfxTriggerEvent {
     float pitchRatio;
 };
 
+struct AudioMidiEvent {
+    uint8_t status;
+    uint8_t data0;
+    uint8_t data1;
+    uint8_t channel;
+    char targetId[64];
+};
+
 struct AudioEffectSlotState {
     char thingId[64];
     uint8_t enabled;
@@ -207,6 +215,12 @@ struct AudioContext {
     std::atomic<uint32_t> sfxQueueDropped;
     mutable std::mutex sfxQueueMutex;
     mutable std::mutex sfxBankMutex;
+    static constexpr uint32_t kMidiQueueCap = 256;
+    AudioMidiEvent midiQueue[kMidiQueueCap]{};
+    std::atomic<uint32_t> midiQueueWrite{0};
+    std::atomic<uint32_t> midiQueueRead{0};
+    std::atomic<uint32_t> midiQueueDropped{0};
+    mutable std::mutex midiQueueMutex;
     std::atomic<uint8_t> soundboardMode;
 
     // Soundboard play-state tracking for MIDI lighting.
@@ -373,6 +387,8 @@ struct AudioContext {
     float getGraphThingChannelLevel(const char *thingId, int channelIndex) const;
     int toggleEffectEnabled(const char *thingId);
     int persistEffectBypass(const char *effectId);
+    int setEffectMidiHook(const char *thingId, uint8_t midiHook);
+    int sendMidiToEffect(const char *effectId, uint8_t status, uint8_t data0, uint8_t data1, uint8_t channel = 0);
     int setEffectParam(const char *thingId, const char *paramName, float value);
     // Replaces the first count values atomically when the effect has the expected type.
     int setEffectValues(const char *thingId, uint8_t type, const float *values, uint8_t count);

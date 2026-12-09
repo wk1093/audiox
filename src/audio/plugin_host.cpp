@@ -255,9 +255,19 @@ bool PluginHost::prepare(const char *path, const char *id,
         (count && !api_->params) || !api_->create || !api_->destroy ||
         !api_->reset || !api_->process || !api_->tail) {
         api_ = nullptr;
+        midiFn_ = nullptr;
+        flags_ = 0;
         stop();
         fault("plugin ABI or metadata mismatch");
         return false;
+    }
+    if (api_->struct_size >= sizeof(AudioxPluginMidiV1)) {
+        const auto *midiApi = reinterpret_cast<const AudioxPluginMidiV1 *>(api_);
+        midiFn_ = midiApi->midi;
+        flags_ = midiApi->flags;
+    } else {
+        midiFn_ = nullptr;
+        flags_ = 0;
     }
     for (unsigned i = 0; i < count; ++i) {
         const auto &a = api_->params[i], &b = parameters[i];
@@ -265,6 +275,8 @@ bool PluginHost::prepare(const char *path, const char *id,
             std::strcmp(a.label, b.label) || a.min != b.min || a.max != b.max ||
             a.default_value != b.default_value) {
             api_ = nullptr;
+            midiFn_ = nullptr;
+            flags_ = 0;
             stop();
             fault("plugin ABI parameter metadata mismatch");
             return false;
@@ -282,6 +294,14 @@ bool PluginHost::prepare(const char *path, const char *id,
     status_.store(Status::Ready, std::memory_order_release);
     return true;
 }
+void PluginHost::enqueueMidi(uint8_t statusByte, uint8_t data0, uint8_t data1) noexcept {
+    if (!midiFn_ || status() != Status::Ready) return;
+    const uint32_t write = midiWrite_.load(std::memory_order_relaxed);
+    const uint32_t read = midiRead_.load(std::memory_order_acquire);
+    if (write - read >= kMidiQueueCap) return;
+    midiQueue_[write % kMidiQueueCap] = {statusByte, data0, data1};
+    midiWrite_.store(write + 1U, std::memory_order_release);
+}
 void PluginHost::process(const float *const *ins, float *const *outs, uint32_t frames,
                          const float params[AUDIOX_PLUGIN_MAX_PARAMS]) noexcept {
     if (!ins || !outs) return;
@@ -290,8 +310,21 @@ void PluginHost::process(const float *const *ins, float *const *outs, uint32_t f
             if (ins[c] && outs[c]) std::memmove(outs[c], ins[c], frames * sizeof(float));
         return;
     }
-    if (resetRequested_.exchange(false, std::memory_order_acq_rel))
+    if (resetRequested_.exchange(false, std::memory_order_acq_rel)) {
+        midiRead_.store(midiWrite_.load(std::memory_order_acquire), std::memory_order_release);
         for (unsigned c = 0; c < channels_; ++c) api_->reset(instances_[c]);
+    }
+    uint32_t read = midiRead_.load(std::memory_order_relaxed);
+    const uint32_t write = midiWrite_.load(std::memory_order_acquire);
+    while (read != write) {
+        const MidiMsg msg = midiQueue_[read % kMidiQueueCap];
+        if (midiFn_) {
+            for (unsigned c = 0; c < channels_; ++c)
+                midiFn_(instances_[c], msg.status, msg.data0, msg.data1);
+        }
+        ++read;
+    }
+    midiRead_.store(read, std::memory_order_release);
     for (unsigned c = 0; c < channels_; ++c) {
         api_->process(instances_[c], ins[c], outs[c], frames, params);
         for (unsigned i = 0; i < frames; ++i)
@@ -309,6 +342,8 @@ bool PluginHost::hasPendingAudio(float threshold) const noexcept {
     if (!api_ || !api_->tail || !pluginExecutionEnabled() ||
         resetRequested_.load(std::memory_order_acquire) || status() != Status::Ready)
         return false;
+    if (midiRead_.load(std::memory_order_acquire) != midiWrite_.load(std::memory_order_acquire))
+        return true;
     for (unsigned c = 0; c < channels_; ++c)
         if (api_->tail(instances_[c], threshold)) return true;
     return false;
@@ -321,6 +356,10 @@ void PluginHost::stop() {
             instance = nullptr;
         }
     api_ = nullptr;
+    midiFn_ = nullptr;
+    flags_ = 0;
+    midiRead_.store(0, std::memory_order_relaxed);
+    midiWrite_.store(0, std::memory_order_relaxed);
     if (memory_) munmap(memory_, audiox::graph::kMaxNativeBytes);
     memory_ = nullptr;
     channels_ = frames_ = 0;

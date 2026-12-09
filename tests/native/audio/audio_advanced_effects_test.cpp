@@ -1,6 +1,9 @@
 #include "audio/effects/advanced_eq.hpp"
 #include "audio/effects/apo.hpp"
 #include "audio/effects/bass_enhancer.hpp"
+#include "audio/effects/delay.hpp"
+#include "audio/effects/harp.hpp"
+#include "audio/effects/piano.hpp"
 #include "audio/effects/state_bank.hpp"
 #include "audio/effects/stereo.hpp"
 #include "defs.hpp"
@@ -238,6 +241,164 @@ void testMaximizer() {
     assert(std::fabs(db(amplitudeAt(qL, SAMPLE_RATE / 20, 1000) / 0.01) - 12) < 0.2);
 }
 
+void testDelay() {
+    auto state = std::make_unique<DelayState>();
+    assert(!delayHasPendingAudio(*state));
+
+    // Pure delay mode (feedback=0, mix=1): single delayed impulse with no repeats.
+    std::vector<float> in(2048, 0.0f), out(2048, 0.0f);
+    in[0] = 1.0f;
+    processDelay(in.data(), out.data(), uint32_t(in.size()), 10.0f, 0.0f, 1.0f, 1.0f, state.get());
+    for (size_t i = 0; i < 478; ++i) assert(std::fabs(out[i]) < 1e-6f);
+    assert(out[480] > 0.99f);
+    for (size_t i = 483; i < out.size(); ++i) assert(std::fabs(out[i]) < 1e-6f);
+    assert(!delayHasPendingAudio(*state));
+
+    // Feedback mode (delay=5ms=240 samples, feedback=0.5, mix=0.5): multiple decaying echoes.
+    resetDelay(state.get());
+    processDelay(in.data(), out.data(), uint32_t(in.size()), 5.0f, 0.5f, 0.5f, 1.0f, state.get());
+    assert(std::fabs(out[0] - 0.5f) < 1e-5f);
+    assert(std::fabs(out[240] - 0.5f) < 0.02f);
+    assert(std::fabs(out[480] - 0.25f) < 0.02f);
+    assert(std::fabs(out[720] - 0.125f) < 0.02f);
+    assert(delayHasPendingAudio(*state));
+
+    // Flushing silence eventually drains the feedback tail cleanly.
+    std::vector<float> zero(2048, 0.0f), flushOut(2048, 0.0f);
+    for (int block = 0; block < 40 && delayHasPendingAudio(*state); ++block) {
+        processDelay(zero.data(), flushOut.data(), uint32_t(zero.size()), 5.0f, 0.5f, 0.5f, 1.0f, state.get());
+    }
+    assert(!delayHasPendingAudio(*state));
+}
+
+void testHarp() {
+    auto state = std::make_unique<HarpState>();
+    const float params[] = {0.8f, 0.994f, 0.65f, 0.15f, 0.5f, 0.25f};
+    std::vector<float> zero(2048, 0.0f), outL(2048, 0.0f), outR(2048, 0.0f);
+
+    assert(!harpHasPendingAudio(*state));
+    processHarp({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()), params, state.get());
+    for (size_t i = 0; i < outL.size(); ++i) {
+        assert(std::fabs(outL[i]) < 1e-6f && std::fabs(outR[i]) < 1e-6f);
+    }
+
+    // Note-On (A4 = 69) excites Karplus-Strong string and creates audible output.
+    harpMidiEvent(state.get(), 0x90, 69, 100);
+    assert(harpHasPendingAudio(*state));
+    processHarp({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()), params, state.get());
+    float peak = 0.0f;
+    for (size_t i = 0; i < outL.size(); ++i) {
+        assert(std::isfinite(outL[i]) && std::isfinite(outR[i]));
+        peak = std::max({peak, std::fabs(outL[i]), std::fabs(outR[i])});
+    }
+    assert(peak > 0.05f);
+
+    // Note-Off + time decays tail to silence cleanly.
+    harpMidiEvent(state.get(), 0x80, 69, 0);
+    const float fastDampParams[] = {0.8f, 0.92f, 0.5f, 0.8f, 0.5f, 0.25f};
+    for (int block = 0; block < 120 && harpHasPendingAudio(*state); ++block) {
+        processHarp({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()),
+                    fastDampParams, state.get());
+    }
+    assert(!harpHasPendingAudio(*state));
+
+    // All-Notes-Off (CC 123) damps active voices rapidly.
+    harpMidiEvent(state.get(), 0x90, 60, 110);
+    processHarp({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()), params, state.get());
+    harpMidiEvent(state.get(), 0xB0, 123, 0);
+    for (int block = 0; block < 40 && harpHasPendingAudio(*state); ++block) {
+        processHarp({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()),
+                    fastDampParams, state.get());
+    }
+    assert(!harpHasPendingAudio(*state));
+}
+
+void testPiano() {
+    auto state = std::make_unique<PianoState>();
+    const float params[] = {0.7f, 0.6f, 1.2f, 60.0f, 0.25f, 0.35f};
+    std::vector<float> zero(2048, 0.0f), outL(2048, 0.0f), outR(2048, 0.0f);
+
+    assert(!pianoHasPendingAudio(*state));
+    processPiano({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()), params, state.get());
+    for (size_t i = 0; i < outL.size(); ++i) {
+        assert(std::fabs(outL[i]) < 1e-6f && std::fabs(outR[i]) < 1e-6f);
+    }
+
+    // Sustain pedal holds note across Note-Off until pedal lifts.
+    pianoMidiEvent(state.get(), 0xB0, 64, 127);
+    pianoMidiEvent(state.get(), 0x90, 60, 100);
+    processPiano({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()), params, state.get());
+    float peak = 0.0f;
+    for (size_t i = 0; i < outL.size(); ++i) {
+        assert(std::isfinite(outL[i]) && std::isfinite(outR[i]));
+        peak = std::max({peak, std::fabs(outL[i]), std::fabs(outR[i])});
+    }
+    assert(peak > 0.05f);
+    pianoMidiEvent(state.get(), 0x80, 60, 0);
+    for (int block = 0; block < 10; ++block) {
+        processPiano({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()), params,
+                     state.get());
+    }
+    assert(pianoHasPendingAudio(*state));
+
+    // Releasing sustain pedal triggers voice release and eventual silence.
+    pianoMidiEvent(state.get(), 0xB0, 64, 0);
+    for (int block = 0; block < 60 && pianoHasPendingAudio(*state); ++block) {
+        processPiano({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()), params,
+                     state.get());
+    }
+    assert(!pianoHasPendingAudio(*state));
+
+    // Velocity-nonlinear felt hammer brightness: ff (vel 120) excites higher harmonic ratio than p (vel 40).
+    resetPiano(state.get());
+    std::vector<float> ppOut(SAMPLE_RATE / 4, 0.0f), ppR(SAMPLE_RATE / 4, 0.0f);
+    std::vector<float> zeroLong(SAMPLE_RATE / 4, 0.0f);
+    pianoMidiEvent(state.get(), 0x90, 69, 40); // A4 p (440 Hz)
+    processPiano({{zeroLong.data(), zeroLong.data()}, {ppOut.data(), ppR.data()}}, uint32_t(ppOut.size()), params,
+                 state.get());
+    const double ppF1 = amplitudeAt(ppOut, 1024, 440.0f);
+    const double ppH5 = amplitudeAt(ppOut, 1024, 2200.0f);
+    assert(ppF1 > 0.003);
+
+    resetPiano(state.get());
+    std::vector<float> ffOut(SAMPLE_RATE / 4, 0.0f), ffR(SAMPLE_RATE / 4, 0.0f);
+    pianoMidiEvent(state.get(), 0x90, 69, 120); // A4 ff (440 Hz)
+    processPiano({{zeroLong.data(), zeroLong.data()}, {ffOut.data(), ffR.data()}}, uint32_t(ffOut.size()), params,
+                 state.get());
+    const double ffF1 = amplitudeAt(ffOut, 1024, 440.0f);
+    const double ffH5 = amplitudeAt(ffOut, 1024, 2200.0f);
+    assert(ffF1 > ppF1);
+    assert((ffH5 / ffF1) > (ppH5 / ppF1) * 1.25);
+
+    // Zero velocity-dependent detune: peak fundamental frequency matches across soft and loud hits.
+    auto peakHzAround = [&](const std::vector<float> &buf, float targetHz) {
+        double bestAmp = 0.0;
+        float bestHz = targetHz;
+        for (float f = targetHz - 6.0f; f <= targetHz + 6.0f; f += 0.25f) {
+            const double a = amplitudeAt(buf, 1024, f);
+            if (a > bestAmp) {
+                bestAmp = a;
+                bestHz = f;
+            }
+        }
+        return bestHz;
+    };
+    assert(std::fabs(peakHzAround(ppOut, 440.0f) - peakHzAround(ffOut, 440.0f)) <= 0.5f);
+
+    // Rich chord sustains cleanly without clipping or instability.
+    resetPiano(state.get());
+    for (uint8_t n : {uint8_t(48), uint8_t(55), uint8_t(60), uint8_t(64), uint8_t(67)}) {
+        pianoMidiEvent(state.get(), 0x90, n, 105);
+    }
+    processPiano({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()), params, state.get());
+    float chordPeak = 0.0f;
+    for (size_t i = 0; i < outL.size(); ++i) {
+        assert(std::isfinite(outL[i]) && std::isfinite(outR[i]));
+        chordPeak = std::max({chordPeak, std::fabs(outL[i]), std::fabs(outR[i])});
+    }
+    assert(chordPeak > 0.25f && chordPeak < 1.5f);
+}
+
 } // namespace
 
 int main() {
@@ -247,6 +408,9 @@ int main() {
     testBassEnhancerStateBank();
     testCrossfeed();
     testMaximizer();
-    std::puts("advanced EQ, APO, bass enhancer, crossfeed and maximizer tests passed");
+    testDelay();
+    testHarp();
+    testPiano();
+    std::puts("advanced EQ, APO, bass enhancer, crossfeed, maximizer, delay, harp and piano tests passed");
     return 0;
 }

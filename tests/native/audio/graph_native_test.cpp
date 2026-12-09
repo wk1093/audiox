@@ -15,12 +15,16 @@
 #include "audio/effects/advanced_eq.hpp"
 #include "audio/effects/bass_enhancer.hpp"
 #include "audio/effects/stereo.hpp"
+#include "audio/effects/delay.hpp"
+#include "audio/effects/harp.hpp"
+#include "audio/effects/piano.hpp"
 #include "audio/effects/slot.hpp"
 
 #define DECLARE(n) extern "C" void audiox_dsp_##n(const float *, float *, uint32_t, const float *, void *, const void *)
 DECLARE(0); DECLARE(1); DECLARE(2); DECLARE(3); DECLARE(4); DECLARE(5);
 DECLARE(6); DECLARE(7); DECLARE(8); DECLARE(9); DECLARE(10);
 DECLARE(11); DECLARE(12); DECLARE(13); DECLARE(14);
+DECLARE(15); DECLARE(16); DECLARE(17);
 #undef DECLARE
 
 using namespace audiox::graph;
@@ -149,6 +153,9 @@ static void testDsp(NativeGraph &graph, Schedule &schedule) {
             BassEnhancerState bass{};
             CrossfeedState crossfeed{};
             MaximizerState maximizer{};
+            DelayState delay{};
+            HarpState harp{};
+            PianoState piano{};
             void *get(unsigned type) {
                 switch (type) {
                 case 2:
@@ -175,6 +182,12 @@ static void testDsp(NativeGraph &graph, Schedule &schedule) {
                     return &crossfeed;
                 case 14:
                     return &maximizer;
+                case 15:
+                    return &delay;
+                case 16:
+                    return &harp;
+                case 17:
+                    return &piano;
                 default:
                     return nullptr;
                 }
@@ -183,7 +196,8 @@ static void testDsp(NativeGraph &graph, Schedule &schedule) {
         const DspEntry reference[]{audiox_dsp_0, audiox_dsp_1, audiox_dsp_2, audiox_dsp_3,
                                    audiox_dsp_4, audiox_dsp_5, audiox_dsp_6, audiox_dsp_7,
                                    audiox_dsp_8, audiox_dsp_9, audiox_dsp_10, audiox_dsp_11,
-                                   audiox_dsp_12, audiox_dsp_13, audiox_dsp_14};
+                                   audiox_dsp_12, audiox_dsp_13, audiox_dsp_14,
+                                   audiox_dsp_15, audiox_dsp_16, audiox_dsp_17};
         static_assert(sizeof(reference) / sizeof(reference[0]) == kBuiltinDspCount);
         const float parameters[kBuiltinDspCount][8]{{3},
                                       {1, 4, .35f, 1},
@@ -199,7 +213,10 @@ static void testDsp(NativeGraph &graph, Schedule &schedule) {
                                       {},
                                       {6, 8.5f, 2, 100, 30, 1, 0, 1},
                                       {700, 4.5f, 1},
-                                      {-12, -1, 25}};
+                                      {-12, -1, 25},
+                                      {120, 0.35f, 0.5f, 1},
+                                      {0.8f, 0.994f, 0.65f, 0.15f, 0.5f, 0.25f},
+                                      {0.7f, 0.6f, 1.5f, 220, 0.25f, 0.35f}};
         PitchPlan plan;
         for (unsigned type = 0; type < kBuiltinDspCount; ++type) {
             auto original = std::make_unique<States>();

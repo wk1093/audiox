@@ -359,6 +359,58 @@ async function pollMappingCapture(pushedData) {
   }
 }
 
+async function loadSamplerInstrumentSelector() {
+  const selectEl = document.getElementById('sampler-instrument-select');
+  if (!selectEl) return;
+  try {
+    const [instRes, fxRes] = await Promise.all([
+      apiFetch('/api/midi/sampler_instrument', { method: 'GET' }),
+      apiFetch('/api/effects', { method: 'GET' }),
+    ]);
+    if (!instRes.ok || !fxRes.ok) return;
+    const instData = JSON.parse(await instRes.text());
+    const fxData = JSON.parse(await fxRes.text());
+    const active = String(instData?.active_instrument || '');
+    const effects = Array.isArray(fxData?.effects) ? fxData.effects : [];
+    const instruments = effects.filter((fx) => fx?.midi_capable && Number(fx?.midi_hook) === 1);
+
+    selectEl.innerHTML = '';
+    const samplerOpt = document.createElement('option');
+    samplerOpt.value = '';
+    samplerOpt.textContent = 'Soundboard Sampler';
+    selectEl.appendChild(samplerOpt);
+    for (const fx of instruments) {
+      const opt = document.createElement('option');
+      opt.value = fx.id;
+      opt.textContent = fx.name || fx.id;
+      selectEl.appendChild(opt);
+    }
+    selectEl.value = active;
+  } catch (_) {}
+}
+
+document.getElementById('sampler-instrument-select')?.addEventListener('change', async (event) => {
+  const id = String(event.target?.value || '');
+  try {
+    const res = await apiFetch('/api/midi/sampler_instrument', {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: `id=${id}`,
+    });
+    const txt = (await res.text()).trim();
+    if (!res.ok) {
+      setStatus(`instrument switch failed: ${res.status} ${txt}`, 'warn');
+      await loadSamplerInstrumentSelector();
+      return;
+    }
+    const data = JSON.parse(txt);
+    setStatus(data.active_instrument ? `Keyboard switched to ${data.active_instrument}` : 'Keyboard switched to Soundboard Sampler', 'ok');
+    if (typeof effectsManager?.loadEffects === 'function') await effectsManager.loadEffects();
+  } catch (err) {
+    setStatus(`instrument switch error: ${err}`, 'warn');
+  }
+});
+
 async function loadSamplerConfig() {
   try {
     const res = await apiFetch('/api/midi/sampler_config', { method: 'GET' });
@@ -380,6 +432,7 @@ async function loadSamplerConfig() {
     AudioxUI.setUnsaved('sampler-config', false);
   } catch (_) {
   }
+  await loadSamplerInstrumentSelector();
 }
 
 async function saveSamplerConfig() {

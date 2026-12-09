@@ -712,6 +712,9 @@ void AudioContext::loadEffectsFromConfig() {
         audiox::effects::SlotParams params = {};
         params.enabled = cfg.enabled ? 1U : 0U;
         params.type = audiox::effects::effectTypeFromString(cfg.type);
+        params.midiHook = cfg.hasMidiHook
+            ? cfg.midiHook
+            : audiox::effects::defaultMidiHookForType(params.type);
         audiox::effects::setSlotDefaultsForType(&params, params.type);
         (void)audiox::effects::setSlotParamValue(&params, "gain", cfg.gain);
         (void)audiox::effects::setSlotParamValue(&params, "drive", cfg.drive);
@@ -834,6 +837,7 @@ int AudioContext::setEffectType(const char *thingId, uint8_t type) {
     }
     const uint8_t previousType = params.type;
     params.type = type;
+    params.midiHook = audiox::effects::defaultMidiHookForType(type);
     params.pluginHost = nullptr;
     audiox::effects::setSlotDefaultsForType(&params, type);
     std::unique_ptr<audiox::plugin::PluginHost> host;
@@ -931,6 +935,44 @@ int AudioContext::persistEffectBypass(const char *effectId) {
     return app->config->writeMidiMapFile(&map);
 }
 
+int AudioContext::setEffectMidiHook(const char *thingId, uint8_t midiHook) {
+    if (!thingId || !thingId[0] || midiHook > audiox::effects::MIDI_HOOK_ALWAYS) {
+        return RET_ERR;
+    }
+
+    std::lock_guard<std::mutex> lock(effectsMutex);
+    auto it = effectStates.find(thingId);
+    if (it == effectStates.end()) {
+        return RET_ERR;
+    }
+    it->second.midiHook = midiHook;
+    effectStatesSeq.fetch_add(1U, std::memory_order_release);
+    return RET_OK;
+}
+
+int AudioContext::sendMidiToEffect(const char *effectId, uint8_t status, uint8_t data0, uint8_t data1, uint8_t channel) {
+    std::lock_guard<std::mutex> lock(midiQueueMutex);
+    const uint32_t write = midiQueueWrite.load(std::memory_order_relaxed);
+    const uint32_t read = midiQueueRead.load(std::memory_order_acquire);
+    if ((write - read) >= kMidiQueueCap) {
+        midiQueueDropped.fetch_add(1U, std::memory_order_relaxed);
+        return RET_WARN;
+    }
+    AudioMidiEvent &ev = midiQueue[write % kMidiQueueCap];
+    ev = {};
+    ev.status = status;
+    ev.data0 = data0;
+    ev.data1 = data1;
+    ev.channel = channel;
+    if (effectId && effectId[0]) {
+        const size_t n = strnlen(effectId, sizeof(ev.targetId) - 1);
+        memcpy(ev.targetId, effectId, n);
+        ev.targetId[n] = '\0';
+    }
+    midiQueueWrite.store(write + 1U, std::memory_order_release);
+    return RET_OK;
+}
+
 int AudioContext::setEffectParam(const char *thingId, const char *paramName, float value) {
     if (!thingId || !thingId[0] || !paramName || !paramName[0]) {
         return RET_ERR;
@@ -991,6 +1033,7 @@ int AudioContext::createEffect(const char *type, char *outId, size_t outIdSize) 
     audiox::effects::SlotParams params = {};
     params.enabled = (effectType == audiox::effects::EFFECT_CUT) ? 0U : 1U;
     params.type = effectType;
+    params.midiHook = audiox::effects::defaultMidiHookForType(effectType);
     audiox::effects::setSlotDefaultsForType(&params, effectType);
     audiox::effects::clampSlotParams(&params);
 

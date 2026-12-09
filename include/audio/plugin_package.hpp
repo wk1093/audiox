@@ -42,6 +42,7 @@ struct PackageMetadata {
     char name[64]{};
     char version[32]{};
     uint32_t api = AUDIOX_PLUGIN_ABI_VERSION;
+    bool midi = false;
     uint32_t paramCount = 0;
     ParameterSpec params[AUDIOX_PLUGIN_MAX_PARAMS]{};
     uint32_t textCount = 0;

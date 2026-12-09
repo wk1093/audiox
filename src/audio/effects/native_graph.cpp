@@ -7,6 +7,7 @@
 DECLARE(0); DECLARE(1); DECLARE(2); DECLARE(3); DECLARE(4); DECLARE(5);
 DECLARE(6); DECLARE(7); DECLARE(8); DECLARE(9); DECLARE(10);
 DECLARE(11); DECLARE(12); DECLARE(13); DECLARE(14);
+DECLARE(15); DECLARE(16); DECLARE(17);
 #undef DECLARE
 
 using namespace audiox::graph;
@@ -67,10 +68,21 @@ static void processStereoNode(Block *block, BlockNode &node) {
         const StereoIo io{{node.inputs[0], node.inputs[linked - 1]},
                           {node.outputStorage[0], node.outputStorage[linked - 1]}};
         const float *p = node.params.values;
-        if (node.params.type == EFFECT_CROSSFEED)
+        switch (node.params.type) {
+        case EFFECT_CROSSFEED:
             audiox_dsp_13(node.inputs[0], node.outputStorage[0], BUFFER_FRAMES, p, node.states[0], &io);
-        else
+            break;
+        case EFFECT_MAXIMIZER:
             audiox_dsp_14(node.inputs[0], node.outputStorage[0], BUFFER_FRAMES, p, node.states[0], &io);
+            break;
+        case EFFECT_HARP:
+            audiox_dsp_16(node.inputs[0], node.outputStorage[0], BUFFER_FRAMES, p, node.states[0], &io);
+            break;
+        case EFFECT_PIANO:
+        default:
+            audiox_dsp_17(node.inputs[0], node.outputStorage[0], BUFFER_FRAMES, p, node.states[0], &io);
+            break;
+        }
         *block->processedChannels += linked;
     }
     for (unsigned channel = linked; channel < node.channels; ++channel)
@@ -118,6 +130,7 @@ extern "C" void audiox_native_node(Block *block, uint32_t index) {
             switch (node.params.type) {
             DSP(0); DSP(1); DSP(2); DSP(3); DSP(4); DSP(5);
             DSP(6); DSP(7); DSP(8); DSP(9); DSP(10); DSP(11); DSP(12);
+            DSP(15);
             default: memset(out, 0, sizeof(float) * BUFFER_FRAMES); break;
             }
 #undef DSP

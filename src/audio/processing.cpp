@@ -2,6 +2,9 @@
 #include "audio/activity.hpp"
 #include "audio/graph_native.hpp"
 #include "audio/effects/pitch.hpp"
+#include "audio/effects/harp.hpp"
+#include "audio/effects/piano.hpp"
+#include "audio/effects/native.hpp"
 #include "audio/plugin_registry.hpp"
 #include "audio/alsa_pcm.h"
 #include "audio/stress_test.hpp"
@@ -1454,6 +1457,65 @@ static void consumeSoundboardTriggers(AudioContext *ctx, RuntimeGraph *rt) {
     ctx->sfxQueueRead.store(read, std::memory_order_release);
 }
 
+static bool consumeMidiEvents(AudioContext *ctx, RuntimeGraph *rt) {
+    if (!ctx || !rt) {
+        return false;
+    }
+    uint32_t read = ctx->midiQueueRead.load(std::memory_order_relaxed);
+    const uint32_t write = ctx->midiQueueWrite.load(std::memory_order_acquire);
+    if (read == write) {
+        return false;
+    }
+    bool delivered = false;
+    while (read != write) {
+        const AudioMidiEvent ev = ctx->midiQueue[read % AudioContext::kMidiQueueCap];
+        ++read;
+        const bool isAllNotesOff = (ev.status & 0xF0u) == 0xB0u && (ev.data0 == 120u || ev.data0 == 123u);
+        for (uint16_t node = 0; node < rt->snapshot.thingCount; ++node) {
+            if (rt->nodeKind[node] != NODE_EFFECT) {
+                continue;
+            }
+            const char *id = rt->snapshot.things[node].id;
+            if (ev.targetId[0] && strcmp(id, ev.targetId) != 0) {
+                continue;
+            }
+            const auto &params = rt->effectParamsCache[node];
+            if (!params.enabled && !isAllNotesOff) {
+                continue;
+            }
+            if (!ev.targetId[0] && params.midiHook == audiox::effects::MIDI_HOOK_OFF) {
+                continue;
+            }
+            if (params.enabled) {
+                for (uint8_t ch = 0; ch < 2 && ch < rt->snapshot.things[node].outputs; ++ch) {
+                    audiox::effects::prepareSlotAudio(id, ch, params);
+                }
+            }
+            if (audiox::plugin::isPluginType(params.type)) {
+                if (params.pluginHost && params.pluginHost->supportsMidi()) {
+                    params.pluginHost->enqueueMidi(ev.status, ev.data0, ev.data1);
+                    rt->silentEffectChannels[node] = 0;
+                    delivered = true;
+                }
+            } else if (params.type == audiox::effects::EFFECT_HARP) {
+                auto *state = static_cast<audiox::effects::HarpState *>(
+                    audiox::effects::compiledStateFor(id, 0, params.type, true));
+                audiox::effects::harpMidiEvent(state, ev.status, ev.data0, ev.data1);
+                rt->silentEffectChannels[node] = 0;
+                delivered = true;
+            } else if (params.type == audiox::effects::EFFECT_PIANO) {
+                auto *state = static_cast<audiox::effects::PianoState *>(
+                    audiox::effects::compiledStateFor(id, 0, params.type, true));
+                audiox::effects::pianoMidiEvent(state, ev.status, ev.data0, ev.data1);
+                rt->silentEffectChannels[node] = 0;
+                delivered = true;
+            }
+        }
+    }
+    ctx->midiQueueRead.store(read, std::memory_order_release);
+    return delivered;
+}
+
 static bool tryReadPublishedGraph(AudioContext *ctx, AudioGraphState *out, bool includeCurrent) {
     if (!ctx || !out) {
         return false;
@@ -2559,11 +2621,12 @@ static void processGraphBlock(AudioContext *ctx, RuntimeGraph *rt, AlsaCaptureBa
 
     serviceCaptureIo(captureBackend);
     const bool controlsChanged = updateIdleControls(ctx, rt);
+    const bool midiTriggered = consumeMidiEvents(ctx, rt);
     for (uint16_t i = 0; i < rt->sourceNodeCount; ++i) {
         renderSourceNode(ctx, rt, captureBackend, rt->sourceNodes[i]);
     }
 
-    if (controlsChanged || triggered) {
+    if (controlsChanged || triggered || midiTriggered) {
         wakeAudio(rt, nowMs);
     } else if (idleSourcesActive(rt)) {
         wakeAudio(rt, nowMs);

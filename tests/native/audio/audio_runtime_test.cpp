@@ -1619,4 +1619,53 @@ int main(int argc, char **argv) {
     assert(helperRuntime->inputs[1][1][0] == 0.0f);
     closeAllStreams(helperRuntime.get(), helperCapture.get());
     puts("Expanded helper paths render through the runtime without a second expansion");
+
+    // MIDI event queue routes to hooked harp slot and wakes an idle channel.
+    const char *harpId = "fx_harp";
+    {
+        auto &effect = context->effectStates[harpId];
+        effect = {};
+        effect.enabled = 1;
+        effect.type = audiox::effects::EFFECT_HARP;
+        effect.midiHook = audiox::effects::MIDI_HOOK_INSTRUMENT;
+        audiox::effects::setSlotDefaultsForType(&effect, effect.type);
+    }
+    AudioGraphState midiGraph{};
+    midiGraph.generation = 1;
+    midiGraph.thingCount = 2;
+    strcpy(midiGraph.things[0].id, harpId);
+    midiGraph.things[0].inputs = midiGraph.things[0].outputs = 2;
+    strcpy(midiGraph.things[1].id, "test_out");
+    midiGraph.things[1].inputs = 2;
+    strcpy(midiGraph.edges[midiGraph.edgeCount].src, harpId);
+    strcpy(midiGraph.edges[midiGraph.edgeCount].dst, "test_out");
+    ++midiGraph.edgeCount;
+    auto midiRuntime = std::make_unique<RuntimeGraph>();
+    auto midiCapture = std::make_unique<AlsaCaptureBackend>();
+    midiCapture->reset();
+    rebuildRuntimeGraph(context.get(), midiRuntime.get(), midiCapture.get(), midiGraph);
+    assert(midiRuntime->processNodeCount == 1);
+    midiRuntime->silentEffectChannels[0] = 0x3; // Simulate silent channel cache before MIDI arrives.
+    {
+        const uint32_t w = context->midiQueueWrite.load(std::memory_order_relaxed);
+        auto &ev = context->midiQueue[w % AudioContext::kMidiQueueCap];
+        ev = {};
+        ev.status = 0x90;
+        ev.data0 = 69;
+        ev.data1 = 110;
+        strcpy(ev.targetId, harpId);
+        context->midiQueueWrite.store(w + 1, std::memory_order_release);
+    }
+    processGraphBlock(context.get(), midiRuntime.get(), midiCapture.get());
+    float midiPeak = 0.0f;
+    for (unsigned ch = 0; ch < 2; ++ch) {
+        for (unsigned i = 0; i < BUFFER_FRAMES; ++i) {
+            midiPeak = std::max(midiPeak, std::fabs(midiRuntime->inputs[1][ch][i]));
+        }
+    }
+    assert(midiPeak > 0.02f);
+    assert(midiRuntime->silentEffectChannels[0] == 0);
+    closeAllStreams(midiRuntime.get(), midiCapture.get());
+    context->effectStates.erase(harpId);
+    puts("MIDI instrument runtime delivery and wake tests passed");
 }

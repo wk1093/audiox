@@ -11,6 +11,7 @@
     cut: 'Mute', compressor: 'Compressor', limiter: 'Limiter', eq: 'Parametric EQ',
     multiband: 'Multiband Compressor', noise_reduction: 'Noise Reduction',
     advanced_eq: 'Advanced EQ', bass_enhancer: 'Bass Enhancer', crossfeed: 'Crossfeed', maximizer: 'Maximizer',
+    delay: 'Delay', harp: 'Harp Synth', piano: 'Piano Synth (WIP)',
   };
 
   // ---------------------------------------------------------------- helpers
@@ -379,11 +380,15 @@
   }
 
   // ---------------------------------------------------------------- JSON views
+  const isMidiCapable = (fx) => fx.type === 'harp' || fx.type === 'piano' || !!plugin(fx.type)?.midi;
   function effectJson(fx) {
     const spec = specFor(fx.type);
     const meta = plugin(fx.type);
     const ccs = S.effectCc[fx.id] || {};
     const [enabledVel, bypassedVel] = S.effectLights[fx.id] || [0, 0];
+    const midiCapable = isMidiCapable(fx);
+    const midiHook = fx.midiHook ?? (midiCapable ? 1 : 0);
+    const midiActive = fx.enabled && (midiHook === 2 || (midiHook === 1 && S.activeInstrument === fx.id));
     return {
       id: fx.id, name: effectLabel(fx), custom_name: fx.name || '', type: fx.type, enabled: fx.enabled,
       params: Object.fromEntries(spec.map(([name]) => [name, paramValue(fx, name)])),
@@ -397,6 +402,9 @@
         cc: Object.fromEntries(spec.map(([name]) => [name, ccs[name] ?? -1])),
         light: { enabled_vel: enabledVel, bypassed_vel: bypassedVel },
       },
+      midi_capable: midiCapable,
+      midi_hook: midiHook,
+      midi_active: midiActive,
       ...(meta ? { plugin_ui: false, plugin_status: 'ready', plugin_error: '' } : {}),
     };
   }
@@ -745,13 +753,38 @@
     if (f.root_note !== undefined) S.sampler.root_note = clamp(Number(f.root_note) || 60, 0, 127);
     return ok(S.sampler);
   });
-  on('GET', '/api/midi/sampler_mode', () => reply({ active: S.samplerActive }));
+  on('GET', '/api/midi/sampler_mode', () => reply({ active: S.samplerActive, active_instrument: S.activeInstrument || '' }));
   on('GET', '/api/midi/passthrough_only', () => reply({ active: !!S.passthroughOnly }));
   on('POST', '/api/midi/passthrough_only', () => {
     S.passthroughOnly = !S.passthroughOnly;
     return reply({ active: S.passthroughOnly });
   });
-  on('POST', '/api/midi/sampler_mode', () => { S.samplerActive = !S.samplerActive; return reply({ active: S.samplerActive }); });
+  on('POST', '/api/midi/sampler_mode', () => {
+    if (S.activeInstrument) { S.activeInstrument = ''; S.samplerActive = false; }
+    else { S.samplerActive = !S.samplerActive; }
+    return reply({ active: S.samplerActive, active_instrument: S.activeInstrument || '' });
+  });
+  on('GET', '/api/midi/sampler_instrument', () => reply({ ok: true, active_instrument: S.activeInstrument || '', sampler_mode: S.samplerActive }));
+  on('POST', '/api/midi/sampler_instrument', ({ body }) => {
+    const f = form(body);
+    const id = f.id || '';
+    if (!id) { S.activeInstrument = ''; }
+    else {
+      const fx = findFx(id);
+      if (!fx) return fail('effect not found', 404);
+      S.activeInstrument = (f.toggle === '1' && S.activeInstrument === id) ? '' : id;
+      if (S.activeInstrument) S.samplerActive = false;
+    }
+    return reply({ ok: true, active_instrument: S.activeInstrument || '', sampler_mode: S.samplerActive });
+  });
+  on('POST', '/api/effect/midi_hook', ({ body }) => {
+    const f = form(body);
+    const fx = findFx(f.id);
+    if (!fx) return fail('effect not found', 404);
+    fx.midiHook = Number(f.hook) || 0;
+    if (fx.midiHook !== 1 && S.activeInstrument === fx.id) S.activeInstrument = '';
+    return ok({ id: fx.id, midi_hook: fx.midiHook });
+  });
   on('GET', '/api/midi/light_config', () => reply(S.light));
   on('POST', '/api/midi/light_config', ({ body }) => {
     const f = form(body);

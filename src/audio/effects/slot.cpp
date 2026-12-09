@@ -16,6 +16,9 @@
 #include "audio/effects/advanced_eq.hpp"
 #include "audio/effects/bass_enhancer.hpp"
 #include "audio/effects/stereo.hpp"
+#include "audio/effects/delay.hpp"
+#include "audio/effects/harp.hpp"
+#include "audio/effects/piano.hpp"
 #include "audio/plugin_registry.hpp"
 #include "audio/plugin_host.hpp"
 
@@ -161,6 +164,28 @@ constexpr EffectParamSpec kMaximizerParams[] = {
     {"ceiling_db", "Ceiling dB", -30, 0, -1},
     {"release_ms", "Release ms", 1, 1000, 25},
 };
+constexpr EffectParamSpec kDelayParams[] = {
+    {"delay_ms", "Delay ms", 0, 2000, 250},
+    {"feedback", "Feedback", 0, 0.95f, 0.35f},
+    {"mix", "Mix", 0, 1, 0.5f},
+    {"output_gain", "Output Gain", 0, 4, 1},
+};
+constexpr EffectParamSpec kHarpParams[] = {
+    {"gain", "Output Gain", 0, 4, 0.8f},
+    {"decay", "Decay", 0.90f, 0.999f, 0.994f},
+    {"brightness", "Brightness", 0, 1, 0.65f},
+    {"damping", "Release Damp", 0, 1, 0.15f},
+    {"stereo_width", "Stereo Width", 0, 1, 0.5f},
+    {"body", "Body Resonance", 0, 1, 0.25f},
+};
+constexpr EffectParamSpec kPianoParams[] = {
+    {"gain", "Output Gain", 0, 4, 0.7f},
+    {"brightness", "Brightness", 0, 1, 0.6f},
+    {"decay", "Decay", 0.2f, 4, 1.5f},
+    {"release_ms", "Release ms", 20, 1500, 220},
+    {"detune", "Detune", 0, 1, 0.25f},
+    {"hammer", "Hammer Thump", 0, 1, 0.35f},
+};
 
 constexpr EffectTypeSpec kTypeSpecs[] = {
     {EFFECT_GAIN, kGainParams, kGainParamCount},
@@ -178,6 +203,9 @@ constexpr EffectTypeSpec kTypeSpecs[] = {
     {EFFECT_BASS_ENHANCER, kBassEnhancerParams, 8},
     {EFFECT_CROSSFEED, kCrossfeedParams, 3},
     {EFFECT_MAXIMIZER, kMaximizerParams, 3},
+    {EFFECT_DELAY, kDelayParams, 4},
+    {EFFECT_HARP, kHarpParams, 6},
+    {EFFECT_PIANO, kPianoParams, 6},
 };
 
 inline float clampValue(float value, float minValue, float maxValue) {
@@ -252,6 +280,9 @@ StateBank<AdvancedEqState> advancedEqStates;
 StateBank<BassEnhancerState> bassEnhancerStates;
 StateBank<CrossfeedState> crossfeedStates;
 StateBank<MaximizerState> maximizerStates;
+StateBank<DelayState, 32> delayStates;
+StateBank<HarpState, 16> harpStates;
+StateBank<PianoState, 16> pianoStates;
 struct ActiveSlot {
     uint8_t type{};
     bool enabled{};
@@ -309,6 +340,12 @@ uint8_t effectTypeFromString(const char *text) {
         return EFFECT_CROSSFEED;
     if (!strcmp(text, "maximizer"))
         return EFFECT_MAXIMIZER;
+    if (!strcmp(text, "delay"))
+        return EFFECT_DELAY;
+    if (!strcmp(text, "harp"))
+        return EFFECT_HARP;
+    if (!strcmp(text, "piano"))
+        return EFFECT_PIANO;
     return EFFECT_GAIN;
 }
 
@@ -344,12 +381,25 @@ const char *effectTypeToString(uint8_t type) {
         return "crossfeed";
     case EFFECT_MAXIMIZER:
         return "maximizer";
+    case EFFECT_DELAY:
+        return "delay";
+    case EFFECT_HARP:
+        return "harp";
+    case EFFECT_PIANO:
+        return "piano";
     case EFFECT_GAIN:
     default:
         return "gain";
     }
 }
 bool isBuiltinEffectType(uint8_t type) { return type <= EFFECT_BUILTIN_LAST; }
+
+uint8_t defaultMidiHookForType(uint8_t type) {
+    if (isBuiltinMidiInstrument(type) || audiox::plugin::supportsMidi(type)) {
+        return MIDI_HOOK_INSTRUMENT;
+    }
+    return MIDI_HOOK_OFF;
+}
 
 bool isIntegerEffectParam(uint8_t type, uint8_t index) {
     switch (type) {
@@ -463,6 +513,9 @@ void clampSlotParams(SlotParams *params) {
     }
 
     params->enabled = params->enabled ? 1U : 0U;
+    if (params->midiHook > MIDI_HOOK_ALWAYS) {
+        params->midiHook = MIDI_HOOK_OFF;
+    }
     if (!isBuiltinEffectType(params->type) && !audiox::plugin::isPluginType(params->type)) {
         params->type = EFFECT_GAIN;
     }
@@ -515,6 +568,9 @@ void resetSlotAudio(const char *effectId, uint8_t channel) {
     resetBassEnhancer(bassEnhancerStates.find(effectId, channel, false));
     resetCrossfeed(crossfeedStates.find(effectId, channel, false));
     resetMaximizer(maximizerStates.find(effectId, channel, false));
+    resetDelay(delayStates.find(effectId, channel, false));
+    resetHarp(harpStates.find(effectId, channel, false));
+    resetPiano(pianoStates.find(effectId, channel, false));
 }
 
 void prepareSlotAudio(const char *effectId, uint8_t channel, const SlotParams &params) {
@@ -543,6 +599,9 @@ void *compiledStateFor(const char *effectId, uint8_t channel, uint8_t type, bool
     // Stereo-linked state always lives on channel 0.
     case EFFECT_CROSSFEED: return crossfeedStates.find(effectId, 0, create);
     case EFFECT_MAXIMIZER: return maximizerStates.find(effectId, 0, create);
+    case EFFECT_DELAY: return delayStates.find(effectId, channel, create);
+    case EFFECT_HARP: return harpStates.find(effectId, 0, create);
+    case EFFECT_PIANO: return pianoStates.find(effectId, 0, create);
     default: return nullptr;
     }
 }
@@ -594,6 +653,18 @@ void processSlot(const char *effectId, uint8_t channel, const SlotParams &params
     case EFFECT_MAXIMIZER:
         processMaximizer(StereoIo{{in, in}, {out, out}}, frames, clamped.values,
                          maximizerStates.find(effectId, 0));
+        return;
+    case EFFECT_DELAY:
+        processDelay(in, out, frames, clamped.values[0], clamped.values[1], clamped.values[2],
+                     clamped.values[3], delayStates.find(effectId, channel));
+        return;
+    case EFFECT_HARP:
+        processHarp(StereoIo{{in, in}, {out, out}}, frames, clamped.values,
+                    harpStates.find(effectId, 0));
+        return;
+    case EFFECT_PIANO:
+        processPiano(StereoIo{{in, in}, {out, out}}, frames, clamped.values,
+                     pianoStates.find(effectId, 0));
         return;
     case EFFECT_EQ:
         processEqualizer(in, out, frames, clamped.values[0], clamped.values[1], clamped.values[2],
@@ -672,8 +743,12 @@ void processStereoSlot(const char *effectId, const SlotParams &params, const flo
 #else
     if (clamped.type == EFFECT_CROSSFEED)
         processCrossfeed(io, frames, clamped.values, crossfeedStates.find(effectId, 0));
-    else
+    else if (clamped.type == EFFECT_MAXIMIZER)
         processMaximizer(io, frames, clamped.values, maximizerStates.find(effectId, 0));
+    else if (clamped.type == EFFECT_HARP)
+        processHarp(io, frames, clamped.values, harpStates.find(effectId, 0));
+    else
+        processPiano(io, frames, clamped.values, pianoStates.find(effectId, 0));
 #endif
 }
 

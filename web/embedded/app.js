@@ -85,7 +85,7 @@ if (effectsManager) {
 
 const builtinEffectTypes = ['gain', 'distortion', 'pitch', 'reverb', 'gate', 'cut',
   'compressor', 'limiter', 'eq', 'multiband', 'noise_reduction',
-  'advanced_eq', 'bass_enhancer', 'crossfeed', 'maximizer'];
+  'advanced_eq', 'bass_enhancer', 'crossfeed', 'maximizer', 'delay', 'harp', 'piano'];
 const pluginTemplateIds = new Set();
 
 function pluginTemplateNodeType(id) {

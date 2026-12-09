@@ -2,7 +2,7 @@
   const MAX_PLUGIN_BYTES = 12 * 1024 * 1024;
   const BUILTIN_TYPES = new Set(['gain', 'distortion', 'pitch', 'reverb', 'gate', 'cut',
     'compressor', 'limiter', 'eq', 'multiband', 'noise_reduction',
-    'advanced_eq', 'bass_enhancer', 'crossfeed', 'maximizer']);
+    'advanced_eq', 'bass_enhancer', 'crossfeed', 'maximizer', 'delay', 'harp', 'piano']);
 
   function normalizePluginId(value) {
     const id = String(value ?? '').trim();

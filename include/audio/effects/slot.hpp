@@ -41,21 +41,36 @@ enum EffectType : uint8_t {
     EFFECT_BASS_ENHANCER = 12,
     EFFECT_CROSSFEED = 13,
     EFFECT_MAXIMIZER = 14,
-    EFFECT_BUILTIN_LAST = EFFECT_MAXIMIZER,
+    EFFECT_DELAY = 15,
+    EFFECT_HARP = 16,
+    EFFECT_PIANO = 17,
+    EFFECT_BUILTIN_LAST = EFFECT_PIANO,
 };
 bool isBuiltinEffectType(uint8_t type);
-// Crossfeed and Maximizer process channels 0 and 1 together with state kept on channel 0.
+inline bool isBuiltinMidiInstrument(uint8_t type) {
+    return type == EFFECT_HARP || type == EFFECT_PIANO;
+}
+// Crossfeed, Maximizer, Harp, and Piano process channels 0 and 1 together with state on channel 0.
 inline bool isStereoLinkedType(uint8_t type) {
-    return type == EFFECT_CROSSFEED || type == EFFECT_MAXIMIZER;
+    return type == EFFECT_CROSSFEED || type == EFFECT_MAXIMIZER ||
+           type == EFFECT_HARP || type == EFFECT_PIANO;
 }
 bool isIntegerEffectParam(uint8_t type, uint8_t index);
+
+enum MidiHookMode : uint8_t {
+    MIDI_HOOK_OFF = 0,
+    MIDI_HOOK_INSTRUMENT = 1,
+    MIDI_HOOK_ALWAYS = 2,
+};
 
 struct SlotParams {
     uint8_t enabled;
     uint8_t type;
+    uint8_t midiHook{0};
     float values[EFFECT_PARAM_MAX];
     audiox::plugin::PluginHost *pluginHost{nullptr};
 };
+uint8_t defaultMidiHookForType(uint8_t type);
 
 uint8_t effectTypeFromString(const char *text);
 const char *effectTypeToString(uint8_t type);

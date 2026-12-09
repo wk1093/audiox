@@ -10,6 +10,9 @@
 #include "audio/effects/advanced_eq.hpp"
 #include "audio/effects/bass_enhancer.hpp"
 #include "audio/effects/stereo.hpp"
+#include "audio/effects/delay.hpp"
+#include "audio/effects/harp.hpp"
+#include "audio/effects/piano.hpp"
 #include <cstring>
 #include "defs.hpp"
 
@@ -59,5 +62,16 @@ KERNEL(13) {
 KERNEL(14) {
     processMaximizer(plan ? *static_cast<const StereoIo *>(plan) : StereoIo{{in, in}, {out, out}},
                      frames, p, static_cast<MaximizerState *>(state));
+}
+KERNEL(15) {
+    processDelay(in, out, frames, p[0], p[1], p[2], p[3], static_cast<DelayState *>(state));
+}
+KERNEL(16) {
+    processHarp(plan ? *static_cast<const StereoIo *>(plan) : StereoIo{{in, in}, {out, out}},
+                frames, p, static_cast<HarpState *>(state));
+}
+KERNEL(17) {
+    processPiano(plan ? *static_cast<const StereoIo *>(plan) : StereoIo{{in, in}, {out, out}},
+                 frames, p, static_cast<PianoState *>(state));
 }
 #undef KERNEL

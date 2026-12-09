@@ -111,6 +111,20 @@ The immutable descriptor has fields in this order:
 | `process(instance, input, output, frames, params)` | Process mono floating-point frames |
 | `tail(instance, threshold)` | Return nonzero while audible history remains above threshold |
 
+### MIDI hooks and synthesizers (`AudioxPluginMidiV1`)
+
+Plugins that want to receive MIDI note, CC, or pitch-bend events from the sampler keyboard channel can embed `AudioxPluginV1` as the first field of `AudioxPluginMidiV1` (with `base.struct_size = sizeof(AudioxPluginMidiV1)`), add `midi=1` in `axm.txt`, and return `&descriptor.base` from `audiox_plugin_v1()`:
+
+```c
+static const AudioxPluginMidiV1 descriptor = {
+    { AUDIOX_PLUGIN_ABI_VERSION, sizeof(AudioxPluginMidiV1), "plugin_synth", ... },
+    synth_midi,
+    AUDIOX_PLUGIN_FLAG_MIDI_HOOK | AUDIOX_PLUGIN_FLAG_MIDI_INSTRUMENT,
+};
+```
+
+See `examples/plugins/synth/` for a Karplus-Strong synthesizer example and `examples/plugins/delay/` for a stateful delay plugin with configurable `feedback` and `mix`.
+
 All strings and the descriptor must remain valid for the module's lifetime.
 Parameter specifications must match the package's order, names, labels, and values.
 Each channel and each effect placement has an independent instance. Do not use
@@ -167,6 +181,7 @@ param=gain|Gain|0|2|1
 * `name` and parameter labels are nonempty printable ASCII, at most 63 bytes.
 * `version` is nonempty printable ASCII, at most 31 bytes.
 * `api` must be exactly `1`.
+* `midi` (optional) is `0` (default) or `1`. Set `midi=1` for synthesizers or effects that use `AudioxPluginMidiV1` to hook into the MIDI keyboard channel.
 * Up to 32 controls in total (`param` plus `text`) are allowed, including zero.
   DSP parameters use `param=name|label|min|max|default`.
   Parameter names are unique, match `[a-z][a-z0-9_]*`, and are at most 23 bytes.

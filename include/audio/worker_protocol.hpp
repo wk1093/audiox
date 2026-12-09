@@ -11,7 +11,7 @@ static_assert(std::atomic<uint32_t>::is_always_lock_free);
 static_assert(std::atomic<bool>::is_always_lock_free);
 
 constexpr uint32_t kMagic = 0x41585731;
-constexpr uint32_t kVersion = 3;
+constexpr uint32_t kVersion = 4;
 
 template <typename T> struct Mailbox {
     static_assert(std::is_trivially_copyable_v<T>);
@@ -35,6 +35,7 @@ struct Effect {
     char id[64]{};
     char type[24]{};
     uint8_t enabled{};
+    uint8_t midiHook{};
     uint64_t revision{};
     float values[audiox::effects::EFFECT_PARAM_MAX]{};
 };
@@ -95,6 +96,8 @@ struct Shared {
     std::atomic<uint32_t> references[AUDIO_SFX_SLOT_COUNT]{};
     std::atomic<uint32_t> soundWrite{0}, soundRead{0};
     Sound sounds[AUDIO_SFX_QUEUE_CAP]{};
+    std::atomic<uint32_t> midiWrite{0}, midiRead{0};
+    AudioMidiEvent midiEvents[AudioContext::kMidiQueueCap]{};
     std::atomic<uint32_t> stopAll{0}, stopHeld{0};
     std::atomic<uint32_t> scriptWrite{0}, scriptRead{0}, scriptDropped{0};
     AudioContext::ScriptSoundEvent scriptSounds[128]{};

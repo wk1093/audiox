@@ -1,0 +1,11 @@
+id=plugin_synth
+name=Example Plucked Synth
+version=1.0.0
+api=1
+midi=1
+param=gain|Output Gain|0|2|0.7
+control=gain|float|x|0.01|Output level of the synthesizer.|
+param=decay|Decay|0.9|0.999|0.992
+control=decay|float||0.001|String sustain decay factor.|
+param=brightness|Brightness|0|1|0.6
+control=brightness|float||0.01|High-frequency damping in the string loop.|

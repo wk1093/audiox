@@ -429,8 +429,8 @@ end)
         </section>
 
         <section class="card stack">
-          <h2>Sampler</h2>
-          <p class="small" style="margin:0 0 8px;">Set a keyboard channel for pitched sampler playback and the root note for no pitch shift.</p>
+          <h2>Sampler &amp; Instruments</h2>
+          <p class="small" style="margin:0 0 8px;">Set a keyboard channel for pitched sampler playback or MIDI-hooked synths, and the root note for no pitch shift.</p>
           <div class="cfg-row">
             <label for="sampler_keyboard_enabled">Keyboard Channel Enabled</label>
             <select id="sampler_keyboard_enabled" data-unsaved-key="sampler-config">
@@ -449,6 +449,12 @@ end)
           <div class="grid-2">
             <button id="btn-sampler-config-save" class="primary">Save</button>
             <button id="btn-sampler-config-load" class="flat">Reload</button>
+          </div>
+          <div class="cfg-row">
+            <label for="sampler-instrument-select">Active Keyboard Target</label>
+            <select id="sampler-instrument-select">
+              <option value="">Soundboard Sampler</option>
+            </select>
           </div>
         </section>
 

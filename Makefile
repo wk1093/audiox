@@ -67,7 +67,7 @@ BOOTLOADER_SRC := src/init/bootloader.cpp
 RUNTIME_MAIN_SRC := src/init/init.cpp
 WATCHDOG_SRC := src/init/watchdog.cpp
 AUDIO_WORKER_SRC := src/audio_worker/main.cpp
-DSP_BITCODE_SRCS := $(addprefix src/audio/effects/,gain.cpp distortion.cpp pitch.cpp reverb.cpp gate.cpp dynamics.cpp equalizer.cpp noise_reduction.cpp advanced_eq.cpp bass_enhancer.cpp stereo.cpp native_kernels.cpp native_graph.cpp)
+DSP_BITCODE_SRCS := $(addprefix src/audio/effects/,gain.cpp distortion.cpp pitch.cpp reverb.cpp gate.cpp dynamics.cpp equalizer.cpp noise_reduction.cpp advanced_eq.cpp bass_enhancer.cpp stereo.cpp delay.cpp harp.cpp piano.cpp native_kernels.cpp native_graph.cpp)
 DSP_STATELESS_SRCS := $(addprefix src/audio/effects/,gain.cpp distortion.cpp reverb.cpp gate.cpp native_kernels.cpp native_graph.cpp)
 RUNTIME_CPP_SRCS := $(filter-out $(BOOTLOADER_SRC) $(RUNTIME_MAIN_SRC) $(WATCHDOG_SRC) $(AUDIO_WORKER_SRC) $(DSP_STATELESS_SRCS),$(CPP_SRCS))
 RUNTIME_SRCS := $(RUNTIME_CPP_SRCS)
@@ -707,11 +707,13 @@ $(HOST_DSP_BITCODE_DIR)/%.bc: src/audio/effects/%.cpp $(wildcard include/audio/e
 .PHONY: axm-pack plugin-examples test-plugin-package test-plugin-host
 axm-pack: $(OUT_DIR)/host/axm-pack
 
-plugin-examples: $(OUT_DIR)/plugins/gain.axm $(OUT_DIR)/plugins/softclip.axm
+plugin-examples: $(OUT_DIR)/plugins/gain.axm $(OUT_DIR)/plugins/softclip.axm $(OUT_DIR)/plugins/delay.axm $(OUT_DIR)/plugins/synth.axm
 
 $(OUT_DIR)/plugins/gain.bc: examples/plugins/gain/gain.c include/audio/plugin_api.h
 $(OUT_DIR)/plugins/softclip.bc: examples/plugins/softclip/softclip.c include/audio/plugin_api.h
-$(OUT_DIR)/plugins/gain.bc $(OUT_DIR)/plugins/softclip.bc:
+$(OUT_DIR)/plugins/delay.bc: examples/plugins/delay/delay.c include/audio/plugin_api.h
+$(OUT_DIR)/plugins/synth.bc: examples/plugins/synth/synth.c include/audio/plugin_api.h
+$(OUT_DIR)/plugins/gain.bc $(OUT_DIR)/plugins/softclip.bc $(OUT_DIR)/plugins/delay.bc $(OUT_DIR)/plugins/synth.bc:
 	@mkdir -p "$(dir $@)"
 	$(call step_msg,BITCODE,$<)
 	$(Q)$(DSP_CLANGXX) --target=aarch64-linux-gnu -x c -std=c11 -O1 -fPIC -fno-stack-protector \

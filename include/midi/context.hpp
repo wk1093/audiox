@@ -37,6 +37,7 @@ struct MidiContext {
     uint8_t samplerModeActive;
     uint8_t samplerSelectedValid;
     char samplerSelectedSfx[MIDI_SFX_PATH_MAX];
+    char activeInstrumentId[64]{};
     MidiStream usbStream;
     uint64_t nextUsbConfigMs{0};
     uint8_t passthroughMode{0};
@@ -62,6 +63,9 @@ struct MidiContext {
     void setLightsDimmed(bool dimmed);
     void refreshLightingFromState();
     void toggleSamplerMode();
+    void setActiveInstrument(const char *effectId);
+    void toggleInstrument(const char *effectId);
+    bool isInstrumentHooked(const char *effectId) const;
     int setPassthroughOnly(bool enabled);
     int reloadSoundboardMappings();
 };

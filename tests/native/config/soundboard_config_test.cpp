@@ -224,8 +224,8 @@ int main() {
     data.actionMappingCount = 1;
     data.actionMappings[0] = {39, MIDI_ACTION_STOP_ALL};
     data.effectStateCount = 2;
-    data.effectStates[0] = {"fx_7", "cut", 1, 0, 0, 0, 0, ""};
-    data.effectStates[1] = {"fx_8", "gain", 1, 1, 0, 0, 0, ""};
+    data.effectStates[0] = {"fx_7", "cut", 1, 0, 0, 0, 0, "", 0, 0};
+    data.effectStates[1] = {"fx_8", "gain", 1, 1, 0, 0, 0, "", 0, 0};
     data.effectParamCount = 1;
     data.effectParams[0] = {"fx_7", "channels", 6};
     data.effectToggleMappingCount = 1;
@@ -699,10 +699,16 @@ int main() {
                     result = handleEffectCreate(&http, sockets[0], method, path, body.data(), body.size());
                 else if (!strcmp(path, "/api/effect/set"))
                     result = handleEffectSet(&http, sockets[0], method, path, body.data(), body.size());
+                else if (!strcmp(path, "/api/effect/midi_hook"))
+                    result = handleEffectMidiHook(&http, sockets[0], method, body.data(), body.size());
                 else if (!strcmp(path, "/api/effect/delete"))
                     result = handleEffectDelete(&http, sockets[0], method, path, body.data(), body.size());
                 else if (!strncmp(path, "/api/effect/apo?", 16))
                     result = handleEffectApo(&http, sockets[0], method, body.data(), body.size(), path + 16);
+                else if (!strcmp(path, "/api/midi/sampler_instrument"))
+                    result = handleMidiSamplerInstrument(&http, sockets[0], method, body.data(), body.size());
+                else if (!strcmp(path, "/api/midi/sampler_mode"))
+                    result = handleMidiSamplerMode(&http, sockets[0], method);
                 else result = handleEffects(&http, sockets[0], method, path);
                 assert(result == 0);
                 assert(shutdown(sockets[0], SHUT_WR) == 0);
@@ -719,7 +725,8 @@ int main() {
         };
         const auto savedBeforeBuiltinCount = config.readMidiMapFile().effectStateCount;
         for (const char *type : {"pitch", "compressor", "limiter", "eq", "multiband", "noise_reduction",
-                                 "advanced_eq", "bass_enhancer", "crossfeed", "maximizer"}) {
+                                 "advanced_eq", "bass_enhancer", "crossfeed", "maximizer",
+                                 "delay", "harp", "piano"}) {
             const auto created = pluginRequest("POST", "/api/effect/create", std::string("type=") + type);
             assert(created.find("200 OK") != std::string::npos);
             saved = config.readMidiMapFile();
@@ -744,7 +751,9 @@ int main() {
                 !strcmp(type, "limiter") ? "Limiter" : !strcmp(type, "eq") ? "Parametric EQ" :
                 !strcmp(type, "multiband") ? "Multiband Compressor" :
                 !strcmp(type, "advanced_eq") ? "Advanced EQ" : !strcmp(type, "bass_enhancer") ? "Bass Enhancer" :
-                !strcmp(type, "crossfeed") ? "Crossfeed" : !strcmp(type, "maximizer") ? "Maximizer" : "Noise Reduction";
+                !strcmp(type, "crossfeed") ? "Crossfeed" : !strcmp(type, "maximizer") ? "Maximizer" :
+                !strcmp(type, "delay") ? "Delay" : !strcmp(type, "harp") ? "Harp Synth" :
+                !strcmp(type, "piano") ? "Piano Synth" : "Noise Reduction";
             assert(metadata.find(std::string("\"name\":\"") + label + " " + effectId.substr(3) +
                                   "\"") != std::string::npos);
             for (uint8_t index = 0; index < spec->paramCount; ++index) {
@@ -1497,6 +1506,186 @@ int main() {
         close(response[0]);
         close(response[1]);
         assert(read(usbMidi[1], forwarded, sizeof(forwarded)) == 3);
+
+        // Synth MIDI hook persistence, exclusive pad toggle (Piano vs Harp), keyboard channel routing,
+        // and sampler_toggle disabling active synths to return to soundboard sampler.
+        {
+            auto savedBeforeSynthPtr = std::make_unique<MidiMapData>(config.readMidiMapFile());
+            auto &savedBeforeSynth = *savedBeforeSynthPtr;
+            auto apiReq = [&](const char *method, const char *path, const std::string &body) {
+                int sockets[2];
+                assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+                std::thread t([&]() {
+                    int r = 0;
+                    if (!strcmp(path, "/api/effect/create"))
+                        r = handleEffectCreate(&http, sockets[0], method, path, body.data(), body.size());
+                    else if (!strcmp(path, "/api/effect/delete"))
+                        r = handleEffectDelete(&http, sockets[0], method, path, body.data(), body.size());
+                    else if (!strcmp(path, "/api/effect/midi_hook"))
+                        r = handleEffectMidiHook(&http, sockets[0], method, body.data(), body.size());
+                    else if (!strcmp(path, "/api/effect/midi_toggle/set"))
+                        r = handleEffectMidiToggleSet(&http, sockets[0], method, path, body.data(), body.size());
+                    else if (!strcmp(path, "/api/midi/sampler_instrument"))
+                        r = handleMidiSamplerInstrument(&http, sockets[0], method, body.data(), body.size());
+                    else if (!strcmp(path, "/api/midi/sampler_mode"))
+                        r = handleMidiSamplerMode(&http, sockets[0], method);
+                    else
+                        r = handleEffects(&http, sockets[0], method, path);
+                    assert(r == 0);
+                    assert(shutdown(sockets[0], SHUT_WR) == 0);
+                });
+                std::string resp;
+                char buf[4096];
+                ssize_t got;
+                while ((got = read(sockets[1], buf, sizeof(buf))) > 0) resp.append(buf, got);
+                t.join();
+                close(sockets[0]);
+                close(sockets[1]);
+                return resp;
+            };
+            auto extractId = [](const std::string &resp) {
+                const size_t pos = resp.find("\"id\":\"");
+                assert(pos != std::string::npos);
+                return resp.substr(pos + 6, resp.find('"', pos + 6) - (pos + 6));
+            };
+            const std::string pianoId = extractId(apiReq("POST", "/api/effect/create", "type=piano"));
+            const std::string harpId = extractId(apiReq("POST", "/api/effect/create", "type=harp"));
+            const std::string delayId = extractId(apiReq("POST", "/api/effect/create", "type=delay"));
+            audio.loadEffectsFromConfig();
+            assert(audio.setEffectEnabled(pianoId.c_str(), false) == RET_OK);
+            assert(audio.setEffectEnabled(harpId.c_str(), false) == RET_OK);
+            midi.setActiveInstrument("");
+
+            // Verify midi_capable, default midi_hook=1 for synths, 409 Conflict for non-MIDI delay, and persistence.
+            const auto fxList = apiReq("GET", "/api/effects", "");
+            assert(fxList.find("\"id\":\"" + pianoId + "\"") != std::string::npos);
+            assert(fxList.find("\"midi_capable\":true") != std::string::npos);
+            assert(apiReq("POST", "/api/effect/midi_hook", "id=" + delayId + "&hook=2").find("409 Conflict") !=
+                   std::string::npos);
+            assert(apiReq("POST", "/api/effect/midi_hook", "id=" + harpId + "&hook=2").find("200 OK") !=
+                   std::string::npos);
+            auto mapAfterHookPtr = std::make_unique<MidiMapData>(config.readMidiMapFile());
+            const auto &mapAfterHook = *mapAfterHookPtr;
+            bool foundHarpHook = false;
+            for (uint32_t i = 0; i < mapAfterHook.effectStateCount; ++i) {
+                if (!strcmp(mapAfterHook.effectStates[i].effectId, harpId.c_str())) {
+                    assert(mapAfterHook.effectStates[i].hasMidiHook &&
+                           mapAfterHook.effectStates[i].midiHook == audiox::effects::MIDI_HOOK_ALWAYS);
+                    foundHarpHook = true;
+                }
+            }
+            assert(foundHarpHook);
+            audio.loadEffectsFromConfig();
+            audiox::effects::SlotParams harpHookParams{};
+            assert(audio.getEffectParams(harpId.c_str(), &harpHookParams) == RET_OK);
+            assert(harpHookParams.midiHook == audiox::effects::MIDI_HOOK_ALWAYS);
+            assert(apiReq("POST", "/api/effect/midi_hook", "id=" + harpId + "&hook=1").find("200 OK") !=
+                   std::string::npos);
+
+            // Map fx_toggle pads for Piano (ch 0 note 50) and Harp (ch 0 note 51), and sampler_toggle (ch 0 note 52).
+            assert(apiReq("POST", "/api/effect/midi_toggle/set",
+                          "id=" + pianoId + "&channel=0&note=50&enabled_vel=9&bypassed_vel=1")
+                       .find("200 OK") != std::string::npos);
+            assert(apiReq("POST", "/api/effect/midi_toggle/set",
+                          "id=" + harpId + "&channel=0&note=51&enabled_vel=9&bypassed_vel=1")
+                       .find("200 OK") != std::string::npos);
+            auto cfgWithSynthsPtr = std::make_unique<MidiMapData>(config.readMidiMapFile());
+            auto &cfgWithSynths = *cfgWithSynthsPtr;
+            cfgWithSynths.samplerKeyboardEnabled = 1;
+            cfgWithSynths.samplerKeyboardChannel = 1; // Channel 2
+            cfgWithSynths.actionMappings[cfgWithSynths.actionMappingCount++] = {52, MIDI_ACTION_SAMPLER_TOGGLE, 0};
+            assert(config.writeMidiMapFile(&cfgWithSynths) == RET_OK);
+            assert(midi.reloadSoundboardMappings() == RET_OK);
+            drainLights();
+
+            // Clear any queued MIDI events in audio before testing delivery.
+            audio.midiQueueRead.store(audio.midiQueueWrite.load(std::memory_order_acquire), std::memory_order_release);
+
+            // Press Piano pad -> Piano active, Harp inactive, samplerModeActive == 0.
+            const uint8_t pianoPad[] = {0x90, 50, 100};
+            assert(write(midiInput[1], pianoPad, sizeof(pianoPad)) == 3);
+            testNowMs = 1142;
+            midi.poll();
+            assert(!strcmp(midi.activeInstrumentId, pianoId.c_str()));
+            assert(midi.samplerModeActive == 0);
+            const uint8_t pianoActiveLed = midi.ledStateByNote[50];
+            const uint8_t harpIdleLed = midi.ledStateByNote[51];
+            assert(pianoActiveLed != harpIdleLed);
+            audiox::effects::SlotParams spPiano{}, spHarp{};
+            assert(audio.getEffectParams(pianoId.c_str(), &spPiano) == RET_OK && spPiano.enabled == 1);
+            assert(audio.getEffectParams(harpId.c_str(), &spHarp) == RET_OK && spHarp.enabled == 0);
+
+            // Send note on keyboard channel (ch 1) -> queued to Piano in AudioContext, NOT forwarded to usbMidi.
+            const uint8_t keyNote[] = {0x91, 60, 105};
+            assert(write(midiInput[1], keyNote, sizeof(keyNote)) == 3);
+            testNowMs = 1143;
+            midi.poll();
+            assert(read(usbMidi[1], forwarded, sizeof(forwarded)) < 0 && errno == EAGAIN);
+            uint32_t r = audio.midiQueueRead.load(std::memory_order_relaxed);
+            uint32_t w = audio.midiQueueWrite.load(std::memory_order_acquire);
+            assert(r != w);
+            assert(!strcmp(audio.midiQueue[r % AudioContext::kMidiQueueCap].targetId, pianoId.c_str()));
+            assert(audio.midiQueue[r % AudioContext::kMidiQueueCap].status == 0x91);
+            assert(audio.midiQueue[r % AudioContext::kMidiQueueCap].data0 == 60);
+            audio.midiQueueRead.store(w, std::memory_order_release);
+
+            // Press Harp pad -> mutually exclusive switch to Harp (Piano deactivated via All-Notes-Off, Harp active & lit).
+            const uint8_t harpPad[] = {0x90, 51, 100};
+            assert(write(midiInput[1], harpPad, sizeof(harpPad)) == 3);
+            testNowMs = 1144;
+            midi.poll();
+            assert(!strcmp(midi.activeInstrumentId, harpId.c_str()));
+            assert(midi.ledStateByNote[50] == harpIdleLed && midi.ledStateByNote[51] == pianoActiveLed);
+            assert(audio.getEffectParams(harpId.c_str(), &spHarp) == RET_OK && spHarp.enabled == 1);
+            r = audio.midiQueueRead.load(std::memory_order_relaxed);
+            w = audio.midiQueueWrite.load(std::memory_order_acquire);
+            assert(r != w);
+            assert(!strcmp(audio.midiQueue[r % AudioContext::kMidiQueueCap].targetId, pianoId.c_str()));
+            assert(audio.midiQueue[r % AudioContext::kMidiQueueCap].status == 0xB0 &&
+                   audio.midiQueue[r % AudioContext::kMidiQueueCap].data0 == 123);
+            audio.midiQueueRead.store(w, std::memory_order_release);
+
+            // Press sampler_toggle pad -> disables active synths and switches to soundboard sampler!
+            const uint8_t samplerPad[] = {0x90, 52, 100};
+            assert(write(midiInput[1], samplerPad, sizeof(samplerPad)) == 3);
+            testNowMs = 1145;
+            midi.poll();
+            assert(!midi.activeInstrumentId[0]);
+            assert(midi.samplerModeActive == 1);
+            assert(midi.ledStateByNote[51] == harpIdleLed);
+            r = audio.midiQueueRead.load(std::memory_order_relaxed);
+            w = audio.midiQueueWrite.load(std::memory_order_acquire);
+            assert(r != w);
+            assert(!strcmp(audio.midiQueue[r % AudioContext::kMidiQueueCap].targetId, harpId.c_str()));
+            assert(audio.midiQueue[r % AudioContext::kMidiQueueCap].status == 0xB0 &&
+                   audio.midiQueue[r % AudioContext::kMidiQueueCap].data0 == 123);
+            audio.midiQueueRead.store(w, std::memory_order_release);
+
+            // Press sampler_toggle pad again with no synth active -> disables soundboard sampler.
+            assert(write(midiInput[1], samplerPad, sizeof(samplerPad)) == 3);
+            testNowMs = 1146;
+            midi.poll();
+            assert(midi.samplerModeActive == 0);
+
+            // Also verify HTTP /api/midi/sampler_instrument and /api/midi/sampler_mode.
+            const auto instSet = apiReq("POST", "/api/midi/sampler_instrument", "id=" + harpId);
+            assert(instSet.find("\"active_instrument\":\"" + harpId + "\"") != std::string::npos);
+            const auto toggledSampler = apiReq("POST", "/api/midi/sampler_mode", "");
+            assert(toggledSampler.find("\"active\":true") != std::string::npos);
+            assert(toggledSampler.find("\"active_instrument\":\"\"") != std::string::npos);
+            assert(!midi.activeInstrumentId[0] && midi.samplerModeActive == 1);
+            midi.toggleSamplerMode();
+            assert(midi.samplerModeActive == 0);
+
+            assert(apiReq("POST", "/api/effect/delete", "id=" + pianoId).find("200 OK") != std::string::npos);
+            assert(apiReq("POST", "/api/effect/delete", "id=" + harpId).find("200 OK") != std::string::npos);
+            assert(apiReq("POST", "/api/effect/delete", "id=" + delayId).find("200 OK") != std::string::npos);
+            assert(config.writeMidiMapFile(&savedBeforeSynth) == RET_OK);
+            audio.loadEffectsFromConfig();
+            assert(midi.reloadSoundboardMappings() == RET_OK);
+            drainLights();
+            while (read(usbMidi[1], forwarded, sizeof(forwarded)) > 0) {}
+        }
 
         // Editing/removing a running macro cancels queued steps and releases the active tap.
         assert(write(midiInput[1], macroOn, sizeof(macroOn)) == (ssize_t)sizeof(macroOn));

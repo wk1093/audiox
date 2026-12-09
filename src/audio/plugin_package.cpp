@@ -377,6 +377,9 @@ bool parseMetadata(const std::string &text, PackageMetadata &metadata, std::stri
             std::memcpy(result.version, value.c_str(), value.size() + 1);
         } else if (key == "api") {
             if (value != "1") return fail(error, "unsupported plugin API");
+        } else if (key == "midi") {
+            if (value != "0" && value != "1") return fail(error, "invalid plugin midi flag");
+            result.midi = (value == "1");
         } else if (key == "param") {
             if (result.paramCount + result.textCount == AUDIOX_PLUGIN_MAX_PARAMS) return fail(error, "too many plugin controls");
             std::array<std::string, 5> fields;
@@ -451,7 +454,7 @@ bool parseMetadata(const std::string &text, PackageMetadata &metadata, std::stri
             std::strcpy(param->options, fields[5].c_str());
         } else return fail(error, "unknown metadata key");
     }
-    if (keys != std::set<std::string>{"id", "name", "version", "api"})
+    if (!keys.count("id") || !keys.count("name") || !keys.count("version") || !keys.count("api"))
         return fail(error, "missing required metadata key");
     metadata = result;
     return true;

@@ -144,7 +144,10 @@ AUDIO_EFFECT_SRCS = \
 	src/audio/effects/stereo.cpp \
 	src/audio/effects/apo.cpp \
 	src/audio/effects/pitch.cpp \
-	src/audio/effects/reverb.cpp
+	src/audio/effects/reverb.cpp \
+	src/audio/effects/delay.cpp \
+	src/audio/effects/harp.cpp \
+	src/audio/effects/piano.cpp
 
 HOST_CXXFLAGS += -DAUDIOX_GRAPH_COMPILER_PATH='"$(HOST_GRAPH_COMPILER)"'
 HOST_CXXFLAGS += -DAUDIOX_ENABLE_STRESS_TEST=$(AUDIOX_ENABLE_STRESS_TEST)
@@ -157,8 +160,9 @@ test-builtin-effects: $(OUT_DIR)/host/audiox-dynamics-test $(OUT_DIR)/host/audio
 	$(call run_test,audiox-advanced-effects-test,"$(OUT_DIR)/host/audiox-advanced-effects-test")
 
 ADVANCED_EFFECTS_TEST_SRCS = src/audio/effects/advanced_eq.cpp src/audio/effects/apo.cpp \
-	src/audio/effects/bass_enhancer.cpp src/audio/effects/stereo.cpp
-$(OUT_DIR)/host/audiox-advanced-effects-test: tests/native/audio/audio_advanced_effects_test.cpp $(ADVANCED_EFFECTS_TEST_SRCS) include/audio/effects/advanced_eq.hpp include/audio/effects/apo.hpp include/audio/effects/bass_enhancer.hpp include/audio/effects/state_bank.hpp include/audio/effects/stereo.hpp include/defs.hpp
+	src/audio/effects/bass_enhancer.cpp src/audio/effects/delay.cpp src/audio/effects/harp.cpp \
+	src/audio/effects/piano.cpp src/audio/effects/stereo.cpp
+$(OUT_DIR)/host/audiox-advanced-effects-test: tests/native/audio/audio_advanced_effects_test.cpp $(ADVANCED_EFFECTS_TEST_SRCS) include/audio/effects/advanced_eq.hpp include/audio/effects/apo.hpp include/audio/effects/bass_enhancer.hpp include/audio/effects/delay.hpp include/audio/effects/harp.hpp include/audio/effects/piano.hpp include/audio/effects/state_bank.hpp include/audio/effects/stereo.hpp include/defs.hpp
 	@mkdir -p "$(dir $@)"
 	$(call step_msg,TESTCC,$@)
 	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Iinclude -o "$@" tests/native/audio/audio_advanced_effects_test.cpp $(ADVANCED_EFFECTS_TEST_SRCS)
@@ -196,7 +200,7 @@ $(OUT_DIR)/host/plugins/plugin-fixture-%.bc: tests/native/plugins/plugin_host_te
 		-fno-stack-protector -ffp-contract=off -fno-unwind-tables -fno-asynchronous-unwind-tables \
 		-DAUDIOX_PLUGIN_TEST_FIXTURE=$* -emit-llvm -c -o "$@" "$<"
 
-test-plugin-host: $(OUT_DIR)/host/plugin-host-test $(HOST_GRAPH_COMPILER) $(PLUGIN_FIXTURES)
+test-plugin-host: $(OUT_DIR)/host/plugin-host-test $(HOST_GRAPH_COMPILER) $(PLUGIN_FIXTURES) $(OUT_DIR)/host/plugins/delay.bc $(OUT_DIR)/host/plugins/synth.bc
 	$(call run_test,test-plugin-host,"$<" "$(HOST_GRAPH_COMPILER)" "$(OUT_DIR)/host/plugins")
 
 $(OUT_DIR)/host/plugin-host-test: tests/native/plugins/plugin_host_test.cpp src/audio/plugin_host.cpp src/audio/plugin_package.cpp include/audio/plugin_host.hpp include/audio/plugin_native.hpp include/audio/plugin_api.h
@@ -206,7 +210,9 @@ $(OUT_DIR)/host/plugin-host-test: tests/native/plugins/plugin_host_test.cpp src/
 
 $(OUT_DIR)/host/plugins/gain.bc: examples/plugins/gain/gain.c include/audio/plugin_api.h tests/Makefile
 $(OUT_DIR)/host/plugins/softclip.bc: examples/plugins/softclip/softclip.c include/audio/plugin_api.h tests/Makefile
-$(OUT_DIR)/host/plugins/gain.bc $(OUT_DIR)/host/plugins/softclip.bc:
+$(OUT_DIR)/host/plugins/delay.bc: examples/plugins/delay/delay.c include/audio/plugin_api.h tests/Makefile
+$(OUT_DIR)/host/plugins/synth.bc: examples/plugins/synth/synth.c include/audio/plugin_api.h tests/Makefile
+$(OUT_DIR)/host/plugins/gain.bc $(OUT_DIR)/host/plugins/softclip.bc $(OUT_DIR)/host/plugins/delay.bc $(OUT_DIR)/host/plugins/synth.bc:
 	@mkdir -p "$(dir $@)"
 	$(call step_msg,BITCODE,$@)
 	$(Q)$(HOST_CLANGXX) -x c -std=c11 -O1 -fPIC -fno-stack-protector -ffp-contract=off \

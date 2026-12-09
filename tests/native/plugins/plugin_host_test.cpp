@@ -175,6 +175,63 @@ int main(int argc, char **argv) {
     assert(outLeft[0] == left[0]);
     assert(!host.hasPendingAudio(0.00001f));
     setPluginExecutionEnabled(true);
+    {
+        const AudioxParameterV1 delayParams[4] = {
+            {"delay_ms", "Delay ms", 0, 2000, 250},
+            {"feedback", "Feedback", 0, 0.95f, 0.35f},
+            {"mix", "Mix", 0, 1, 0.5f},
+            {"output_gain", "Output Gain", 0, 4, 1},
+        };
+        PluginHost delayHost;
+        assert(delayHost.prepare((directory + "/delay.bc").c_str(), "plugin_delay", delayParams, 4,
+                                 48000, 128, 2, compiler));
+        assert(!delayHost.supportsMidi());
+        float dInL[128]{}, dInR[128]{}, dOutL[128]{}, dOutR[128]{};
+        const float *dIn[]{dInL, dInR};
+        float *dOut[]{dOutL, dOutR};
+        float dp[AUDIOX_PLUGIN_MAX_PARAMS]{};
+        // 1 ms delay = 48 samples @ 48 kHz, feedback=0, mix=1 -> pure delay without echo.
+        dp[0] = 1.0f; dp[1] = 0.0f; dp[2] = 1.0f; dp[3] = 1.0f;
+        dInL[0] = 0.8f;
+        delayHost.process(dIn, dOut, 128, dp);
+        assert(std::fabs(dOutL[0]) < 1e-6f);
+        assert(std::fabs(dOutL[48] - 0.8f) < 1e-5f);
+        assert(std::fabs(dOutL[96]) < 1e-6f);
+        dInL[0] = 0.0f;
+        delayHost.process(dIn, dOut, 128, dp);
+        for (float s : dOutL) assert(std::fabs(s) < 1e-6f);
+    }
+    {
+        const AudioxParameterV1 synthParams[3] = {
+            {"gain", "Output Gain", 0, 2, 0.7f},
+            {"decay", "Decay", 0.9f, 0.999f, 0.992f},
+            {"brightness", "Brightness", 0, 1, 0.6f},
+        };
+        PluginHost synthHost;
+        assert(synthHost.prepare((directory + "/synth.bc").c_str(), "plugin_synth", synthParams, 3,
+                                 48000, 128, 2, compiler));
+        assert(synthHost.supportsMidi());
+        assert((synthHost.flags() & AUDIOX_PLUGIN_FLAG_MIDI_HOOK) != 0);
+        assert((synthHost.flags() & AUDIOX_PLUGIN_FLAG_MIDI_INSTRUMENT) != 0);
+        float sInL[128]{}, sInR[128]{}, sOutL[128]{}, sOutR[128]{};
+        const float *sIn[]{sInL, sInR};
+        float *sOut[]{sOutL, sOutR};
+        float sp[AUDIOX_PLUGIN_MAX_PARAMS]{};
+        sp[0] = 0.7f; sp[1] = 0.992f; sp[2] = 0.6f;
+        synthHost.enqueueMidi(0x90, 64, 110);
+        assert(synthHost.hasPendingAudio(1e-6f));
+        float peak = 0.0f;
+        for (int b = 0; b < 4; ++b) {
+            synthHost.process(sIn, sOut, 128, sp);
+            for (float s : sOutL) {
+                const float a = std::fabs(s);
+                if (a > peak) peak = a;
+            }
+        }
+        assert(peak > 0.05f);
+        synthHost.enqueueMidi(0xB0, 123, 0);
+        synthHost.process(sIn, sOut, 128, sp);
+    }
     // Plugin faults kill only the process that opted into execution.
     const pid_t child = fork();
     assert(child >= 0);

@@ -145,6 +145,7 @@
     compressor: 'Compressor', limiter: 'Limiter', eq: 'Parametric EQ',
     multiband: 'Multiband Compressor', noise_reduction: 'Noise Reduction',
     advanced_eq: 'Advanced EQ', bass_enhancer: 'Bass Enhancer', crossfeed: 'Crossfeed', maximizer: 'Maximizer',
+    delay: 'Delay', harp: 'Harp Synth', piano: 'Piano Synth (WIP)',
   };
   const advancedEqFilters = ['Off', 'Peak', 'Low Shelf', 'High Shelf', 'Low Pass', 'High Pass', 'Band Pass', 'Notch', 'All Pass'];
 
@@ -221,6 +222,14 @@
       listen: ['Listen', '', 'Outputs only the generated harmonics so you can tune them.'],
       fcut_hz: ['Cutoff', 'Hz', 'Frequency below which sound bleeds into the opposite channel.'],
       feed_db: ['Feed', 'dB', 'Crossfeed level. Higher values narrow the stereo image more.'],
+      delay_ms: ['Delay', 'ms', 'Delay time in milliseconds. Set Feedback to 0 and Mix to 1 for a pure signal delay with no echo.'],
+      decay: ['Decay', '', 'String sustain and decay time. Higher values let notes ring longer.'],
+      brightness: ['Brightness', '', 'Controls high-frequency harmonic content and pluck/hammer tone.'],
+      damping: ['Release damping', '', 'How quickly strings damp when you release a key. 0 lets notes ring freely.'],
+      stereo_width: ['Stereo width', '', 'Spreads low and high notes across the stereo field.'],
+      body: ['Body resonance', '', 'Adds subtle acoustic body warmth to the plucked strings.'],
+      detune: ['Unison detune', '', 'Detunes the coupled unison string pair for natural acoustic warmth.'],
+      hammer: ['Hammer thump', '', 'Level of the short percussive key-strike transient.'],
     }[name];
     const dynamics = type === 'compressor' || type === 'limiter' || type === 'multiband' || type === 'maximizer';
     if (type === 'maximizer' && name === 'threshold_db') {
@@ -274,9 +283,11 @@
       ...bandHelp,
       ...(type === 'pitch' && name === 'quality' ? { options: ['High', 'Balanced', 'Economy'] } : {}),
       step: (type === 'pitch' && name === 'quality') || name === 'channels' || name.endsWith('_hz') ? 1 :
-        name === 'noise_floor' ? 0.0001 : name.endsWith('_ms') || name.endsWith('_db') ? 0.1 : 0.01,
+        name === 'noise_floor' ? 0.0001 : (type === 'harp' && name === 'decay') ? 0.001 :
+        name.endsWith('_ms') || name.endsWith('_db') ? 0.1 : 0.01,
       precision: (type === 'pitch' && name === 'quality') || name === 'channels' || name.endsWith('_hz') ? 0 :
-        name === 'noise_floor' ? 4 : name.endsWith('_ms') || name.endsWith('_db') ? 1 : 2,
+        name === 'noise_floor' ? 4 : (type === 'harp' && name === 'decay') ? 3 :
+        name.endsWith('_ms') || name.endsWith('_db') ? 1 : 2,
     };
   }
 
@@ -831,6 +842,53 @@
         enabledRow.appendChild(enabledMeta);
         enabledRow.appendChild(enabledBtn);
         card.appendChild(enabledRow);
+        if (fx.midi_capable) {
+          const hookMode = toNumber(fx.midi_hook, 0);
+          const midiActive = !!fx.midi_active;
+          const hookRow = document.createElement('div');
+          hookRow.className = 'fx-map-row';
+          const hookMeta = document.createElement('div');
+          hookMeta.className = 'fx-map-meta';
+          hookMeta.textContent = 'Keyboard MIDI';
+          const hookSelect = document.createElement('select');
+          hookSelect.setAttribute('aria-label', `MIDI channel hook for ${effectName(fx)}`);
+          for (const [val, text] of [['1', 'Instrument (Toggle)'], ['2', 'Always Follow'], ['0', 'Off']]) {
+            const opt = document.createElement('option');
+            opt.value = val;
+            opt.textContent = text;
+            hookSelect.appendChild(opt);
+          }
+          hookSelect.value = String(hookMode);
+          hookSelect.addEventListener('change', async () => {
+            try {
+              hookSelect.disabled = true;
+              await this.setMidiHook(effectId, Number(hookSelect.value));
+              this.setPanelStatus(`Updated MIDI hook for ${this.displayName(effectId)}`, 'ok');
+            } catch (err) {
+              this.setPanelStatus(String(err), 'warn');
+            } finally {
+              hookSelect.disabled = false;
+            }
+          });
+          hookRow.append(hookMeta, hookSelect);
+          if (hookMode === 1) {
+            const actBtn = document.createElement('button');
+            actBtn.className = midiActive ? 'primary' : '';
+            actBtn.textContent = midiActive ? 'Active (Switch to Sampler)' : 'Activate on Keyboard';
+            actBtn.addEventListener('click', async () => {
+              try {
+                actBtn.disabled = true;
+                await this.toggleKeyboardInstrument(effectId);
+              } catch (err) {
+                this.setPanelStatus(String(err), 'warn');
+              } finally {
+                actBtn.disabled = false;
+              }
+            });
+            hookRow.appendChild(actBtn);
+          }
+          card.appendChild(hookRow);
+        }
         if (fx.type === 'advanced_eq') this.appendApoControls(card, fx);
 
         const mapping = document.createElement('details');
@@ -904,7 +962,8 @@
         bypassRow.className = 'fx-map-row';
         const bypassMeta = document.createElement('div');
         bypassMeta.className = 'fx-map-meta';
-        bypassMeta.textContent = isCut ? 'Mute Toggle' : 'Bypass Toggle';
+        bypassMeta.textContent = isCut ? 'Mute Toggle'
+          : (toNumber(fx.midi_hook, 0) === 1 ? 'Instrument Toggle' : 'Bypass Toggle');
         const note = toNumber(midi.toggle_note, -1);
         const bypassBadge = document.createElement('span');
         bypassBadge.className = `fx-map-badge${note >= 0 ? '' : ' unset'}`;
@@ -1161,6 +1220,43 @@
       }
     }
 
+    async setMidiHook(effectId, hook) {
+      this.loadEpoch++;
+      this.mutationInFlight++;
+      try {
+        const res = await apiFetch('/api/effect/midi_hook', {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain' },
+          body: `id=${effectId}&hook=${Math.trunc(hook)}`,
+        });
+        if (!res.ok) throw new Error(`MIDI hook update failed: ${res.status} ${await res.text()}`);
+        await this.loadEffects();
+      } finally {
+        this.mutationInFlight--;
+      }
+    }
+
+    async toggleKeyboardInstrument(effectId) {
+      this.loadEpoch++;
+      this.mutationInFlight++;
+      try {
+        const res = await apiFetch('/api/midi/sampler_instrument', {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain' },
+          body: `id=${effectId}&toggle=1`,
+        });
+        const txt = await res.text();
+        if (!res.ok) throw new Error(`Instrument switch failed: ${res.status} ${txt}`);
+        const data = parseJson(txt) || {};
+        await this.loadEffects();
+        this.setStatus(data.active_instrument
+          ? `${this.displayName(data.active_instrument)} active on keyboard`
+          : 'Switched back to Soundboard Sampler', 'ok');
+      } finally {
+        this.mutationInFlight--;
+      }
+    }
+
     async setType(effectId, type) {
       this.loadEpoch++;
       this.mutationInFlight++;
@@ -1231,6 +1327,7 @@
           toNumber(midi.toggle_note, -1),
           `l:${toNumber(light.enabled_vel, -1)}:${toNumber(light.bypassed_vel, -1)}`,
           ccSig,
+          `m:${fx.midi_capable ? 1 : 0}:${toNumber(fx.midi_hook, 0)}:${fx.midi_active ? 1 : 0}`,
           `p:${fx.plugin_ui === true ? 1 : 0}:${String(fx.plugin_status ?? '')}:${String(fx.plugin_error ?? '')}`,
         ].join('|'));
       }

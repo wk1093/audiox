@@ -29,6 +29,9 @@ public:
                  std::string& error, const char* compiler_path = "/sbin/audiox-graph-compiler");
     void process(const float* const* ins, float* const* outs, uint32_t frames,
                  const float params[AUDIOX_PLUGIN_MAX_PARAMS]) noexcept;
+    void enqueueMidi(uint8_t status, uint8_t data0, uint8_t data1) noexcept;
+    bool supportsMidi() const noexcept { return midiFn_ != nullptr; }
+    uint32_t flags() const noexcept { return flags_; }
     void reset() noexcept;
     bool hasPendingAudio(float threshold) const noexcept;
     Status status() const noexcept { return status_.load(std::memory_order_acquire); }
@@ -37,12 +40,23 @@ public:
     void poll();
     void stop();
 private:
+    struct MidiMsg {
+        uint8_t status;
+        uint8_t data0;
+        uint8_t data1;
+    };
+    static constexpr uint32_t kMidiQueueCap = 128;
     void fault(const char* error);
     void* memory_ = nullptr;
     const AudioxPluginV1* api_ = nullptr;
+    void (*midiFn_)(void*, uint8_t, uint8_t, uint8_t) = nullptr;
+    uint32_t flags_ = 0;
     void* instances_[2]{};
     uint32_t channels_ = 0, frames_ = 0;
     uint64_t revision_ = 0;
+    MidiMsg midiQueue_[kMidiQueueCap]{};
+    std::atomic<uint32_t> midiWrite_{0};
+    std::atomic<uint32_t> midiRead_{0};
     std::atomic<bool> resetRequested_{false};
     std::atomic<Status> status_{Status::Stopped};
     char error_[256]{};

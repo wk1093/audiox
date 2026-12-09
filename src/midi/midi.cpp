@@ -529,13 +529,75 @@ int MidiContext::reloadSoundboardMappings() {
         samplerSelectedValid = 0;
         samplerSelectedSfx[0] = '\0';
     }
+    if (activeInstrumentId[0] && app->audio) {
+        audiox::effects::SlotParams params = {};
+        if (app->audio->getEffectParams(activeInstrumentId, &params) != RET_OK) {
+            activeInstrumentId[0] = '\0';
+        }
+    }
     cachedMidiMap = data;
     scripts.syncMacros();
     refreshAllLighting();
     return RET_OK;
 }
 
+bool MidiContext::isInstrumentHooked(const char *effectId) const {
+    if (!effectId || !effectId[0] || !app || !app->audio) {
+        return false;
+    }
+    audiox::effects::SlotParams params = {};
+    if (app->audio->getEffectParams(effectId, &params) != RET_OK) {
+        return false;
+    }
+    return params.midiHook == audiox::effects::MIDI_HOOK_INSTRUMENT;
+}
+
+void MidiContext::setActiveInstrument(const char *effectId) {
+    const char *next = (effectId && effectId[0]) ? effectId : "";
+    if (strcmp(activeInstrumentId, next) == 0) {
+        if (next[0] && app && app->audio) {
+            (void)app->audio->setEffectEnabled(next, 1U);
+        }
+        samplerModeActive = 0U;
+        refreshLightingFromState();
+        return;
+    }
+    if (app && app->audio) {
+        if (activeInstrumentId[0]) {
+            (void)app->audio->sendMidiToEffect(activeInstrumentId, 0xB0u, 123u, 0u);
+        } else if (!next[0]) {
+            (void)app->audio->sendMidiToEffect("", 0xB0u, 123u, 0u);
+        }
+        if (next[0]) {
+            (void)app->audio->setEffectEnabled(next, 1U);
+        }
+    }
+    copyBounded(activeInstrumentId, sizeof(activeInstrumentId), next);
+    if (activeInstrumentId[0]) {
+        samplerModeActive = 0U;
+    }
+    refreshLightingFromState();
+}
+
+void MidiContext::toggleInstrument(const char *effectId) {
+    if (!effectId || !effectId[0]) {
+        setActiveInstrument("");
+        return;
+    }
+    if (strcmp(activeInstrumentId, effectId) == 0) {
+        setActiveInstrument("");
+    } else {
+        setActiveInstrument(effectId);
+    }
+}
+
 void MidiContext::toggleSamplerMode() {
+    if (activeInstrumentId[0]) {
+        setActiveInstrument("");
+        samplerModeActive = 1U;
+        refreshLightingFromState();
+        return;
+    }
     samplerModeActive = samplerModeActive ? 0U : 1U;
     refreshLightingFromState();
 }
@@ -550,6 +612,9 @@ int MidiContext::setPassthroughOnly(bool enabled) {
     if (enabled) {
         scripts.controllerPendingSize = 0;
         scripts.stopMacros();
+        if (app && app->audio) {
+            (void)app->audio->sendMidiToEffect("", 0xB0u, 123u, 0u);
+        }
         if (holdActive && app && app->audio) app->audio->stopHeldSfx();
         holdActive = 0;
         heldNote = 255;
@@ -609,6 +674,14 @@ void MidiContext::refreshLightingFromState() {
         uint8_t note = a.note & 0x7Fu;
         if (a.action == MIDI_ACTION_STOP_ALL) {
             desired[note] = resolveLightVelocity(cachedMidiMap, NULL, LIGHT_STATE_STOP_ALL);
+        } else if (a.action == MIDI_ACTION_SAMPLER_TOGGLE) {
+            if (activeInstrumentId[0]) {
+                desired[note] = gl.mappedVel;
+            } else if (samplerModeActive) {
+                desired[note] = gl.playingVel ? gl.playingVel : gl.stopAllVel;
+            } else {
+                desired[note] = resolveLightVelocity(cachedMidiMap, NULL, LIGHT_STATE_ACTION);
+            }
         } else {
             desired[note] = resolveLightVelocity(cachedMidiMap, NULL, LIGHT_STATE_ACTION);
         }
@@ -628,7 +701,11 @@ void MidiContext::refreshLightingFromState() {
         if (app && app->audio) {
             audiox::effects::SlotParams params = {};
             if (app->audio->getEffectParams(m.effectId, &params) == RET_OK) {
-                enabled = params.enabled ? 1U : 0U;
+                if (params.midiHook == audiox::effects::MIDI_HOOK_INSTRUMENT) {
+                    enabled = (params.enabled && strcmp(activeInstrumentId, m.effectId) == 0) ? 1U : 0U;
+                } else {
+                    enabled = params.enabled ? 1U : 0U;
+                }
             }
         }
         desired[m.note & 0x7Fu] = resolveEffectLightVelocity(cachedMidiMap, m.effectId, enabled);
@@ -838,17 +915,24 @@ void MidiContext::poll() {
                                 refreshLightingFromState();
                             }
                         }
-                    } else if (kind == 0xb0) {
-                        for (unsigned j = 0; j < scripts.compiledMacroCount; ++j) {
-                            const auto &macro = scripts.compiledMacros[j];
-                            if (macro.midiEnabled && macro.channel == channel && macro.note == number &&
-                                (scripts.macroEventMasks[j] & 4)) mapped = true;
+                    } else if (kind == 0xb0 || kind == 0xe0) {
+                        if (cachedMidiMap.samplerKeyboardEnabled &&
+                            channel == (cachedMidiMap.samplerKeyboardChannel & 0x0Fu) &&
+                            activeInstrumentId[0]) {
+                            mapped = true;
                         }
-                        for (uint32_t j = 0; j < cachedMidiMap.ccVolumeMappingCount; ++j) {
-                            if (cachedMidiMap.ccVolumeMappings[j].cc == number) mapped = true;
-                        }
-                        for (uint32_t j = 0; j < cachedMidiMap.effectCcMappingCount; ++j) {
-                            if (cachedMidiMap.effectCcMappings[j].cc == number) mapped = true;
+                        if (kind == 0xb0) {
+                            for (unsigned j = 0; j < scripts.compiledMacroCount; ++j) {
+                                const auto &macro = scripts.compiledMacros[j];
+                                if (macro.midiEnabled && macro.channel == channel && macro.note == number &&
+                                    (scripts.macroEventMasks[j] & 4)) mapped = true;
+                            }
+                            for (uint32_t j = 0; j < cachedMidiMap.ccVolumeMappingCount; ++j) {
+                                if (cachedMidiMap.ccVolumeMappings[j].cc == number) mapped = true;
+                            }
+                            for (uint32_t j = 0; j < cachedMidiMap.effectCcMappingCount; ++j) {
+                                if (cachedMidiMap.effectCcMappings[j].cc == number) mapped = true;
+                            }
                         }
                     }
                     scripts.usb.forward(message, length, mapped);
@@ -866,8 +950,36 @@ void MidiContext::poll() {
                 int isNoteOn = (kind == 0x90 && d1 > 0);
                 int isNoteOff = (kind == 0x80) || (kind == 0x90 && d1 == 0);
                 int isCc = (kind == 0xB0);
+                int isPitchBend = (kind == 0xE0);
+
+                auto dispatchKeyboardChannelMidi = [&](uint8_t msgStatus, uint8_t msgD0, uint8_t msgD1) {
+                    if (!app->audio || !cachedMidiMap.samplerKeyboardEnabled ||
+                        channel != (cachedMidiMap.samplerKeyboardChannel & 0x0Fu)) {
+                        return;
+                    }
+                    if (activeInstrumentId[0]) {
+                        (void)app->audio->sendMidiToEffect(activeInstrumentId, msgStatus, msgD0, msgD1, channel);
+                    }
+                    AudioEffectSlotState fxList[AUDIO_GRAPH_MAX_THINGS] = {};
+                    const int fxCount = app->audio->listEffects(fxList, AUDIO_GRAPH_MAX_THINGS);
+                    for (int fi = 0; fi < fxCount; ++fi) {
+                        if (strcmp(fxList[fi].thingId, activeInstrumentId) == 0) continue;
+                        audiox::effects::SlotParams p = {};
+                        if (app->audio->getEffectParams(fxList[fi].thingId, &p) == RET_OK &&
+                            p.enabled &&
+                            p.midiHook == audiox::effects::MIDI_HOOK_ALWAYS) {
+                            (void)app->audio->sendMidiToEffect(fxList[fi].thingId, msgStatus, msgD0, msgD1, channel);
+                        }
+                    }
+                };
+
+                if (isPitchBend) {
+                    dispatchKeyboardChannelMidi(status, d0, d1);
+                    continue;
+                }
 
                 if (isCc) {
+                    dispatchKeyboardChannelMidi(status, d0, d1);
                     ScriptEvent event{channel, d0, d1, false};
                     event.kind = ScriptEventKind::ControlChange;
                     scripts.dispatchMacroEvent(event);
@@ -925,6 +1037,14 @@ void MidiContext::poll() {
                 }
 
                 if (isNoteOff) {
+                    const bool onKeyboardCh = cachedMidiMap.samplerKeyboardEnabled &&
+                        channel == (cachedMidiMap.samplerKeyboardChannel & 0x0Fu);
+                    if (onKeyboardCh) {
+                        dispatchKeyboardChannelMidi(status, d0, d1);
+                        if (activeInstrumentId[0]) {
+                            continue;
+                        }
+                    }
                     // Some controllers send true NOTE OFF (0x80), others NOTE ON vel=0.
                     // Treat both as release and do not depend on mapping lookup.
                     // Stop on any NOTE OFF while hold is active, because some controllers
@@ -961,28 +1081,38 @@ void MidiContext::poll() {
                     samplerKeyboardChannel = (int)(cachedMidiMap.samplerKeyboardChannel & 0x0Fu);
                 }
 
-                if (isNoteOn && samplerSelectedValid &&
-                    samplerKeyboardChannel >= 0 &&
+                if (isNoteOn && samplerKeyboardChannel >= 0 &&
                     channel == (uint8_t)samplerKeyboardChannel &&
                     app->audio) {
-                    char samplerSfxPath[256];
-                    if (buildAbsoluteSfxPath(samplerSelectedSfx, samplerSfxPath, sizeof(samplerSfxPath)) == RET_OK) {
-                        int semitones = (int)d0 - (int)samplerRootNote;
-                        float pitchRatio = audiox::processing::semitoneToPitchRatio(semitones);
-                        int samplerRc = app->audio->triggerSfxPitch(samplerSfxPath, pitchRatio);
-                        if (samplerRc == RET_OK) {
-                            printf("[MIDI] NOTE ON ch=%u n=%u v=%u -> sampler %s ratio=%.3f\n",
-                                   (unsigned)channel,
-                                   (unsigned)d0,
-                                   (unsigned)d1,
-                                   samplerSfxPath,
-                                   (double)pitchRatio);
-                        } else {
-                            printf("[MIDI] [WARN] sampler trigger failed ch=%u n=%u sfx=%s rc=%d\n",
-                                   (unsigned)channel,
-                                   (unsigned)d0,
-                                   samplerSfxPath,
-                                   samplerRc);
+                    dispatchKeyboardChannelMidi(status, d0, d1);
+                    if (activeInstrumentId[0]) {
+                        printf("[MIDI] NOTE ON ch=%u n=%u v=%u -> synth %s\n",
+                               (unsigned)channel,
+                               (unsigned)d0,
+                               (unsigned)d1,
+                               activeInstrumentId);
+                        continue;
+                    }
+                    if (samplerSelectedValid) {
+                        char samplerSfxPath[256];
+                        if (buildAbsoluteSfxPath(samplerSelectedSfx, samplerSfxPath, sizeof(samplerSfxPath)) == RET_OK) {
+                            int semitones = (int)d0 - (int)samplerRootNote;
+                            float pitchRatio = audiox::processing::semitoneToPitchRatio(semitones);
+                            int samplerRc = app->audio->triggerSfxPitch(samplerSfxPath, pitchRatio);
+                            if (samplerRc == RET_OK) {
+                                printf("[MIDI] NOTE ON ch=%u n=%u v=%u -> sampler %s ratio=%.3f\n",
+                                       (unsigned)channel,
+                                       (unsigned)d0,
+                                       (unsigned)d1,
+                                       samplerSfxPath,
+                                       (double)pitchRatio);
+                            } else {
+                                printf("[MIDI] [WARN] sampler trigger failed ch=%u n=%u sfx=%s rc=%d\n",
+                                       (unsigned)channel,
+                                       (unsigned)d0,
+                                       samplerSfxPath,
+                                       samplerRc);
+                            }
                         }
                     }
                     continue;
@@ -1002,18 +1132,27 @@ void MidiContext::poll() {
 
                 const char *effectToggleId = resolveEffectToggleTarget(cachedMidiMap, d0);
                 if (effectToggleId && app->audio) {
-                    int toggleRc = app->audio->toggleEffectEnabled(effectToggleId);
-                    if (toggleRc == RET_OK) {
-                        app->audio->persistEffectBypass(effectToggleId);
-                        refreshLightingFromState();
-                        printf("[MIDI] NOTE ON n=%u v=%u -> toggled bypass %s\n",
+                    if (isInstrumentHooked(effectToggleId)) {
+                        toggleInstrument(effectToggleId);
+                        printf("[MIDI] NOTE ON n=%u v=%u -> instrument %s (%s)\n",
                                (unsigned)d0,
                                (unsigned)d1,
-                               effectToggleId);
+                               effectToggleId,
+                               strcmp(activeInstrumentId, effectToggleId) == 0 ? "active" : "off");
                     } else {
-                        printf("[MIDI] [WARN] NOTE ON n=%u -> effect toggle failed for %s\n",
-                               (unsigned)d0,
-                               effectToggleId);
+                        int toggleRc = app->audio->toggleEffectEnabled(effectToggleId);
+                        if (toggleRc == RET_OK) {
+                            app->audio->persistEffectBypass(effectToggleId);
+                            refreshLightingFromState();
+                            printf("[MIDI] NOTE ON n=%u v=%u -> toggled bypass %s\n",
+                                   (unsigned)d0,
+                                   (unsigned)d1,
+                                   effectToggleId);
+                        } else {
+                            printf("[MIDI] [WARN] NOTE ON n=%u -> effect toggle failed for %s\n",
+                                   (unsigned)d0,
+                                   effectToggleId);
+                        }
                     }
                     continue;
                 }

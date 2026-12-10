@@ -164,7 +164,8 @@ void pianoMidiEvent(PianoState *state, uint8_t status, uint8_t data0, uint8_t da
 
 // params: [0]=gain [0,4]=0.7, [1]=brightness [0,1]=0.6, [2]=decay [0.2,4]=1.5,
 //         [3]=release_ms [20,1500]=220, [4]=detune [0,1]=0.25, [5]=hammer [0,1]=0.35,
-//         [6]=quality [0,2]=1 (0=High, 1=Balanced, 2=Economy)
+//         [6]=quality [0,2]=1 (0=High, 1=Balanced, 2=Economy),
+//         [7]=velocity_curve [0.25,2]=1 (lower boosts soft notes, higher widens dynamic range)
 void processPiano(const StereoIo &io, uint32_t frames, const float *params, PianoState *state);
 
 } // namespace audiox::effects

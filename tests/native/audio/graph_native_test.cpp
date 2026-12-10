@@ -216,7 +216,7 @@ static void testDsp(NativeGraph &graph, Schedule &schedule) {
                                       {-12, -1, 25},
                                       {120, 0.35f, 0.5f, 1},
                                       {0.8f, 0.994f, 0.65f, 0.15f, 0.5f, 0.25f},
-                                      {0.7f, 0.6f, 1.5f, 220, 0.25f, 0.35f, 1}};
+                                      {0.7f, 0.6f, 1.5f, 220, 0.25f, 0.35f, 1, 1.0f}};
         PitchPlan plan;
         for (unsigned type = 0; type < kBuiltinDspCount; ++type) {
             auto original = std::make_unique<States>();

@@ -315,7 +315,7 @@ void testHarp() {
 
 void testPiano() {
     auto state = std::make_unique<PianoState>();
-    const float params[] = {0.7f, 0.6f, 1.2f, 60.0f, 0.25f, 0.35f, 1.0f};
+    const float params[] = {0.7f, 0.6f, 1.2f, 60.0f, 0.25f, 0.35f, 1.0f, 1.0f};
     std::vector<float> zero(2048, 0.0f), outL(2048, 0.0f), outR(2048, 0.0f);
 
     assert(!pianoHasPendingAudio(*state));
@@ -401,7 +401,7 @@ void testPiano() {
     // High (0), Balanced (1), and Economy (2) quality modes all produce clean pitched output.
     for (float q : {0.0f, 1.0f, 2.0f}) {
         resetPiano(state.get());
-        const float qParams[] = {0.7f, 0.6f, 1.5f, 220.0f, 0.25f, 0.35f, q};
+        const float qParams[] = {0.7f, 0.6f, 1.5f, 220.0f, 0.25f, 0.35f, q, 1.0f};
         std::vector<float> qOutL(SAMPLE_RATE / 8, 0.0f), qOutR(SAMPLE_RATE / 8, 0.0f);
         std::vector<float> qZero(SAMPLE_RATE / 8, 0.0f);
         pianoMidiEvent(state.get(), 0x90, 60, 100);
@@ -409,6 +409,26 @@ void testPiano() {
                      qParams, state.get());
         assert(amplitudeAt(qOutL, 512, 261.63f) > 0.01);
     }
+
+    // Low-velocity response stays audible at default velocity_curve=1.0, and lower velocity_curve boosts soft notes.
+    auto softNotePeak = [&](float velocityCurve) {
+        resetPiano(state.get());
+        const float vParams[] = {0.7f, 0.6f, 1.5f, 220.0f, 0.25f, 0.35f, 1.0f, velocityCurve};
+        std::vector<float> vOutL(SAMPLE_RATE / 8, 0.0f), vOutR(SAMPLE_RATE / 8, 0.0f);
+        std::vector<float> vZero(SAMPLE_RATE / 8, 0.0f);
+        pianoMidiEvent(state.get(), 0x90, 60, 20);
+        processPiano({{vZero.data(), vZero.data()}, {vOutL.data(), vOutR.data()}}, uint32_t(vOutL.size()),
+                     vParams, state.get());
+        float peak = 0.0f;
+        for (float s : vOutL) {
+            peak = std::max(peak, std::fabs(s));
+        }
+        return peak;
+    };
+    const float defaultSoftPeak = softNotePeak(1.0f);
+    assert(defaultSoftPeak > 0.02f);
+    assert(softNotePeak(0.4f) > defaultSoftPeak);
+    assert(defaultSoftPeak > softNotePeak(1.8f));
 }
 
 } // namespace

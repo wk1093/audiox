@@ -186,6 +186,7 @@ constexpr EffectParamSpec kPianoParams[] = {
     {"detune", "Detune", 0, 1, 0.25f},
     {"hammer", "Hammer Thump", 0, 1, 0.35f},
     {"quality", "Quality", 0, 2, 1},
+    {"velocity_curve", "Velocity Curve", 0.25f, 2.0f, 1.0f},
 };
 
 constexpr EffectTypeSpec kTypeSpecs[] = {
@@ -206,7 +207,7 @@ constexpr EffectTypeSpec kTypeSpecs[] = {
     {EFFECT_MAXIMIZER, kMaximizerParams, 3},
     {EFFECT_DELAY, kDelayParams, 4},
     {EFFECT_HARP, kHarpParams, 6},
-    {EFFECT_PIANO, kPianoParams, 7},
+    {EFFECT_PIANO, kPianoParams, 8},
 };
 
 inline float clampValue(float value, float minValue, float maxValue) {

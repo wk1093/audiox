@@ -781,7 +781,8 @@ void triggerPianoVoice(PianoVoice &v,
                        float releaseMs,
                        float detune,
                        float hammer,
-                       uint8_t quality) {
+                       uint8_t quality,
+                       float velocityCurve) {
     v.needsTrigger = false;
     v.released = false;
     v.sustained = false;
@@ -799,7 +800,8 @@ void triggerPianoVoice(PianoVoice &v,
     v.damperSamples = static_cast<uint32_t>(0.040f * static_cast<float>(SAMPLE_RATE));
 
     const float velocity = std::clamp(static_cast<float>(v.velocity) / 127.0f, 0.02f, 1.0f);
-    const float vH0 = 6.0f * std::pow(velocity, 1.8f);
+    const float effVel = 0.20f + 0.80f * std::pow(velocity, 1.15f * velocityCurve);
+    const float vH0 = 6.0f * std::pow(effVel, 1.35f);
 
     const uint32_t noteSeedBit = static_cast<uint32_t>(std::floor(k.f0 * 1024.0f + 0.5f));
     uint64_t tuningRng = 0x7069616e6fULL ^ noteSeedBit;
@@ -1181,6 +1183,7 @@ void processPiano(const StereoIo &io, uint32_t frames, const float *params, Pian
     const float hammer = std::isfinite(params[5]) ? std::clamp(params[5], 0.0f, 1.0f) : 0.35f;
     const int rawQ = std::isfinite(params[6]) ? static_cast<int>(std::floor(params[6] + 0.5f)) : 1;
     const uint8_t quality = static_cast<uint8_t>(std::clamp(rawQ, 0, 2));
+    const float velocityCurve = std::isfinite(params[7]) ? std::clamp(params[7], 0.25f, 2.0f) : 1.0f;
     state->quality = quality;
 
     const uint32_t activeParts = (quality == 0U) ? PianoState::kBoardParts : (quality == 1U) ? 15U : 0U;
@@ -1188,7 +1191,7 @@ void processPiano(const StereoIo &io, uint32_t frames, const float *params, Pian
 
     for (auto &v : state->voices) {
         if (v.active && v.needsTrigger) {
-            triggerPianoVoice(v, *state, brightness, decaySec, releaseMs, detune, hammer, quality);
+            triggerPianoVoice(v, *state, brightness, decaySec, releaseMs, detune, hammer, quality, velocityCurve);
         }
     }
 

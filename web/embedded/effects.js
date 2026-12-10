@@ -196,6 +196,7 @@
       quality: ['Quality', '', type === 'piano'
         ? 'High: full 3-string contact & 4096-tap board. Balanced: 2-string & 2048-tap (Recommended). Economy: lightweight synth.'
         : 'High: 8× overlap. Balanced: 4×. Economy: 2×. Lower modes use less CPU but may add artifacts. Changing mode clears the audio history.'],
+      velocity_curve: ['Velocity curve', '', 'Controls how MIDI key velocity maps to hammer loudness and brightness. Lower boosts soft notes; higher widens dynamic contrast.'],
       feedback: ['Reverb length', '', 'Higher feedback makes the reverb tail last longer.'],
       damping: ['High-frequency damping', '', 'Higher values absorb more high frequencies for a darker reverb tail.'],
       wet_mix: ['Reverb mix', '', 'Blends the reverb with the original sound. 0 is dry; 1 is wet.'],

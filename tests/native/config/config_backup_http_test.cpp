@@ -149,6 +149,16 @@ void testTransport(const char *upgrade, const std::string &badArchive) {
     assert(desktop::parseRules(desktop::rulesText({matchRule}), parsedRules));
     assert(desktop::ruleMatches(parsedRules[0].app, true, "Music player"));
     assert(!desktop::ruleMatches(parsedRules[0].app, false, "Music player"));
+    assert(desktop::canonicalDeviceName("alsa_output.usb-AudioX-00.analog-surround-71") ==
+           desktop::canonicalDeviceName("alsa_output.usb-AudioX-01.analog-surround-71.2"));
+    assert(desktop::canonicalDeviceName("alsa_output.pci-0000_0c_00.4.analog-stereo.monitor") ==
+           desktop::canonicalDeviceName("alsa_output.pci-0000_0c_00.4.analog-stereo.2.monitor"));
+    assert(desktop::canonicalDeviceName("bluez_output.AA_BB_CC_DD_EE_FF.1") ==
+           desktop::canonicalDeviceName("bluez_output.AA_BB_CC_DD_EE_FF.a2dp-sink"));
+    assert(desktop::canonicalDeviceName("alsa_output.pci-0000_01_00.1.hdmi-stereo") !=
+           desktop::canonicalDeviceName("alsa_output.pci-0000_01_00.1.hdmi-stereo-extra1"));
+    assert(desktop::canonicalDeviceName("alsa_output.usb-AudioX-00.pro-output-0") !=
+           desktop::canonicalDeviceName("alsa_output.usb-AudioX-00.pro-output-1"));
     assert(desktop::virtualChannelsEnabled(desktop::rulesText({matchRule})));
     const std::string disabledRules = std::string(desktop::rulesHeader) +
         desktop::virtualChannelsOff + desktop::ruleLine(matchRule);

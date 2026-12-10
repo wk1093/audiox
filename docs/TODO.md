@@ -280,6 +280,8 @@ The above last two features are mainly to improve my setup, but could probably b
 - [x] Publish release notes and user guidance for supported hardware/software, configuration migration, plugin compatibility, recovery, HTTP API access, and opt-in telemetry/privacy.
 - [x] Verify each feature and compatibility claim planned for demos or promotional materials against the final release candidate.
 
+## Bugs
+- [x] Desktop companion custom routes seem to somehow get stale (maybe pipewire names changing after host is rebooted or something)
 
 ## Future
 - [ ] Post-2.0: Add desktop companion keyboard shortcuts that trigger actions on the Pi through an API.

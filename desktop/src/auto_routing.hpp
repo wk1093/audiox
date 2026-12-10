@@ -21,7 +21,7 @@ struct PulseStream {
 
 struct PulseDevice {
     unsigned id{};
-    std::string name, node, channelMap, vendor, product, mediaClass;
+    std::string name, node, channelMap, vendor, product, mediaClass, objectSerial;
 };
 
 inline bool jsonNumber(std::string_view value, unsigned &number) {
@@ -83,6 +83,7 @@ inline bool pulseDevices(int connection, bool capture, std::vector<PulseDevice> 
         (void)jsonTextMember(properties, "device.vendor.id", device.vendor);
         (void)jsonTextMember(properties, "device.product.id", device.product);
         (void)jsonTextMember(properties, "media.class", device.mediaClass);
+        (void)jsonTextMember(properties, "object.serial", device.objectSerial);
         if (!jsonTextMember(object, "name", device.name)) device.name = device.node;
         if (device.name.empty()) return false;
         return true;
@@ -133,16 +134,28 @@ class AutoRouting {
         pid_t pid;
         bool capture;
         unsigned device, pair;
-        std::string name;
+        std::string name, deviceSerial;
     };
     bool virtualEnabled = true;
     std::vector<VirtualChannel> virtualChannels;
     std::string publishedPolicy;
     bool policyMissingReported = false;
 
-    static std::string virtualName(const PulseDevice &device, bool capture, unsigned pair) {
+    static std::string targetObject(const PulseDevice &device) {
+        return !device.objectSerial.empty() ? device.objectSerial : std::to_string(device.id);
+    }
+
+    static std::string virtualName(const PulseDevice &device, const std::vector<PulseDevice> &devices,
+                                   bool capture, unsigned pair) {
+        const std::string canonical = canonicalDeviceName(device.name);
+        size_t duplicates = 0;
+        for (const auto &candidate : devices) {
+            if (candidate.name.compare(0, 12, "audiox_auto_") == 0) continue;
+            if (canonicalDeviceName(candidate.name) == canonical && ++duplicates > 1) break;
+        }
+        const std::string &identity = duplicates > 1 ? device.name : canonical;
         uint64_t hash = 14695981039346656037ull;
-        for (unsigned char c : device.name) { hash ^= c; hash *= 1099511628211ull; }
+        for (unsigned char c : identity) { hash ^= c; hash *= 1099511628211ull; }
         return "audiox_auto_" + std::string(capture ? "c_" : "p_") +
             std::to_string(hash) + "_" + std::to_string(pair + 1);
     }
@@ -150,7 +163,7 @@ class AutoRouting {
     struct Forward {
         pid_t pid;
         unsigned source, sink, pair;
-        std::string name;
+        std::string name, sourceSerial, sinkSerial;
     };
     std::vector<Forward> forwards;
     unsigned forwardSequence{};
@@ -209,28 +222,55 @@ class AutoRouting {
         return pid;
     }
 
-    static const PulseDevice *forwardDevice(const std::string &pattern, bool regex,
-                                            const std::vector<PulseDevice> &devices) {
-        const PulseDevice *found = nullptr;
+    static const PulseDevice *findMatchingDevice(const std::string &pattern, bool regex,
+                                                 const std::vector<PulseDevice> &devices) {
+        const PulseDevice *exact = nullptr;
+        bool exactAmbiguous = false;
         for (const auto &device : devices) {
             if (device.name.compare(0, 12, "audiox_auto_") == 0) continue;
             if (!ruleMatches(pattern, regex, device.name) &&
                 (device.node.empty() || !ruleMatches(pattern, regex, device.node))) continue;
-            if (found) return nullptr;
-            found = &device;
+            if (exact) { exactAmbiguous = true; break; }
+            exact = &device;
         }
-        return found;
+        if (exactAmbiguous) return nullptr;
+        if (exact || regex) return exact;
+
+        const std::string wantedCanonical = canonicalDeviceName(pattern);
+        const PulseDevice *fallback = nullptr;
+        for (const auto &device : devices) {
+            if (device.name.compare(0, 12, "audiox_auto_") == 0) continue;
+            const bool nameMatch = canonicalDeviceName(device.name) == wantedCanonical;
+            const bool nodeMatch = !device.node.empty() && canonicalDeviceName(device.node) == wantedCanonical;
+            if (!nameMatch && !nodeMatch) continue;
+            if (fallback) return nullptr;
+            fallback = &device;
+        }
+        return fallback;
     }
 
-    // Keeps one pw-loopback per resolvable forward rule; stale or exited loopbacks are replaced.
-    bool reconcileForwards(const std::vector<PulseDevice> &sinks, const std::vector<PulseDevice> &sources) {
-        struct Wanted { unsigned source, sink, pair; const PulseDevice *device; };
+    static bool loopbackStreamWrong(const std::vector<PulseStream> &streams, const std::string &nodeName,
+                                    unsigned expectedTarget) {
+        for (const auto &stream : streams) {
+            if (stream.node == nodeName && stream.destination != expectedTarget) return true;
+        }
+        return false;
+    }
+
+    // Keeps one pw-loopback per resolvable forward rule; stale, mislinked, or exited loopbacks are replaced.
+    bool reconcileForwards(const std::vector<PulseDevice> &sinks, const std::vector<PulseDevice> &sources,
+                           const std::vector<PulseStream> &playback, const std::vector<PulseStream> &capture) {
+        struct Wanted {
+            unsigned source, sink, pair;
+            const PulseDevice *device;
+            const PulseDevice *sinkDevice;
+        };
         std::vector<Wanted> wanted;
         bool ok = true;
         for (const auto &rule : rules) {
             if (!rule.forward) continue;
-            const PulseDevice *source = forwardDevice(rule.app, rule.appRegex, sources);
-            const PulseDevice *sink = forwardDevice(rule.target, rule.targetRegex, sinks);
+            const PulseDevice *source = findMatchingDevice(rule.app, rule.appRegex, sources);
+            const PulseDevice *sink = findMatchingDevice(rule.target, rule.targetRegex, sinks);
             std::string map;
             if (!source || !sink) {
                 std::fprintf(stderr, "AudioX: forward source or destination unavailable or ambiguous.\n");
@@ -240,7 +280,7 @@ class AutoRouting {
                              source->name.c_str(), rule.pair + 1);
                 ok = false;
             } else {
-                wanted.push_back({source->id, sink->id, rule.pair, source});
+                wanted.push_back({source->id, sink->id, rule.pair, source, sink});
             }
         }
         for (size_t i = 0; i < forwards.size();) {
@@ -254,9 +294,14 @@ class AutoRouting {
             }
             bool keep = false;
             for (const auto &item : wanted)
-                if (item.source == forward.source && item.sink == forward.sink && item.pair == forward.pair)
+                if (item.source == forward.source && item.sink == forward.sink && item.pair == forward.pair &&
+                    item.device->objectSerial == forward.sourceSerial &&
+                    item.sinkDevice->objectSerial == forward.sinkSerial)
                     keep = true;
-            if (!exited && keep) { ++i; continue; }
+            const bool mislinked =
+                loopbackStreamWrong(capture, "input." + forward.name, forward.source) ||
+                loopbackStreamWrong(playback, "output." + forward.name, forward.sink);
+            if (!exited && keep && !mislinked) { ++i; continue; }
             stopLoopback(forward.pid, "forward");
             forwards.erase(forwards.begin() + i);
         }
@@ -279,14 +324,15 @@ class AutoRouting {
             const std::string name = "audiox_auto_f_" + std::to_string(getpid()) + "_" +
                 std::to_string(++forwardSequence);
             const std::string captureProps = "{ node.name=\"input." + name + "\" target.object=\"" +
-                std::to_string(item.source) + "\" audio.position=[ " + left + " " + right +
+                targetObject(*item.device) + "\" audio.position=[ " + left + " " + right +
                 " ] stream.dont-remix=true node.dont-move=true }";
             const std::string playbackProps = "{ node.name=\"output." + name +
-                "\" node.description=\"AudioX forward\" target.object=\"" + std::to_string(item.sink) +
+                "\" node.description=\"AudioX forward\" target.object=\"" + targetObject(*item.sinkDevice) +
                 "\" audio.position=[ FL FR ] node.dont-move=true }";
             const pid_t pid = spawnLoopback(name, captureProps, playbackProps);
             if (pid < 0) { ok = false; continue; }
-            forwards.push_back({pid, item.source, item.sink, item.pair, name});
+            forwards.push_back({pid, item.source, item.sink, item.pair, name,
+                                item.device->objectSerial, item.sinkDevice->objectSerial});
         }
         return ok;
     }
@@ -296,7 +342,8 @@ class AutoRouting {
         forwards.clear();
     }
 
-    bool createVirtual(const PulseDevice &device, bool capture, unsigned pair) {
+    bool createVirtual(const PulseDevice &device, const std::vector<PulseDevice> &devices,
+                       bool capture, unsigned pair) {
         std::string map;
         if (!pairMap(device.channelMap, pair, map)) return false;
         const auto comma = map.find(',');
@@ -306,30 +353,37 @@ class AutoRouting {
             std::fprintf(stderr, "AudioX: unsupported virtual channel map %s.\n", map.c_str());
             return false;
         }
-        const std::string name = virtualName(device, capture, pair);
+        const std::string name = virtualName(device, devices, capture, pair);
         const std::string description = "AudioX " + std::string(capture ? "Input " : "Channel ") +
             std::to_string(pair + 1);
         const std::string virtualProps = "{ node.name=\"" + name +
             "\" node.description=\"" + description + "\" media.class=" +
             (capture ? "Audio/Source" : "Audio/Sink") + " audio.position=[ FL FR ] }";
         const std::string physicalProps = "{ node.name=\"" + std::string(capture ? "input." : "output.") +
-            name + "\" target.object=\"" + std::to_string(device.id) + "\" audio.position=[ " +
+            name + "\" target.object=\"" + targetObject(device) + "\" audio.position=[ " +
             left + " " + right + " ] stream.dont-remix=true node.dont-move=true node.passive=true }";
         const pid_t pid = spawnLoopback(name, capture ? physicalProps : virtualProps,
                                         capture ? virtualProps : physicalProps);
         if (pid < 0) return false;
-        virtualChannels.push_back({pid, capture, device.id, pair, name});
+        virtualChannels.push_back({pid, capture, device.id, pair, name, device.objectSerial});
         return true;
     }
 
-    bool reconcileVirtual(const std::vector<PulseDevice> &sinks, const std::vector<PulseDevice> &sources) {
+    bool reconcileVirtual(const std::vector<PulseDevice> &sinks, const std::vector<PulseDevice> &sources,
+                          const std::vector<PulseStream> &playback, const std::vector<PulseStream> &captureStreams) {
         for (size_t i = 0; i < virtualChannels.size();) {
             auto &channel = virtualChannels[i];
             const auto &devices = channel.capture ? sources : sinks;
             bool exists = false;
             for (const auto &device : devices)
-                if (device.id == channel.device && device.vendor == "0x6666" && device.product == "0x0ad0")
+                if (device.id == channel.device && device.vendor == "0x6666" && device.product == "0x0ad0" &&
+                    device.objectSerial == channel.deviceSerial &&
+                    virtualName(device, devices, channel.capture, channel.pair) == channel.name)
                     exists = true;
+            const bool mislinked = exists && loopbackStreamWrong(
+                channel.capture ? captureStreams : playback,
+                std::string(channel.capture ? "input." : "output.") + channel.name,
+                channel.device);
             int status;
             const pid_t result = waitpid(channel.pid, &status, WNOHANG);
             if (result == channel.pid || (result < 0 && errno == ECHILD)) {
@@ -338,7 +392,7 @@ class AutoRouting {
                 virtualChannels.erase(virtualChannels.begin() + i);
                 return false;
             }
-            if (!virtualEnabled || !exists) {
+            if (!virtualEnabled || !exists || mislinked) {
                 stopVirtual(channel);
                 virtualChannels.erase(virtualChannels.begin() + i);
                 continue;
@@ -358,7 +412,7 @@ class AutoRouting {
                     for (const auto &channel : virtualChannels)
                         if (channel.capture == capture && channel.device == device.id && channel.pair == pair)
                             found = true;
-                    if (!found && !createVirtual(device, capture, pair)) return false;
+                    if (!found && !createVirtual(device, devices, capture, pair)) return false;
                 }
             }
         }
@@ -372,7 +426,8 @@ class AutoRouting {
         if (virtualEnabled) for (auto it = rules.rbegin(); it != rules.rend(); ++it) {
             const auto &rule = *it;
             if (rule.forward) continue;
-            const PulseDevice *device = target(rule, rule.capture ? sources : sinks);
+            const auto &devices = rule.capture ? sources : sinks;
+            const PulseDevice *device = target(rule, devices);
             const bool useVirtual = device && device->vendor == "0x6666" && device->product == "0x0ad0" &&
                 (!rule.capture || device->mediaClass == "Audio/Source");
             needsPolicy = needsPolicy || useVirtual;
@@ -388,8 +443,7 @@ class AutoRouting {
                 pattern += '$';
             }
             const std::string match = "~" + pattern;
-            const std::string targetName = useVirtual ? virtualName(*device, rule.capture, rule.pair) : "";
-            const auto &devices = rule.capture ? sources : sinks;
+            const std::string targetName = useVirtual ? virtualName(*device, devices, rule.capture, rule.pair) : "";
             bool ready = !useVirtual;
             for (const auto &candidate : devices) if (candidate.name == targetName) ready = true;
             if (!ready) {
@@ -446,15 +500,7 @@ class AutoRouting {
     }
 
     static const PulseDevice *target(const Rule &rule, const std::vector<PulseDevice> &devices) {
-        const PulseDevice *found = nullptr;
-        for (const auto &device : devices) {
-            if (device.name.compare(0, 12, "audiox_auto_") == 0) continue;
-            if (!ruleMatches(rule.target, rule.targetRegex, device.name) &&
-                (device.node.empty() || !ruleMatches(rule.target, rule.targetRegex, device.node))) continue;
-            if (found) return nullptr;
-            found = &device;
-        }
-        return found;
+        return findMatchingDevice(rule.target, rule.targetRegex, devices);
     }
 
     bool unload(unsigned module) {
@@ -501,7 +547,7 @@ class AutoRouting {
         }
         if (virtualEnabled && device.vendor == "0x6666" && device.product == "0x0ad0" &&
             (!capture || device.mediaClass == "Audio/Source")) {
-            const std::string name = virtualName(device, capture, rule.pair);
+            const std::string name = virtualName(device, devices, capture, rule.pair);
             const PulseDevice *virtualDevice = nullptr;
             for (const auto &candidate : devices) if (candidate.name == name) virtualDevice = &candidate;
             if (!virtualDevice) return false;
@@ -618,8 +664,8 @@ public:
             std::fprintf(stderr, "AudioX: could not inspect audio streams for automatic routing.\n");
             return false;
         }
-        if (!reconcileVirtual(sinks, sources)) return false;
-        const bool forwardsOk = reconcileForwards(sinks, sources);
+        if (!reconcileVirtual(sinks, sources, playback, capture)) return false;
+        const bool forwardsOk = reconcileForwards(sinks, sources, playback, capture);
         bool movedExisting = false;
         for (bool isCapture : {false, true}) {
             const auto &streams = isCapture ? capture : playback;
@@ -634,7 +680,7 @@ public:
                 if (!virtualEnabled || !device || device->vendor != "0x6666" ||
                     device->product != "0x0ad0" || (isCapture && device->mediaClass != "Audio/Source"))
                     continue;
-                const std::string name = virtualName(*device, isCapture, rule->pair);
+                const std::string name = virtualName(*device, devices, isCapture, rule->pair);
                 const PulseDevice *virtualDevice = nullptr;
                 for (const auto &candidate : devices) if (candidate.name == name) virtualDevice = &candidate;
                 if (!virtualDevice) return false;

@@ -145,9 +145,9 @@ case "$1 $2 $3" in
   '-f json list')
     [ -f "$XDG_RUNTIME_DIR/json-enabled" ] || exit 1
     if [ -f "$XDG_RUNTIME_DIR/forward-devices" ] && [ "$4" = sources ]; then
-      printf '%s\\n' '[{"index":40,"name":"usb.capture","channel_map":"front-left,front-right,rear-left,rear-right","properties":{"node.name":"usb.capture","media.class":"Audio/Source"}}]'
+      printf '%s\\n' '[{"index":40,"name":"alsa_input.usb-Mic-01.analog-stereo.2","channel_map":"front-left,front-right,rear-left,rear-right","properties":{"node.name":"alsa_input.usb-Mic-01.analog-stereo.2","media.class":"Audio/Source","object.serial":"440"}}]'
     elif [ -f "$XDG_RUNTIME_DIR/forward-devices" ] && [ "$4" = sinks ]; then
-      printf '%s\\n' '[{"index":50,"name":"hdmi.sink","channel_map":"front-left,front-right","properties":{"node.name":"hdmi.sink","media.class":"Audio/Sink"}}]'
+      printf '%s\\n' '[{"index":50,"name":"hdmi.sink.2","channel_map":"front-left,front-right","properties":{"node.name":"hdmi.sink.2","media.class":"Audio/Sink","object.serial":"550"}}]'
     else
       printf '[]\\n'
     fi ;;
@@ -325,7 +325,7 @@ esac
     assert.deepEqual(JSON.parse((await clearedRules)[0].payload), { type: 'auto_status', ok: true });
     fs.writeFileSync(path.join(dir, 'forward-devices'), '');
     const hex = (text) => Buffer.from(text).toString('hex');
-    await sendRules(4, `# audiox desktop routes v1\nf\te\te\t1\t${hex('usb.capture')}\t${hex('hdmi.sink')}\n`);
+    await sendRules(4, `# audiox desktop routes v1\nf\te\te\t1\t${hex('alsa_input.usb-Mic-00.analog-stereo')}\t${hex('hdmi.sink')}\n`);
     const waitFor = async (check) => {
       for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 50));
       assert.ok(check());
@@ -333,8 +333,8 @@ esac
     const loopbacks = path.join(dir, 'loopbacks');
     await waitFor(() => fs.existsSync(loopbacks) && fs.existsSync(path.join(dir, 'loopback-pid')));
     const args = fs.readFileSync(loopbacks, 'utf8');
-    assert.match(args, /-n audiox_auto_f_\d+_1 -i \{ node\.name="input\.audiox_auto_f_[^"]+" target\.object="40" audio\.position=\[ RL RR \]/);
-    assert.match(args, /-o \{ node\.name="output\.audiox_auto_f_[^"]+" node\.description="AudioX forward" target\.object="50" audio\.position=\[ FL FR \]/);
+    assert.match(args, /-n audiox_auto_f_\d+_1 -i \{ node\.name="input\.audiox_auto_f_[^"]+" target\.object="440" audio\.position=\[ RL RR \]/);
+    assert.match(args, /-o \{ node\.name="output\.audiox_auto_f_[^"]+" node\.description="AudioX forward" target\.object="550" audio\.position=\[ FL FR \]/);
     const forwardPid = Number(fs.readFileSync(path.join(dir, 'loopback-pid'), 'utf8'));
     await sendRules(5, '# audiox desktop routes v1\n');
     await waitFor(() => { try { process.kill(forwardPid, 0); return false; } catch { return true; } });

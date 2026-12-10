@@ -44,10 +44,13 @@ case "$1:$2" in
     IFS= read -r name < "$TEST_DIR/current"
     printf 'id 11, type PipeWire:Interface:Node\\n  * node.name = "%s"\\n' "$name" ;;
   'inspect:22')
-    if [ -f "$TEST_DIR/replaced" ]; then name=sink.other; else name=sink.audiox; fi
+    if [ -f "$TEST_DIR/replaced" ]; then name=sink.other;
+    elif [ -f "$TEST_DIR/renamed" ]; then name=alsa_output.usb-A-01.stereo.2;
+    else name=sink.audiox; fi
     printf 'id 22, type PipeWire:Interface:Node\\n  * node.name = "%s"\\n' "$name" ;;
   'set-default:22')
-    printf 'sink.audiox\\n' > "$TEST_DIR/current" ;;
+    if [ -f "$TEST_DIR/renamed" ]; then printf 'alsa_output.usb-A-01.stereo.2\\n' > "$TEST_DIR/current";
+    else printf 'sink.audiox\\n' > "$TEST_DIR/current"; fi ;;
   *) exit 1 ;;
 esac
 `, { mode: 0o755 });
@@ -135,5 +138,18 @@ printf '%s\\n' "$nodes"
   fs.unlinkSync(path.join(dir, 'replaced'));
   assert.deepEqual(await set(3), {
     type: 'default_result', id: 3, offset: 0, data: Buffer.from('sink.audiox').toString('hex'), done: true,
+  });
+  writeNodes([
+    nodes[0],
+    { id: 22, type: 'PipeWire:Interface:Node', info: { props: {
+      'node.name': 'alsa_output.usb-A-01.stereo.2', 'media.class': 'Audio/Sink',
+    } } },
+  ]);
+  fs.writeFileSync(path.join(dir, 'renamed'), '');
+  const renamed = await send({ type: 'default_set', id: 4, offset: 0,
+    data: Buffer.from('alsa_output.usb-A-00.stereo').toString('hex'), done: true });
+  assert.deepEqual(renamed, {
+    type: 'default_result', id: 4, offset: 0,
+    data: Buffer.from('alsa_output.usb-A-01.stereo.2').toString('hex'), done: true,
   });
 });

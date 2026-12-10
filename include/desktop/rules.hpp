@@ -152,4 +152,68 @@ inline bool ruleMatches(const std::string &pattern, bool regex, const std::strin
     return match;
 }
 
+// Normalizes volatile PipeWire/WirePlumber instance suffixes so device rules
+// survive host reboots, USB bus re-enumeration, and Bluetooth reconnects.
+inline std::string canonicalDeviceName(std::string_view name) {
+    bool monitor = false;
+    constexpr std::string_view monitorSuffix = ".monitor";
+    if (name.size() > monitorSuffix.size() &&
+        name.compare(name.size() - monitorSuffix.size(), monitorSuffix.size(), monitorSuffix) == 0) {
+        monitor = true;
+        name.remove_suffix(monitorSuffix.size());
+    }
+
+    auto bluezBase = [&](std::string_view prefix) -> std::string_view {
+        if (name.compare(0, prefix.size(), prefix) != 0) return {};
+        const size_t dot = name.find('.', prefix.size());
+        if (dot == std::string_view::npos || dot == prefix.size()) return {};
+        return name.substr(0, dot);
+    };
+
+    std::string base;
+    if (const auto bluez = bluezBase("bluez_output."); !bluez.empty()) {
+        base.assign(bluez);
+    } else if (const auto bluez = bluezBase("bluez_input."); !bluez.empty()) {
+        base.assign(bluez);
+    } else {
+        const size_t dot = name.rfind('.');
+        if (dot != std::string_view::npos && dot + 1 < name.size()) {
+            bool allDigits = true;
+            for (size_t i = dot + 1; i < name.size(); ++i) {
+                if (name[i] < '0' || name[i] > '9') { allDigits = false; break; }
+            }
+            if (allDigits) name = name.substr(0, dot);
+        }
+        if (name.compare(0, 16, "alsa_output.usb-") == 0 ||
+            name.compare(0, 15, "alsa_input.usb-") == 0) {
+            const size_t profileDot = name.find('.', 12);
+            if (profileDot != std::string_view::npos && profileDot >= 19 &&
+                name[profileDot - 3] == '-' &&
+                name[profileDot - 2] >= '0' && name[profileDot - 2] <= '9' &&
+                name[profileDot - 1] >= '0' && name[profileDot - 1] <= '9') {
+                base.assign(name.substr(0, profileDot - 3));
+                base.append(name.substr(profileDot));
+            }
+        }
+        if (base.empty()) base.assign(name);
+    }
+
+    if (monitor) base += monitorSuffix;
+    return base;
+}
+
+inline bool autoVirtualPair(std::string_view name, bool &capture, std::string_view &pairSuffix) {
+    if (name.compare(0, 14, "audiox_auto_p_") == 0) capture = false;
+    else if (name.compare(0, 14, "audiox_auto_c_") == 0) capture = true;
+    else return false;
+    const size_t sep = name.rfind('_');
+    if (sep == std::string_view::npos || sep <= 14 || sep + 1 >= name.size()) return false;
+    for (size_t i = 14; i < sep; ++i)
+        if (name[i] < '0' || name[i] > '9') return false;
+    for (size_t i = sep + 1; i < name.size(); ++i)
+        if (name[i] < '0' || name[i] > '9') return false;
+    pairSuffix = name.substr(sep + 1);
+    return true;
+}
+
 } // namespace desktop

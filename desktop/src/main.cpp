@@ -527,22 +527,22 @@ void runConnection(Socket fd, bool &connected, const char *host, unsigned port) 
                     bool done;
                     if (desktop::parseDefaultMessage(payload, "default_set", defaultId, requestedDefault, done)) {
                         if (!watchingDefault) return;
-                        std::string before, after, beforeError, setError, afterError;
+                        std::string before, after, resolvedDefault, beforeError, setError, afterError;
                         const bool hadDefault = defaultControl.read(before, beforeError);
                         if (!publishDefault(hadDefault ? before : "")) return;
-                        const bool changed = hadDefault && defaultControl.set(requestedDefault, setError);
+                        const bool changed = hadDefault && defaultControl.set(requestedDefault, resolvedDefault, setError);
                         if (!hadDefault || !changed)
                             std::fprintf(stderr, "AudioX: cannot change desktop default sink: %s.\n",
                                          (hadDefault ? setError : beforeError).c_str());
                         bool hasDefault = defaultControl.read(after, afterError);
                         const auto verifyDeadline = std::chrono::steady_clock::now() +
                                                     std::chrono::seconds(1);
-                        while (changed && (!hasDefault || after != requestedDefault) &&
+                        while (changed && (!hasDefault || after != resolvedDefault) &&
                                std::chrono::steady_clock::now() < verifyDeadline) {
                             std::this_thread::sleep_for(std::chrono::milliseconds(50));
                             hasDefault = defaultControl.read(after, afterError);
                         }
-                        const bool success = changed && hasDefault && after == requestedDefault;
+                        const bool success = changed && hasDefault && after == resolvedDefault;
                         if (changed && !success)
                             std::fprintf(stderr, "AudioX: default sink change could not be verified%s%s.\n",
                                          hasDefault ? "" : ": ", hasDefault ? "" : afterError.c_str());

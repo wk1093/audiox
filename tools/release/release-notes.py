@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate AudioX release notes from marked commit subjects."""
+"""Generate AudioX release notes from marked commit messages."""
 
 import argparse
 import json
@@ -13,12 +13,18 @@ NIGHTLY_TAG = re.compile(
 )
 LEGACY_NIGHTLY_TAG = re.compile(r"^nightly-\d+$")
 MARKER = re.compile(r"\[(feat|fix)\]\s*(.*?)(?=\[(?:feat|fix)\]|$)", re.IGNORECASE)
+IGNORED_SUBJECTS = (
+    re.compile(r"^Bump version to \S+$", re.IGNORECASE),
+    re.compile(
+        r"^Merge (?:(?:remote-tracking )?branch(?:es)?|tag|commit) (?:'[^']+'|\"[^\"]+\")"
+        r"(?:\s+(?:and (?:'[^']+'|\"[^\"]+\")|of \S+|into \S+))*$",
+        re.IGNORECASE,
+    ),
+)
 
 
-def git(source: Path, *args: str) -> str:
-    return subprocess.check_output(
-        ["git", "-C", str(source), *args], text=True
-    ).strip()
+def is_ignored_subject(subject: str) -> bool:
+    return any(pattern.fullmatch(subject) for pattern in IGNORED_SUBJECTS)
 
 
 def choose_baseline(releases: list[dict], channel: str, current_tag: str,
@@ -75,12 +81,13 @@ def choose_baseline(releases: list[dict], channel: str, current_tag: str,
     return None
 
 
-def summarize_subject(subject: str) -> list[tuple[str, str]]:
+def summarize_message(message: str) -> list[tuple[str, str]]:
     entries = []
-    for match in MARKER.finditer(subject):
-        title = match.group(2).strip()
-        if title:
-            entries.append((match.group(1).lower(), title))
+    for line in message.splitlines():
+        for match in MARKER.finditer(line):
+            title = match.group(2).strip()
+            if title:
+                entries.append((match.group(1).lower(), title))
     return entries
 
 
@@ -99,16 +106,23 @@ def main() -> int:
         releases, args.channel, args.current_tag, args.source, args.commit
     )
     revision_range = f"{baseline}..{args.commit}" if baseline else args.commit
-    log = git(args.source, "log", "--format=%H%x09%s", revision_range)
+    log = subprocess.check_output(
+        ["git", "-C", str(args.source), "log", "-z", "--format=%H%x1f%B", revision_range],
+        text=True,
+    )
 
     sections = {"feat": [], "fix": [], "other": []}
-    for line in log.splitlines():
-        commit, subject = line.split("\t", 1)
-        entries = summarize_subject(subject)
-        if not entries:
-            sections["other"].append((commit, subject.strip()))
+    for record in log.split("\x00"):
+        if not record:
             continue
-        for kind, title in entries:
+        commit, message = record.split("\x1f", 1)
+        entries = summarize_message(message)
+        if not entries:
+            subject = message.splitlines()[0].strip() if message.strip() else ""
+            if subject and not is_ignored_subject(subject):
+                sections["other"].append((commit, subject))
+            continue
+        for kind, title in reversed(entries):
             sections[kind].append((commit, title))
 
     headings = {"feat": "Features", "fix": "Fixes", "other": "Other changes"}

@@ -35,11 +35,12 @@ class ReleaseNotesTest(unittest.TestCase):
             ["git", "-C", str(self.source), *args], text=True
         ).strip()
 
-    def commit(self, subject):
+    def commit(self, message):
+        subject = message.splitlines()[0]
         with (self.source / "history.txt").open("a", encoding="utf-8") as file:
             file.write(subject + "\n")
         self.git("add", "history.txt")
-        self.git("commit", "--quiet", "-m", subject)
+        self.git("commit", "--quiet", "-m", message)
 
     def generate(self, channel, current_tag, releases):
         releases_file = self.work / "releases.json"
@@ -111,6 +112,78 @@ class ReleaseNotesTest(unittest.TestCase):
             [self.release("v1.0.0-beta.1.nightly+12", "2026-02-01T00:00:00Z", True)],
         )
         self.assertIn("- Update documentation ([", notes)
+
+    def test_ignores_version_bumps_and_simple_merges(self):
+        self.git("checkout", "--quiet", "-b", "side")
+        (self.source / "side.txt").write_text("side\n", encoding="utf-8")
+        self.git("add", "side.txt")
+        self.git("commit", "--quiet", "-m", "[feat] Keep merged feature commit")
+        self.git("checkout", "--quiet", "main")
+        self.git(
+            "merge",
+            "--no-ff",
+            "--quiet",
+            "-m",
+            "Merge branch 'side'",
+            "side",
+        )
+        self.commit("Merge remote-tracking branch 'refs/remotes/github/main'")
+        self.commit("Merge tag 'v1.0.0' into main")
+        self.commit("Bump version to 2.1.0")
+        self.commit("Merge audio buffers cleanly")
+        self.commit_hash = self.git("rev-parse", "HEAD")
+
+        notes = self.generate(
+            "nightly",
+            "v1.0.0-beta.1.nightly+13",
+            [self.release("v1.0.0-beta.1.nightly+12", "2026-02-01T00:00:00Z", True)],
+        )
+        self.assertIn("- Keep merged feature commit", notes)
+        self.assertIn("- Merge audio buffers cleanly", notes)
+        self.assertNotIn("Bump version to 2.1.0", notes)
+        self.assertNotIn("Merge remote-tracking branch", notes)
+        self.assertNotIn("Merge branch 'side'", notes)
+        self.assertNotIn("Merge tag 'v1.0.0'", notes)
+
+    def test_only_ignored_commits_reports_no_commits(self):
+        self.git("tag", "v1.0.0-beta.1.nightly+13")
+        self.commit("Bump version to 2.1.0")
+        self.commit("Merge remote-tracking branch 'refs/remotes/github/main'")
+        self.commit_hash = self.git("rev-parse", "HEAD")
+
+        notes = self.generate(
+            "nightly",
+            "v1.0.0-beta.1.nightly+14",
+            [self.release("v1.0.0-beta.1.nightly+13", "2026-03-01T00:00:00Z", True)],
+        )
+        self.assertIn("No commits in this range.", notes)
+        self.assertNotIn("## Other changes", notes)
+
+    def test_extracts_markers_from_commit_body_and_preserves_order(self):
+        self.git("tag", "v1.0.0-beta.1.nightly+13")
+        self.commit(
+            "Squashed synth and USB MIDI PR\n\n"
+            "* [fix] Fix USB MIDI stall\n"
+            "* [feat] Add harp synth\n"
+            "* [feat] Add piano synth\n"
+            "* Cleanup internal helper\n"
+            "\n"
+            "Extra implementation details that should stay out of notes."
+        )
+        self.commit_hash = self.git("rev-parse", "HEAD")
+
+        notes = self.generate(
+            "nightly",
+            "v1.0.0-beta.1.nightly+14",
+            [self.release("v1.0.0-beta.1.nightly+13", "2026-03-01T00:00:00Z", True)],
+        )
+        self.assertIn("## Fixes\n\n- Fix USB MIDI stall ([", notes)
+        self.assertIn("## Features\n\n- Add harp synth ([", notes)
+        self.assertLess(notes.index("Add harp synth"), notes.index("Add piano synth"))
+        self.assertNotIn("## Other changes", notes)
+        self.assertNotIn("Squashed synth and USB MIDI PR", notes)
+        self.assertNotIn("Cleanup internal helper", notes)
+        self.assertNotIn("Extra implementation details", notes)
 
 
 if __name__ == "__main__":

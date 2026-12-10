@@ -91,3 +91,26 @@ test('setup and upload are collapsed Edit-only panels', () => {
     assert.doesNotMatch(panel[0], /\bopen\b/);
   }
 });
+
+test('MIDI soundboard helper preserves .mid/.midi and groups Synth setting', () => {
+  const f = fixture();
+  const synth = new f.preview.constructor('select');
+  synth.className = 'sb-edit-only sb-synth-select';
+  f.actions.appendChild(synth);
+  const settings = f.group();
+  const controls = settings.children[1];
+  const synthField = controls.children.find((node) => node.textContent === 'Synth');
+  assert.ok(synthField);
+  assert.equal(synthField.children[0], synth);
+
+  const fnContext = apiContext();
+  vm.runInContext(source.slice(source.indexOf('function isMidiSfxName('),
+    source.indexOf('async function listSfxFiles(')), fnContext);
+  assert.equal(fnContext.isMidiSfxName('melody.mid'), true);
+  assert.equal(fnContext.isMidiSfxName('MELODY.MIDI'), true);
+  assert.equal(fnContext.isMidiSfxName('kick.wav'), false);
+  assert.equal(fnContext.sanitizeSfxName('C:\\music\\song.midi'), 'song.mid');
+  assert.equal(fnContext.sanitizeSfxName('song.mid'), 'song.mid');
+  assert.equal(fnContext.sanitizeSfxName('My Song', 'piano.mid'), 'My_Song.mid');
+  assert.equal(fnContext.sanitizeSfxName('kick'), 'kick.wav');
+});

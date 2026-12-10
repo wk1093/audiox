@@ -56,6 +56,8 @@
 #define HTTP_SOUNDBOARD_ORDER_PATH HTTP_API_PREFIX "soundboard/order"
 #define HTTP_SOUNDBOARD_LAYOUT_PATH HTTP_API_PREFIX "soundboard/layout"
 #define HTTP_SOUNDBOARD_MODE_SET_PATH HTTP_API_PREFIX "soundboard/mode/set"
+#define HTTP_SOUNDBOARD_SYNTHS_PATH HTTP_API_PREFIX "soundboard/synths"
+#define HTTP_SOUNDBOARD_SYNTH_SET_PATH HTTP_API_PREFIX "soundboard/synth/set"
 #define HTTP_SOUNDBOARD_RELOAD_PATH HTTP_API_PREFIX "soundboard/reload"
 #define HTTP_FRAMEBUFFER_VIEW_PATH HTTP_API_PREFIX "framebuffer/view"
 #define HTTP_UPDATE_NOTIFICATIONS_PATH HTTP_API_PREFIX "updates/notifications"
@@ -132,6 +134,7 @@ static int body_get_value(const char *body,
 						  size_t out_sz);
 static void copy_bound(char *dst, size_t dst_sz, const char *src);
 static int mapping_normalize_sfx(const char *raw, char *out, size_t out_sz);
+static int effect_id_valid(const char *effectId);
 
 static int purgeMissingSoundMappings(HttpServer *server) {
 	if (!server->app || !server->app->config) {
@@ -824,6 +827,12 @@ static int handleApiDeleteRootfs(HttpServer *server, int cfd, const char *path) 
 		static const char err[] = "audio deleted, but MIDI cleanup failed; retry soundboard reload\n";
 		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8", err, sizeof(err) - 1);
 	}
+	if (strncmp(suffix, "sfx/", 4) == 0 && server->app && server->app->audio && server->app->config) {
+		server->app->audio->syncSoundSynths(server->app->config->readMidiMapFile());
+		if (server->app->audio->reloadSfxBank() == RET_ERR) {
+			printf("[HTTP] [WARN] sound deleted, but soundboard reload failed\n");
+		}
+	}
 
 	static const char ok[] = "ok\n";
 	return server->sendResponse(cfd, "200 OK", "text/plain; charset=utf-8", ok, sizeof(ok) - 1);
@@ -903,6 +912,15 @@ static int handleSoundboardTrigger(HttpServer *server,
 	if (decodeSoundboardTarget(token, triggerPath, sizeof(triggerPath)) != RET_OK) {
 		static const char bad[] = "invalid trigger target\n";
 		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+	}
+
+	if (action != 2 && isMidiSoundFilename(triggerPath)) {
+		char linkedSynth[64]{};
+		if (!server->app->audio->resolveMidiSoundTarget(triggerPath, linkedSynth, sizeof(linkedSynth))) {
+			static const char unlinked[] =
+				"link a synth effect, select an active instrument, or upload a WAV sample for the sampler\n";
+			return server->sendResponse(cfd, "409 Conflict", "text/plain; charset=utf-8", unlinked, sizeof(unlinked) - 1);
+		}
 	}
 
 	int rc = RET_ERR;
@@ -1829,6 +1847,157 @@ static int handleSoundboardModeSet(HttpServer *server,
 	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out, (size_t)n);
 }
 
+static int handleSoundboardSynths(HttpServer *server,
+								   int cfd,
+								   const char *method,
+								   const char *path) {
+	(void)path;
+	if (!server || !server->app || !server->app->config || !method) {
+		return -1;
+	}
+	if (strcmp(method, "GET") != 0) {
+		return sendMethodNotAllowed(server, cfd);
+	}
+
+	MidiMapData data = server->app->config->readMidiMapFile();
+	char out[HTTP_BODY_MAX];
+	size_t off = 0;
+
+	uint32_t count = data.soundSynthCount;
+	if (count > MIDI_SOUND_SYNTHS_MAX) {
+		count = MIDI_SOUND_SYNTHS_MAX;
+	}
+	int n = snprintf(out + off, sizeof(out) - off, "{\"count\":%u,\"synths\":[", (unsigned)count);
+	if (n <= 0 || (size_t)n >= sizeof(out) - off) {
+		static const char err[] = "encode failed\n";
+		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8", err, sizeof(err) - 1);
+	}
+	off += (size_t)n;
+
+	int first = 1;
+	for (uint32_t i = 0; i < count; ++i) {
+		if (!data.soundSynths[i].sfxPath[0] || !data.soundSynths[i].effectId[0]) {
+			continue;
+		}
+		n = snprintf(out + off,
+					 sizeof(out) - off,
+					 "%s{\"sfx\":\"%s\",\"effect_id\":\"%s\"}",
+					 first ? "" : ",",
+					 audiox::json::escape(data.soundSynths[i].sfxPath).c_str(),
+					 audiox::json::escape(data.soundSynths[i].effectId).c_str());
+		if (n <= 0 || (size_t)n >= sizeof(out) - off) {
+			break;
+		}
+		off += (size_t)n;
+		first = 0;
+	}
+
+	n = snprintf(out + off, sizeof(out) - off, "]}\n");
+	if (n > 0 && (size_t)n < sizeof(out) - off) {
+		off += (size_t)n;
+	}
+	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out, off);
+}
+
+static int handleSoundboardSynthSet(HttpServer *server,
+									 int cfd,
+									 const char *method,
+									 const char *path,
+									 const char *body,
+									 size_t body_len) {
+	(void)path;
+	if (!server || !server->app || !server->app->config || !method || !body) {
+		return -1;
+	}
+	if (strcmp(method, "POST") != 0 && strcmp(method, "PUT") != 0) {
+		return sendMethodNotAllowed(server, cfd);
+	}
+
+	char sfx_buf[MIDI_SFX_PATH_MAX]{};
+	char effect_buf[64]{};
+	if (!body_get_value(body, body_len, "sfx", sfx_buf, sizeof(sfx_buf)) ||
+		!body_get_value(body, body_len, "effect_id", effect_buf, sizeof(effect_buf))) {
+		static const char bad[] = "expected sfx and effect_id\n";
+		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+	}
+
+	char normalized[MIDI_SFX_PATH_MAX];
+	if (mapping_normalize_sfx(sfx_buf, normalized, sizeof(normalized)) != RET_OK ||
+		!isMidiSoundFilename(normalized)) {
+		static const char bad[] = "invalid MIDI sfx path\n";
+		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+	}
+
+	if (effect_buf[0]) {
+		if (!effect_id_valid(effect_buf) || !server->app->audio) {
+			static const char bad[] = "invalid effect_id\n";
+			return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+		}
+		audiox::effects::SlotParams fxParams = {};
+		if (server->app->audio->getEffectParams(effect_buf, &fxParams) != RET_OK) {
+			static const char nf[] = "effect not found\n";
+			return server->sendResponse(cfd, "404 Not Found", "text/plain; charset=utf-8", nf, sizeof(nf) - 1);
+		}
+		if (!audiox::effects::isMidiCapableSlot(fxParams)) {
+			static const char bad[] = "effect is not a MIDI synth\n";
+			return server->sendResponse(cfd, "409 Conflict", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+		}
+	}
+
+	MidiMapData data = server->app->config->readMidiMapFile();
+	uint32_t count = data.soundSynthCount;
+	if (count > MIDI_SOUND_SYNTHS_MAX) {
+		count = MIDI_SOUND_SYNTHS_MAX;
+	}
+
+	int idx = -1;
+	for (uint32_t i = 0; i < count; ++i) {
+		if (strcmp(data.soundSynths[i].sfxPath, normalized) == 0) {
+			idx = (int)i;
+			break;
+		}
+	}
+
+	if (!effect_buf[0]) {
+		if (idx >= 0) {
+			for (uint32_t i = (uint32_t)idx; i + 1 < count; ++i) {
+				data.soundSynths[i] = data.soundSynths[i + 1];
+			}
+			data.soundSynthCount = (count > 0) ? (count - 1U) : 0U;
+		}
+	} else if (idx >= 0) {
+		copy_bound(data.soundSynths[idx].sfxPath, sizeof(data.soundSynths[idx].sfxPath), normalized);
+		copy_bound(data.soundSynths[idx].effectId, sizeof(data.soundSynths[idx].effectId), effect_buf);
+	} else {
+		if (count >= MIDI_SOUND_SYNTHS_MAX) {
+			static const char full[] = "sound synth table full\n";
+			return server->sendResponse(cfd, "409 Conflict", "text/plain; charset=utf-8", full, sizeof(full) - 1);
+		}
+		copy_bound(data.soundSynths[count].sfxPath, sizeof(data.soundSynths[count].sfxPath), normalized);
+		copy_bound(data.soundSynths[count].effectId, sizeof(data.soundSynths[count].effectId), effect_buf);
+		data.soundSynthCount = count + 1U;
+	}
+
+	if (server->app->config->writeMidiMapFile(&data) != RET_OK) {
+		static const char err[] = "failed to write midi_map\n";
+		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8", err, sizeof(err) - 1);
+	}
+
+	if (server->app->midi) {
+		server->app->midi->cachedMidiMap = data;
+	}
+	if (server->app->audio) {
+		server->app->audio->syncSoundSynths(data);
+	}
+
+	char out[256];
+	int n = snprintf(out, sizeof(out), "{\"ok\":true,\"sfx\":\"%s\",\"effect_id\":\"%s\"}\n",
+					 audiox::json::escape(normalized).c_str(),
+					 audiox::json::escape(effect_buf).c_str());
+	if (n < 0 || (size_t)n >= sizeof(out)) n = 0;
+	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out, (size_t)n);
+}
+
 static int handleAudioDevices(HttpServer *server,
 						 int cfd,
 						 const char *method,
@@ -2352,6 +2521,11 @@ static int handleMidiSamplerConfig(HttpServer *server,
 
 	if (server->app->midi) {
 		server->app->midi->cachedMidiMap = data;
+		if (server->app->audio) {
+			server->app->audio->setSamplerSelection(
+				server->app->midi->samplerSelectedValid ? server->app->midi->samplerSelectedSfx : "",
+				data.samplerRootNote);
+		}
 	}
 
 	char out[256];
@@ -6582,6 +6756,14 @@ int handleApiRequest(HttpServer *server,
 
 	if (strcmp(path, HTTP_SOUNDBOARD_MODE_SET_PATH) == 0) {
 		return handleSoundboardModeSet(server, cfd, method, path, body, body_len);
+	}
+
+	if (strcmp(path, HTTP_SOUNDBOARD_SYNTHS_PATH) == 0) {
+		return handleSoundboardSynths(server, cfd, method, path);
+	}
+
+	if (strcmp(path, HTTP_SOUNDBOARD_SYNTH_SET_PATH) == 0) {
+		return handleSoundboardSynthSet(server, cfd, method, path, body, body_len);
 	}
 
 	if (strcmp(path, HTTP_SOUNDBOARD_RELOAD_PATH) == 0) {

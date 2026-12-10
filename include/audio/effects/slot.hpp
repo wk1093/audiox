@@ -50,6 +50,7 @@ bool isBuiltinEffectType(uint8_t type);
 inline bool isBuiltinMidiInstrument(uint8_t type) {
     return type == EFFECT_HARP || type == EFFECT_PIANO;
 }
+bool isMidiCapableSlot(const struct SlotParams &params);
 // Crossfeed, Maximizer, Harp, and Piano process channels 0 and 1 together with state on channel 0.
 inline bool isStereoLinkedType(uint8_t type) {
     return type == EFFECT_CROSSFEED || type == EFFECT_MAXIMIZER ||

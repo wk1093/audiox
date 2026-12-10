@@ -820,11 +820,23 @@
     S.sounds = S.sounds.filter((s) => s.name !== name);
     S.mappings = S.mappings.filter((m) => m.sfx !== name);
     S.layout.cells = S.layout.cells.filter((c) => c.sfx !== name);
+    if (S.soundSynths) delete S.soundSynths[name];
     return reply('deleted\n');
   });
   on('POST', '/api/soundboard/reload', () => reply({ ok: true, loaded: S.sounds.length, max: 64 }));
-  on('POST', /^\/api\/soundboard\/(trigger|press)\/(.+)$/, ({ match }) =>
-    playSound(decodeURIComponent(match[2])) ? reply('ok\n') : fail('unknown sound', 404));
+  on('POST', /^\/api\/soundboard\/(trigger|press)\/(.+)$/, ({ match }) => {
+    const name = decodeURIComponent(match[2]);
+    if (/\.(mid|midi)$/i.test(name)) {
+      const synthId = S.soundSynths?.[name] || S.activeInstrument;
+      const hasWav = S.sounds.some((s) => !/\.(mid|midi)$/i.test(s.name));
+      if (synthId) {
+        if (!findFx(synthId)) return fail('effect not found', 409);
+      } else if (!hasWav) {
+        return fail('link a synth effect, select an active instrument, or upload a WAV sample for the sampler', 409);
+      }
+    }
+    return playSound(name) ? reply('ok\n') : fail('unknown sound', 404);
+  });
   on('POST', /^\/api\/soundboard\/release\/(.+)$/, ({ match }) => {
     const name = decodeURIComponent(match[1]);
     for (let i = voices.length - 1; i >= 0; i -= 1) if (voices[i].name === name) voices.splice(i, 1);
@@ -837,6 +849,21 @@
     const f = form(body);
     if (f.mode === 'hold') S.modes[f.sfx] = 'hold'; else delete S.modes[f.sfx];
     return ok({ sfx: f.sfx, mode: f.mode === 'hold' ? 'hold' : 'play' });
+  });
+  on('GET', '/api/soundboard/synths', () => {
+    const synths = Object.entries(S.soundSynths || {}).map(([sfx, effect_id]) => ({ sfx, effect_id }));
+    return reply({ count: synths.length, synths });
+  });
+  on('POST', '/api/soundboard/synth/set', ({ body }) => {
+    const f = form(body);
+    S.soundSynths = S.soundSynths || {};
+    if (f.effect_id) {
+      if (!findFx(f.effect_id)) return fail('effect not found', 404);
+      S.soundSynths[f.sfx] = f.effect_id;
+    } else {
+      delete S.soundSynths[f.sfx];
+    }
+    return ok({ sfx: f.sfx, effect_id: f.effect_id || '' });
   });
   on('GET', '/api/soundboard/layout', () => reply(S.layout));
   on('POST', '/api/soundboard/layout', ({ body }) => {

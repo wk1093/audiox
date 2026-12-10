@@ -99,6 +99,9 @@ struct MidiUsbOutput {
     uint64_t keyboardPressMs{0};
     uint8_t mode{0};
     bool keyboardEnabled{false};
+    bool midiWriteBlocked{false};
+    bool midiOverflowBackoff{false};
+    uint64_t midiBackoffUntilMs{0};
     uint8_t notePolicy[16][128]{};
 
     ~MidiUsbOutput();
@@ -110,5 +113,7 @@ struct MidiUsbOutput {
     bool press(const char *keys);
     bool release();
     void cancelChords();
+    void closeMidiDevice(bool trySilence = true);
+    void closeHidDevices();
     void closeDevices();
 };

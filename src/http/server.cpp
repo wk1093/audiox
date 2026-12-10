@@ -6,6 +6,7 @@
 #include <limits.h>
 #include "http/ffmpeg.hpp"
 #include "audio/context.hpp"
+#include "audio/midi_clip.hpp"
 #include "system.hpp"
 #include "init.hpp"
 #include "update_archive.hpp"
@@ -1464,8 +1465,8 @@ static int isSfxUploadSuffix(const char *suffix) {
     return (suffix && strncmp(suffix, "sfx/", 4) == 0 && suffix[4] != '\0') ? 1 : 0;
 }
 
-static int buildSfxFinalWavPath(const char *inputPath, char *out, size_t outSz) {
-    if (!inputPath || !out || outSz == 0) {
+static int buildSfxFinalPath(const char *inputPath, const char *ext, char *out, size_t outSz) {
+    if (!inputPath || !ext || !out || outSz == 0) {
         return -1;
     }
 
@@ -1488,11 +1489,65 @@ static int buildSfxFinalWavPath(const char *inputPath, char *out, size_t outSz) 
     }
 
     size_t stemLen = strlen(out);
-    if (stemLen + 4 >= outSz) {
+    size_t extLen = strlen(ext);
+    if (stemLen + extLen >= outSz) {
         return -1;
     }
-    memcpy(out + stemLen, ".wav", 5);
+    memcpy(out + stemLen, ext, extLen + 1);
     return 0;
+}
+
+static int buildSfxFinalWavPath(const char *inputPath, char *out, size_t outSz) {
+    return buildSfxFinalPath(inputPath, ".wav", out, outSz);
+}
+
+static int importMidiSound(HttpServer *server, int cfd, const char *uploadedPath) {
+    char midPath[512];
+    if (buildSfxFinalPath(uploadedPath, ".mid", midPath, sizeof(midPath)) < 0) {
+        static const char bad[] = "bad sfx path\n";
+        return server->sendResponse(cfd, "400 Bad Request", "text/plain", bad, sizeof(bad) - 1);
+    }
+    const off_t totalSize = lseek(exchange->upload, 0, SEEK_END);
+    if (totalSize < 0) {
+        return sendErrnoResponse(server, cfd, "500 Internal Server Error", "stat uploaded MIDI", errno);
+    }
+    if (static_cast<uint64_t>(totalSize) == 0 ||
+        static_cast<uint64_t>(totalSize) > AUDIO_MIDI_CLIP_MAX_BYTES) {
+        static const char bad[] = "MIDI file is empty or too large (max 2 MiB)\n";
+        return server->sendResponse(cfd, "415 Unsupported Media Type", "text/plain", bad, sizeof(bad) - 1);
+    }
+    std::vector<uint8_t> raw(static_cast<size_t>(totalSize));
+    if (audioxUpdateReadAt(exchange->upload, raw.data(), raw.size(), 0) < 0) {
+        return sendErrnoResponse(server, cfd, "500 Internal Server Error", "read uploaded MIDI", errno);
+    }
+
+    std::vector<AudioMidiClipEvent> events;
+    uint32_t durationFrames = 0;
+    char err[128]{};
+    if (parseStandardMidiFile(raw.data(), raw.size(), SAMPLE_RATE, &events,
+                              &durationFrames, err, sizeof(err)) != RET_OK) {
+        std::string message = std::string("invalid MIDI file: ") + (err[0] ? err : "unsupported format") + "\n";
+        return server->sendResponse(cfd, "415 Unsupported Media Type", "text/plain; charset=utf-8",
+                                    message.data(), message.size());
+    }
+
+    audiox::AtomicConfigFile output(midPath);
+    if (!output.get()) {
+        return sendErrnoResponse(server, cfd, "500 Internal Server Error", "stage MIDI sound", errno);
+    }
+    if (fwrite(raw.data(), 1, raw.size(), output.get()) != raw.size() ||
+        fflush(output.get()) != 0 ||
+        fchmod(fileno(output.get()), 0644) < 0 ||
+        output.commit() < 0) {
+        return sendErrnoResponse(server, cfd, "500 Internal Server Error", "save MIDI sound", errno);
+    }
+    if (server->app && server->app->audio && server->app->audio->reloadSfxBank() == RET_ERR) {
+        static const char error[] = "MIDI saved, but the soundboard could not reload\n";
+        return server->sendResponse(cfd, "500 Internal Server Error", "text/plain", error, sizeof(error) - 1);
+    }
+    const char *slash = strrchr(midPath, '/');
+    const std::string ok = std::string("ok saved ") + (slash ? (slash + 1) : midPath) + "\n";
+    return server->sendResponse(cfd, "200 OK", "text/plain; charset=utf-8", ok.data(), ok.size());
 }
 
 static pid_t startFfmpegTranscode(int inputFd, const char *outputPath) {
@@ -1544,8 +1599,18 @@ static pid_t startFfmpegTranscode(int inputFd, const char *outputPath) {
     return pid;
 }
 
+static bool isUploadedMidiContent(int uploadFd) {
+    if (uploadFd < 0) return false;
+    unsigned char magic[4]{};
+    return audioxUpdateReadAt(uploadFd, magic, sizeof(magic), 0) == 0 &&
+           memcmp(magic, "MThd", 4) == 0;
+}
+
 static int startSoundImport(HttpServer *server, int cfd, const char *uploadedPath) {
     if (!exchange || exchange->upload < 0 || !server->transport) return -1;
+    if (isMidiSoundFilename(uploadedPath) || isUploadedMidiContent(exchange->upload)) {
+        return importMidiSound(server, cfd, uploadedPath);
+    }
     auto &job = server->transport->sound;
     if (job.request || job.pid >= 0) {
         static const char busy[] = "another sound import is in progress; try again shortly\n";

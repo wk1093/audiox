@@ -722,6 +722,12 @@ void processSlot(const char *effectId, uint8_t channel, const SlotParams &params
 #endif
 }
 
+bool isMidiCapableSlot(const SlotParams &params) {
+    return isBuiltinMidiInstrument(params.type) ||
+           audiox::plugin::supportsMidi(params.type) ||
+           (params.pluginHost && params.pluginHost->supportsMidi());
+}
+
 void processStereoSlot(const char *effectId, const SlotParams &params, const float *const in[2],
                        float *const out[2], uint32_t frames) {
     if (!in || !out || !in[0] || !in[1] || !out[0] || !out[1]) return;

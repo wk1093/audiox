@@ -100,6 +100,32 @@ struct AudioWorkerSupervisor::State {
         control.spectrumNode = audiox::healthMonotonicMs() <
                 context.spectrumUntilMs.load(std::memory_order_acquire) ?
             context.spectrumNode.load(std::memory_order_acquire) : -1;
+        {
+            std::lock_guard<std::mutex> lock(context.soundSynthsMutex);
+            snprintf(control.activeInstrumentId, sizeof(control.activeInstrumentId), "%s",
+                     context.activeInstrumentTarget.c_str());
+        }
+        control.samplerRootNote = context.samplerRootNote.load(std::memory_order_acquire);
+        {
+            std::lock_guard<std::mutex> bank(context.sfxBankMutex);
+            const int16_t slot = context.samplerSlotIndex.load(std::memory_order_acquire);
+            if (slot >= 0 && slot < AUDIO_SFX_SLOT_COUNT && context.sfxSlots[slot].loaded &&
+                !context.sfxSlots[slot].isMidi && context.sfxSlots[slot].pcm &&
+                context.sfxSlots[slot].sampleCount > 0U) {
+                const auto &clip = context.sfxSlots[slot];
+                control.samplerSlot = slot;
+                control.samplerRevision = context.sfxBankRevision[slot];
+                snprintf(control.samplerName, sizeof(control.samplerName), "%s", clip.name);
+                control.samplerFrames = clip.frames;
+                control.samplerSampleRate = clip.sampleRate;
+                control.samplerSampleCount = clip.sampleCount;
+                control.samplerChannels = clip.channels;
+                if (copiedBank[slot] != control.samplerRevision) {
+                    std::copy_n(clip.pcm, clip.sampleCount, shared->pcm[slot]);
+                    copiedBank[slot] = control.samplerRevision;
+                }
+            }
+        }
         if (audiox::audioStressTest.mode() == audiox::AudioStressTest::AudioThread &&
             !audiox::audioStressTest.remainingMs()) audiox::audioStressTest.stop();
         shared->control.publish(control);
@@ -126,8 +152,10 @@ struct AudioWorkerSupervisor::State {
             sound.frames = clip.frames;
             sound.sampleRate = clip.sampleRate;
             sound.sampleCount = clip.sampleCount;
+            sound.eventCount = clip.eventCount;
             sound.channels = clip.channels;
-            if (copiedBank[slot] != sound.revision) {
+            sound.isMidi = clip.isMidi;
+            if (copiedBank[slot] != sound.revision && clip.pcm && clip.sampleCount > 0U) {
                 std::copy_n(clip.pcm, clip.sampleCount, shared->pcm[slot]);
                 copiedBank[slot] = sound.revision;
             }
@@ -516,6 +544,7 @@ namespace audiox::worker {
 namespace {
 
 bool applyControl(AudioContext &ctx, const Control &control,
+                  Shared &shared, uint64_t revisions[AUDIO_SFX_SLOT_COUNT],
                   std::unordered_map<std::string, uint64_t> &pluginRevisions) {
     {
         std::lock_guard<std::mutex> devices(ctx.devicesMutex);
@@ -598,6 +627,24 @@ bool applyControl(AudioContext &ctx, const Control &control,
     ctx.sceneMuteEpoch.store(control.sceneEpoch, std::memory_order_release);
     audiox::audioStressTest.mirrorAudioControl(control.stressExpiryNs, control.stressWorkNs);
     ctx.spectrumNode.store(control.spectrumNode, std::memory_order_relaxed);
+    if (control.samplerSlot >= 0 && control.samplerSlot < AUDIO_SFX_SLOT_COUNT &&
+        revisions[control.samplerSlot] != control.samplerRevision) {
+        auto &clip = ctx.sfxSlots[control.samplerSlot];
+        clip = {};
+        snprintf(clip.name, sizeof(clip.name), "%s", control.samplerName);
+        clip.loaded = 1;
+        clip.isMidi = 0;
+        clip.channels = control.samplerChannels;
+        clip.frames = control.samplerFrames;
+        clip.sampleRate = control.samplerSampleRate;
+        clip.sampleCount = control.samplerSampleCount;
+        clip.pcm = shared.pcm[control.samplerSlot];
+        revisions[control.samplerSlot] = control.samplerRevision;
+    }
+    ctx.setActiveInstrumentTarget(control.activeInstrumentId);
+    ctx.samplerSlotIndex.store(control.samplerSlot, std::memory_order_release);
+    ctx.samplerRootNote.store(control.samplerRootNote, std::memory_order_release);
+    ctx.activeInstrumentSeq.fetch_add(1U, std::memory_order_release);
     if (ctx.routingGraphPublished.generation != control.graph.generation) {
         ctx.routingGraphPublished = control.graph;
         ctx.routingGraphMailbox.publish(control.graph);
@@ -617,10 +664,12 @@ void receiveSounds(AudioContext &ctx, Shared &shared, uint64_t revisions[AUDIO_S
             clip = {};
             snprintf(clip.name, sizeof(clip.name), "%s", sound.name);
             clip.loaded = 1;
+            clip.isMidi = sound.isMidi;
             clip.channels = sound.channels;
             clip.frames = sound.frames;
             clip.sampleRate = sound.sampleRate;
             clip.sampleCount = sound.sampleCount;
+            clip.eventCount = sound.eventCount;
             clip.pcm = shared.pcm[slot];
             revisions[slot] = sound.revision;
         }
@@ -766,20 +815,20 @@ int run(int fd, int parentPid) {
         }
         Control control;
         std::unordered_map<std::string, uint64_t> pluginRevisions;
+        uint64_t revisions[AUDIO_SFX_SLOT_COUNT]{};
         if (!shared.control.consume(control)) {
             fprintf(stderr, "[AUDIO] [ERR] audio worker started without configuration\n");
             result = 1;
         } else {
-            applyControl(ctx, control, pluginRevisions);
+            applyControl(ctx, control, shared, revisions, pluginRevisions);
             if (ctx.startProcessingThread() == RET_ERR) {
                 result = 1;
             } else {
                 shared.ready.store(true, std::memory_order_release);
-                uint64_t revisions[AUDIO_SFX_SLOT_COUNT]{};
                 SpectrumState spectrum;
                 while (!shared.stop.load(std::memory_order_acquire) && getppid() == parentPid) {
                     shared.controlHeartbeat.store(audiox::healthMonotonicMs(), std::memory_order_release);
-                    if (shared.control.consume(control)) applyControl(ctx, control, pluginRevisions);
+                    if (shared.control.consume(control)) applyControl(ctx, control, shared, revisions, pluginRevisions);
                     receiveSounds(ctx, shared, revisions);
                     receiveMidi(ctx, shared);
                     ctx.pollPlugins();

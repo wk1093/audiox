@@ -1263,6 +1263,18 @@ details > summary:focus-visible {
   color: var(--accent-2);
 }
 
+.sb-card-synth {
+  font-size: 11px;
+  color: var(--accent-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-card-synth.missing {
+  color: var(--warn);
+}
+
 .sb-midi-clear {
   border: none;
   border-radius: 50%;

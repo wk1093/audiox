@@ -15,6 +15,7 @@
 #include <mutex>
 
 #include "audio/effects/slot.hpp"
+#include "audio/midi_clip.hpp"
 #include "audio/plugin_host.hpp"
 #include "audio/gadget_volume.hpp"
 #include "audio/bluetooth_stream.hpp"
@@ -151,18 +152,22 @@ struct AudioRegistry {
 
 struct AudioSfxClipSlot {
     uint8_t loaded;
+    uint8_t isMidi;
     char name[MIDI_SFX_PATH_MAX];
     uint32_t frames;
     uint32_t sampleRate;
     uint8_t channels;
     uint32_t sampleCount;
+    uint32_t eventCount;
     int16_t *pcm;
 };
 
 struct AudioSfxTriggerEvent {
     uint8_t slotIndex;
     uint8_t holdStart;
+    uint8_t followActive;
     float pitchRatio;
+    char targetId[64];
 };
 
 struct AudioMidiEvent {
@@ -235,6 +240,13 @@ struct AudioContext {
     uint32_t sfxPlayingCount;
     char sfxPlayingBasenames[AUDIO_SFX_SLOT_COUNT][MIDI_SFX_PATH_MAX];
     mutable std::mutex sfxPlayingMutex;
+    std::unordered_map<std::string, std::string> soundSynthLinks;
+    mutable std::mutex soundSynthsMutex;
+    std::string activeInstrumentTarget;
+    std::string samplerSelectedName;
+    std::atomic<int16_t> samplerSlotIndex{-1};
+    std::atomic<uint8_t> samplerRootNote{60};
+    std::atomic<uint32_t> activeInstrumentSeq{1};
     struct ScriptSoundEvent {
         char sound[MIDI_SFX_PATH_MAX]{};
         bool started{false};
@@ -345,6 +357,15 @@ struct AudioContext {
     uint32_t loadedSfxCount() const;
     void stopHeldSfx();
     void stopAllSfx();
+    void syncSoundSynths(const MidiMapData &map);
+    void setActiveInstrumentTarget(const char *effectId);
+    void setSamplerSelection(const char *sfxBasename, uint8_t rootNote);
+    bool resolveMidiSoundTarget(const char *sfxPath,
+                                char *outEffectId,
+                                size_t outSz,
+                                bool *outEnabled = nullptr,
+                                bool *outFollowActive = nullptr,
+                                bool *outUseSampler = nullptr) const;
     void setSoundboardMode(uint8_t mode);
     uint8_t getSoundboardMode() const;
 

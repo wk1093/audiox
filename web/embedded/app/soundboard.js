@@ -94,6 +94,107 @@ async function loadSoundboardModes() {
   } catch (_) {}
 }
 
+function isMidiSfxName(name) {
+  return /\.(mid|midi)$/i.test(String(name || '').trim());
+}
+
+function soundboardSynthLabel(effectId) {
+  if (!effectId) return '';
+  const match = state.soundboardSynthOptions.find((opt) => opt.id === effectId);
+  return match ? match.name : effectId;
+}
+
+function refreshUploadSynthRow() {
+  const row = document.getElementById('sb-upload-synth-row');
+  const select = document.getElementById('sb-upload-synth');
+  if (!row || !select) return;
+  const selectedFile = document.getElementById('upload_file')?.files?.[0]?.name || '';
+  const manualName = document.getElementById('upload_name')?.value || '';
+  const isMidi = isMidiSfxName(manualName) || (!/\.wav$/i.test(manualName.trim()) && isMidiSfxName(selectedFile));
+  row.hidden = !isMidi;
+  const prev = select.value;
+  select.innerHTML = '';
+  if (!state.soundboardSynthOptions.length) {
+    select.appendChild(new Option('No synth effects found', ''));
+    select.disabled = true;
+    return;
+  }
+  select.disabled = false;
+  select.appendChild(new Option('Use active instrument', ''));
+  for (const fx of state.soundboardSynthOptions) {
+    select.appendChild(new Option(fx.name, fx.id));
+  }
+  if (prev && state.soundboardSynthOptions.some((fx) => fx.id === prev)) {
+    select.value = prev;
+  } else {
+    select.value = '';
+  }
+}
+
+async function loadSoundboardSynths() {
+  try {
+    const [synthsRes, fxRes, instRes] = await Promise.all([
+      apiFetch('/api/soundboard/synths', { method: 'GET' }),
+      apiFetch('/api/effects', { method: 'GET' }),
+      apiFetch('/api/midi/sampler_instrument', { method: 'GET' }),
+    ]);
+    if (synthsRes.ok) {
+      const data = JSON.parse(await synthsRes.text());
+      state.soundboardSynthsBySfx = {};
+      const entries = Array.isArray(data?.synths) ? data.synths : [];
+      for (const entry of entries) {
+        const sfx = String(entry?.sfx || '');
+        const effectId = String(entry?.effect_id || '');
+        if (sfx && effectId) {
+          state.soundboardSynthsBySfx[sfx] = effectId;
+        }
+      }
+    }
+    if (fxRes.ok) {
+      const fxData = JSON.parse(await fxRes.text());
+      const effects = Array.isArray(fxData?.effects) ? fxData.effects : [];
+      state.soundboardSynthOptions = effects
+        .filter((fx) => fx?.midi_capable)
+        .map((fx) => ({ id: String(fx.id || ''), name: String(fx.name || fx.id || '') }))
+        .filter((fx) => fx.id);
+    }
+    if (instRes.ok) {
+      const instData = JSON.parse(await instRes.text());
+      state.activeInstrument = String(instData?.active_instrument || '');
+    }
+    refreshUploadSynthRow();
+    renderSoundboardGrid();
+  } catch (_) {}
+}
+
+async function saveSoundboardSynthForSfx(sfx, effectId) {
+  setStatus(`saving synth for ${sfx}...`);
+  try {
+    const res = await apiFetch('/api/soundboard/synth/set', {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: `sfx=${encodeURIComponent(sfx)}&effect_id=${encodeURIComponent(effectId || '')}`,
+    });
+    const txt = (await res.text()).trim();
+    if (!res.ok) {
+      setStatus(`synth link failed: ${res.status} ${txt}`, 'warn');
+      return false;
+    }
+    if (effectId) {
+      state.soundboardSynthsBySfx[sfx] = effectId;
+      setStatus(`linked ${sfx} to ${soundboardSynthLabel(effectId)}`, 'ok');
+    } else {
+      delete state.soundboardSynthsBySfx[sfx];
+      setStatus(`unlinked synth from ${sfx}`, 'ok');
+    }
+    renderSoundboardGrid();
+    return true;
+  } catch (err) {
+    setStatus(`synth link error: ${err}`, 'warn');
+    return false;
+  }
+}
+
 function updateSoundboardLayoutState(data) {
   const rows = Number(data?.rows);
   const columns = Number(data?.columns);
@@ -269,7 +370,7 @@ async function saveSoundboardModeForSfx(sfx, mode) {
   }
 }
 
-function sanitizeSfxName(name) {
+function sanitizeSfxName(name, sourceName = '') {
   const raw = String(name || '').trim();
   if (!raw) return '';
   const base = raw.split('/').pop().split('\\').pop();
@@ -277,8 +378,12 @@ function sanitizeSfxName(name) {
   if (!clean) {
     return '';
   }
-  if (!/\.wav$/i.test(clean)) {
-    clean = `${clean}.wav`;
+  if (/\.(mid|midi)$/i.test(clean)) {
+    clean = clean.replace(/\.(mid|midi)$/i, '.mid');
+  } else if (/\.wav$/i.test(clean)) {
+    clean = clean.replace(/\.wav$/i, '.wav');
+  } else {
+    clean = `${clean}${isMidiSfxName(sourceName) ? '.mid' : '.wav'}`;
   }
   return clean;
 }
@@ -390,7 +495,11 @@ function groupSoundboardTileSettings(actions, midi, file, label, isTarget) {
     if (!control.classList.contains('sb-edit-only')) continue;
     if (control.tagName === 'SELECT') {
       const field = document.createElement('label');
-      field.textContent = control.classList.contains('sb-grid-cell-select') ? 'Grid position' : 'Playback';
+      field.textContent = control.classList.contains('sb-grid-cell-select')
+        ? 'Grid position'
+        : control.classList.contains('sb-synth-select')
+          ? 'Synth'
+          : 'Playback';
       field.appendChild(control);
       controls.appendChild(field);
     } else {
@@ -637,8 +746,47 @@ function renderSoundboardGrid() {
       renderSoundboardGrid();
     });
 
+    const isMidiClip = !action && isMidiSfxName(file);
+    const linkedSynth = isMidiClip ? (state.soundboardSynthsBySfx[file] || '') : '';
+    if (isMidiClip) {
+      const synthEl = document.createElement('div');
+      const synthKnown = linkedSynth && state.soundboardSynthOptions.some((opt) => opt.id === linkedSynth);
+      const activeKnown = !linkedSynth && state.activeInstrument &&
+        state.soundboardSynthOptions.some((opt) => opt.id === state.activeInstrument);
+      const hasWavSampler = !linkedSynth && !activeKnown &&
+        state.sfxFiles.some((name) => !AudioxSoundboardGrid.actionFor(name) && !isMidiSfxName(name));
+      synthEl.className = `sb-card-synth${(synthKnown || activeKnown || hasWavSampler) ? ' linked' : ' missing'}`;
+      synthEl.textContent = synthKnown
+        ? `Synth: ${soundboardSynthLabel(linkedSynth)}`
+        : linkedSynth
+          ? `Missing synth (${linkedSynth})`
+          : activeKnown
+            ? `Following: ${soundboardSynthLabel(state.activeInstrument)}`
+            : hasWavSampler
+              ? 'Following: Sampler'
+              : 'Sampler (upload a WAV)';
+      midiEl.after(synthEl);
+    }
+
     actionsEl.appendChild(modeSelect);
     actionsEl.appendChild(playBtn);
+    if (isMidiClip) {
+      const synthSelect = document.createElement('select');
+      synthSelect.className = 'sb-edit-only sb-synth-select';
+      synthSelect.setAttribute('aria-label', `Synth effect for ${label}`);
+      synthSelect.appendChild(new Option('Use active instrument', ''));
+      for (const fx of state.soundboardSynthOptions) {
+        synthSelect.appendChild(new Option(fx.name, fx.id));
+      }
+      if (linkedSynth && !state.soundboardSynthOptions.some((fx) => fx.id === linkedSynth)) {
+        synthSelect.appendChild(new Option(`Missing (${linkedSynth})`, linkedSynth));
+      }
+      synthSelect.value = linkedSynth;
+      synthSelect.addEventListener('change', () => {
+        saveSoundboardSynthForSfx(file, synthSelect.value);
+      });
+      actionsEl.appendChild(synthSelect);
+    }
     actionsEl.appendChild(assignBtn);
 
     const delBtn = document.createElement('button');
@@ -649,7 +797,7 @@ function renderSoundboardGrid() {
 
     const replaceInput = document.createElement('input');
     replaceInput.type = 'file';
-    replaceInput.accept = 'audio/*';
+    replaceInput.accept = isMidiClip ? '.mid,.midi,audio/midi,audio/x-midi' : 'audio/*,.mid,.midi,audio/midi,audio/x-midi';
     replaceInput.style.display = 'none';
     replaceInput.addEventListener('change', async () => {
       const selected = replaceInput.files && replaceInput.files[0] ? replaceInput.files[0] : null;
@@ -754,12 +902,13 @@ async function uploadSfxFile() {
   const file = document.getElementById('upload_file').files[0];
   const manualName = document.getElementById('upload_name').value;
   const selectedCell = document.getElementById('sb-upload-cell').value;
+  const selectedSynth = document.getElementById('sb-upload-synth')?.value || '';
   if (!file) {
     setStatus('pick a file first', 'warn');
     return;
   }
 
-  const targetName = sanitizeSfxName(manualName || file.name);
+  const targetName = sanitizeSfxName(manualName || file.name, file.name);
   if (!targetName) {
     setStatus('invalid target filename', 'warn');
     return;
@@ -779,18 +928,30 @@ async function uploadSfxFile() {
       return;
     }
 
+    const savedMatch = txt.match(/^ok (?:saved|converted) (\S+)$/);
+    const savedName = savedMatch ? savedMatch[1] : targetName;
+
+    let synthSaved = true;
+    if (isMidiSfxName(savedName) && selectedSynth) {
+      synthSaved = await saveSoundboardSynthForSfx(savedName, selectedSynth);
+    }
     await listSfxFiles();
     await loadSoundboardLayout();
     let cellSaved = true;
     if (selectedCell && state.soundboardLayout.mode === 'grid') {
       const [row, column] = selectedCell.split(':').map(Number);
-      cellSaved = await saveSoundboardGridCell(targetName, row, column);
+      cellSaved = await saveSoundboardGridCell(savedName, row, column);
     }
     await reloadSoundboardBank();
+    await loadSoundboardSynths();
     AudioxUI.setUnsaved('sound-upload', false);
-    setStatus(cellSaved ? `uploaded ${targetName}` :
-      `uploaded ${targetName}, but the selected grid cell could not be assigned. Choose a free cell.`,
-    cellSaved ? 'ok' : 'warn');
+    if (!cellSaved) {
+      setStatus(`uploaded ${savedName}, but the selected grid cell could not be assigned. Choose a free cell.`, 'warn');
+    } else if (!synthSaved) {
+      setStatus(`uploaded ${savedName}, but synth linking failed. Pick a synth in tile Settings.`, 'warn');
+    } else {
+      setStatus(`uploaded ${savedName}`, 'ok');
+    }
   } catch (err) {
     setStatus(`upload error: ${err}`, 'warn');
   }

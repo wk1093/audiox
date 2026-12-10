@@ -78,12 +78,19 @@ struct RuntimeGraph {
         uint8_t hold;
         uint8_t slotIndex;
         uint8_t channels;
+        uint8_t isMidi;
+        uint8_t followActive;
+        uint8_t useSampler;
+        int8_t ownerMidiVoice;
         uint32_t frames;
         uint32_t sampleRate;
         uint32_t pos;
+        uint32_t eventCursor;
+        uint16_t channelMask;
         float frac;
         float pitchRatio;
         uint64_t startedAtBlock;
+        char targetId[64];
     };
 
     struct CompiledRoute {
@@ -164,6 +171,10 @@ struct RuntimeGraph {
     bool idleControlsKnown;
     uint64_t lastActivityMs;
     uint32_t idleEffectSeq;
+    uint32_t idleActiveInstrumentSeq;
+    char activeInstrumentId[64];
+    int16_t samplerSlotIndex;
+    uint8_t samplerRootNote;
     float idleNodeGains[AUDIO_GRAPH_MAX_THINGS];
     float idleCaptureGain;
     float idlePlaybackGain;
@@ -1294,7 +1305,70 @@ static void releaseSfxSlotRef(AudioContext *ctx, uint8_t slotIndex) {
     }
 }
 
-static void stopVoice(AudioContext *ctx, RuntimeGraph *rt, uint32_t voiceIndex) {
+static bool dispatchMidiToGraph(RuntimeGraph *rt,
+                                uint8_t status,
+                                uint8_t data0,
+                                uint8_t data1,
+                                const char *targetId,
+                                bool respectMidiHook) {
+    if (!rt) return false;
+    bool delivered = false;
+    const bool isAllNotesOff = (status & 0xF0u) == 0xB0u && (data0 == 120u || data0 == 123u);
+    const char *explicitTarget = (targetId && targetId[0]) ? targetId : nullptr;
+    for (uint16_t node = 0; node < rt->snapshot.thingCount; ++node) {
+        if (rt->nodeKind[node] != NODE_EFFECT) {
+            continue;
+        }
+        const char *id = rt->snapshot.things[node].id;
+        if (explicitTarget && strcmp(id, explicitTarget) != 0) {
+            continue;
+        }
+        const auto &params = rt->effectParamsCache[node];
+        if (!params.enabled && !isAllNotesOff) {
+            continue;
+        }
+        if (respectMidiHook && !explicitTarget && params.midiHook == audiox::effects::MIDI_HOOK_OFF) {
+            continue;
+        }
+        if (params.enabled) {
+            for (uint8_t ch = 0; ch < 2 && ch < rt->snapshot.things[node].outputs; ++ch) {
+                audiox::effects::prepareSlotAudio(id, ch, params);
+            }
+        }
+        if (audiox::plugin::isPluginType(params.type)) {
+            if (params.pluginHost && params.pluginHost->supportsMidi()) {
+                params.pluginHost->enqueueMidi(status, data0, data1);
+                rt->silentEffectChannels[node] = 0;
+                delivered = true;
+            }
+        } else if (params.type == audiox::effects::EFFECT_HARP) {
+            auto *state = static_cast<audiox::effects::HarpState *>(
+                audiox::effects::compiledStateFor(id, 0, params.type, true));
+            audiox::effects::harpMidiEvent(state, status, data0, data1);
+            rt->silentEffectChannels[node] = 0;
+            delivered = true;
+        } else if (params.type == audiox::effects::EFFECT_PIANO) {
+            auto *state = static_cast<audiox::effects::PianoState *>(
+                audiox::effects::compiledStateFor(id, 0, params.type, true));
+            audiox::effects::pianoMidiEvent(state, status, data0, data1);
+            rt->silentEffectChannels[node] = 0;
+            delivered = true;
+        }
+    }
+    return delivered;
+}
+
+static void releaseMidiVoiceTarget(RuntimeGraph *rt, const RuntimeGraph::SoundboardVoice &voice) {
+    if (!rt || !voice.isMidi || !voice.targetId[0]) return;
+    const uint16_t mask = voice.channelMask ? voice.channelMask : 1U;
+    for (uint8_t ch = 0; ch < 16; ++ch) {
+        if ((mask & (1U << ch)) == 0U) continue;
+        (void)dispatchMidiToGraph(rt, static_cast<uint8_t>(0xB0U | ch), 64U, 0U, voice.targetId, false);
+        (void)dispatchMidiToGraph(rt, static_cast<uint8_t>(0xB0U | ch), 123U, 0U, voice.targetId, false);
+    }
+}
+
+static void stopVoiceCore(AudioContext *ctx, RuntimeGraph *rt, uint32_t voiceIndex) {
     if (!ctx || !rt || voiceIndex >= kMaxSoundboardVoices) {
         return;
     }
@@ -1309,9 +1383,46 @@ static void stopVoice(AudioContext *ctx, RuntimeGraph *rt, uint32_t voiceIndex) 
     releaseSfxSlotRef(ctx, voice.slotIndex);
     voice.active = 0;
     voice.hold = 0;
+    voice.isMidi = 0;
+    voice.followActive = 0;
+    voice.useSampler = 0;
+    voice.ownerMidiVoice = -1;
+    voice.channelMask = 0;
+    voice.targetId[0] = '\0';
     if (rt->holdVoiceIndex == (int16_t)voiceIndex) {
         rt->holdVoiceIndex = -1;
     }
+}
+
+static void stopOwnedSamplerVoices(AudioContext *ctx, RuntimeGraph *rt, uint32_t midiVoiceIndex) {
+    if (!ctx || !rt || midiVoiceIndex >= kMaxSoundboardVoices) return;
+    const int8_t owner = static_cast<int8_t>(midiVoiceIndex);
+    for (uint32_t vi = 0; vi < kMaxSoundboardVoices; ++vi) {
+        RuntimeGraph::SoundboardVoice &v = rt->soundboardVoices[vi];
+        if (v.active && !v.isMidi && v.ownerMidiVoice == owner) {
+            stopVoiceCore(ctx, rt, vi);
+        }
+    }
+}
+
+static void stopVoice(AudioContext *ctx, RuntimeGraph *rt, uint32_t voiceIndex) {
+    if (!ctx || !rt || voiceIndex >= kMaxSoundboardVoices) {
+        return;
+    }
+
+    RuntimeGraph::SoundboardVoice &voice = rt->soundboardVoices[voiceIndex];
+    if (!voice.active) {
+        return;
+    }
+
+    if (voice.isMidi) {
+        if (voice.useSampler) {
+            stopOwnedSamplerVoices(ctx, rt, voiceIndex);
+        } else {
+            releaseMidiVoiceTarget(rt, voice);
+        }
+    }
+    stopVoiceCore(ctx, rt, voiceIndex);
 }
 
 static void stopAllVoices(AudioContext *ctx, RuntimeGraph *rt) {
@@ -1339,7 +1450,7 @@ static void drainQueuedSfxEvents(AudioContext *ctx) {
     ctx->sfxQueueRead.store(read, std::memory_order_release);
 }
 
-static int pickVoiceForStart(const RuntimeGraph *rt, bool forHold) {
+static int pickVoiceForStart(const RuntimeGraph *rt, bool forHold, bool forSamplerNote = false) {
     if (!rt) {
         return -1;
     }
@@ -1355,6 +1466,9 @@ static int pickVoiceForStart(const RuntimeGraph *rt, bool forHold) {
     for (uint32_t i = 0; i < kMaxSoundboardVoices; ++i) {
         const RuntimeGraph::SoundboardVoice &v = rt->soundboardVoices[i];
         if (!v.active) {
+            continue;
+        }
+        if (forSamplerNote && v.isMidi) {
             continue;
         }
         if (!forHold && v.hold) {
@@ -1373,6 +1487,9 @@ static int pickVoiceForStart(const RuntimeGraph *rt, bool forHold) {
     oldest = UINT64_MAX;
     for (uint32_t i = 0; i < kMaxSoundboardVoices; ++i) {
         const RuntimeGraph::SoundboardVoice &v = rt->soundboardVoices[i];
+        if (forSamplerNote && v.isMidi) {
+            continue;
+        }
         if (v.active && v.startedAtBlock < oldest) {
             oldest = v.startedAtBlock;
             selected = (int)i;
@@ -1380,6 +1497,40 @@ static int pickVoiceForStart(const RuntimeGraph *rt, bool forHold) {
     }
 
     return selected;
+}
+
+static void startSamplerNoteVoice(AudioContext *ctx,
+                                  RuntimeGraph *rt,
+                                  int16_t samplerSlot,
+                                  float pitchRatio,
+                                  uint32_t midiVoiceIndex) {
+    if (!ctx || !rt || samplerSlot < 0 || samplerSlot >= AUDIO_SFX_SLOT_COUNT) return;
+    const AudioSfxClipSlot &clip = ctx->sfxSlots[samplerSlot];
+    if (!clip.loaded || clip.isMidi || !clip.pcm || clip.frames == 0U || clip.sampleRate == 0U ||
+        (clip.channels != 1U && clip.channels != 2U)) {
+        return;
+    }
+    const int voiceIndex = pickVoiceForStart(rt, false, true);
+    if (voiceIndex < 0) return;
+
+    stopVoice(ctx, rt, static_cast<uint32_t>(voiceIndex));
+    ctx->sfxSlotRefs[static_cast<uint32_t>(samplerSlot)].fetch_add(1U, std::memory_order_acq_rel);
+    RuntimeGraph::SoundboardVoice &v = rt->soundboardVoices[static_cast<uint32_t>(voiceIndex)];
+    v = {};
+    v.active = 1U;
+    v.hold = 0U;
+    v.slotIndex = static_cast<uint8_t>(samplerSlot);
+    v.channels = clip.channels;
+    v.isMidi = 0U;
+    v.followActive = 0U;
+    v.useSampler = 0U;
+    v.ownerMidiVoice = static_cast<int8_t>(midiVoiceIndex);
+    v.frames = clip.frames;
+    v.sampleRate = clip.sampleRate;
+    v.pos = 0U;
+    v.frac = 0.0f;
+    v.pitchRatio = audiox::processing::clampPitchRatio(pitchRatio);
+    v.startedAtBlock = rt->blocksProcessed;
 }
 
 static void consumeSoundboardTriggers(AudioContext *ctx, RuntimeGraph *rt) {
@@ -1415,11 +1566,12 @@ static void consumeSoundboardTriggers(AudioContext *ctx, RuntimeGraph *rt) {
         }
 
         const AudioSfxClipSlot &clip = ctx->sfxSlots[ev.slotIndex];
-        if (!clip.loaded ||
-            !clip.pcm ||
-            clip.frames == 0U ||
-            clip.sampleRate == 0U ||
-            (clip.channels != 1U && clip.channels != 2U)) {
+        const bool isMidi = clip.isMidi != 0U;
+        const bool followActive = isMidi && (ev.followActive != 0U);
+        const bool useSampler = followActive && !ev.targetId[0];
+        if (!clip.loaded || !clip.pcm || clip.frames == 0U || clip.sampleRate == 0U ||
+            (isMidi && (clip.eventCount == 0U || (!followActive && !ev.targetId[0]))) ||
+            (!isMidi && clip.channels != 1U && clip.channels != 2U)) {
             releaseSfxSlotRef(ctx, ev.slotIndex);
             continue;
         }
@@ -1427,6 +1579,18 @@ static void consumeSoundboardTriggers(AudioContext *ctx, RuntimeGraph *rt) {
         bool startAsHold = (ev.holdStart != 0U);
         if (startAsHold && rt->holdVoiceIndex >= 0) {
             stopVoice(ctx, rt, (uint32_t)rt->holdVoiceIndex);
+        }
+        if (isMidi) {
+            for (uint32_t vi = 0; vi < kMaxSoundboardVoices; ++vi) {
+                const auto &existing = rt->soundboardVoices[vi];
+                if (!existing.active || !existing.isMidi) continue;
+                const bool sameFixed = !followActive && !existing.followActive &&
+                    strcmp(existing.targetId, ev.targetId) == 0;
+                const bool sameFollow = followActive && existing.followActive;
+                if (sameFixed || sameFollow) {
+                    stopVoice(ctx, rt, vi);
+                }
+            }
         }
 
         int voiceIndex = pickVoiceForStart(rt, startAsHold);
@@ -1437,16 +1601,28 @@ static void consumeSoundboardTriggers(AudioContext *ctx, RuntimeGraph *rt) {
 
         stopVoice(ctx, rt, (uint32_t)voiceIndex);
         RuntimeGraph::SoundboardVoice &voice = rt->soundboardVoices[(uint32_t)voiceIndex];
+        voice = {};
         voice.active = 1U;
         voice.hold = startAsHold ? 1U : 0U;
         voice.slotIndex = ev.slotIndex;
         voice.channels = clip.channels;
+        voice.isMidi = isMidi ? 1U : 0U;
+        voice.followActive = followActive ? 1U : 0U;
+        voice.useSampler = useSampler ? 1U : 0U;
+        voice.ownerMidiVoice = -1;
         voice.frames = clip.frames;
         voice.sampleRate = clip.sampleRate;
         voice.pos = 0U;
+        voice.eventCursor = 0U;
+        voice.channelMask = 0U;
         voice.frac = 0.0f;
         voice.pitchRatio = audiox::processing::clampPitchRatio(ev.pitchRatio);
         voice.startedAtBlock = rt->blocksProcessed;
+        if (isMidi && ev.targetId[0]) {
+            const size_t n = strnlen(ev.targetId, sizeof(voice.targetId) - 1);
+            memcpy(voice.targetId, ev.targetId, n);
+            voice.targetId[n] = '\0';
+        }
         ctx->publishScriptSoundEvent(ctx->sfxSlots[voice.slotIndex].name, true);
 
         if (startAsHold) {
@@ -1455,6 +1631,67 @@ static void consumeSoundboardTriggers(AudioContext *ctx, RuntimeGraph *rt) {
     }
 
     ctx->sfxQueueRead.store(read, std::memory_order_release);
+}
+
+static bool advanceMidiSoundboardVoices(AudioContext *ctx, RuntimeGraph *rt) {
+    if (!ctx || !rt) return false;
+    bool active = false;
+    for (uint32_t voiceIndex = 0; voiceIndex < kMaxSoundboardVoices; ++voiceIndex) {
+        RuntimeGraph::SoundboardVoice &voice = rt->soundboardVoices[voiceIndex];
+        if (!voice.active || !voice.isMidi) continue;
+        if (voice.followActive) {
+            const bool wantSampler = (rt->activeInstrumentId[0] == '\0');
+            if (wantSampler) {
+                if (!voice.useSampler) {
+                    if (voice.targetId[0]) releaseMidiVoiceTarget(rt, voice);
+                    voice.useSampler = 1U;
+                    voice.targetId[0] = '\0';
+                    voice.channelMask = 0U;
+                }
+            } else if (voice.useSampler || strcmp(voice.targetId, rt->activeInstrumentId) != 0) {
+                if (voice.useSampler) {
+                    stopOwnedSamplerVoices(ctx, rt, voiceIndex);
+                } else if (voice.targetId[0]) {
+                    releaseMidiVoiceTarget(rt, voice);
+                }
+                voice.useSampler = 0U;
+                const size_t n = strnlen(rt->activeInstrumentId, sizeof(voice.targetId) - 1);
+                memcpy(voice.targetId, rt->activeInstrumentId, n);
+                voice.targetId[n] = '\0';
+                voice.channelMask = 0U;
+            }
+        }
+        if (voice.slotIndex >= AUDIO_SFX_SLOT_COUNT || (!voice.useSampler && !voice.targetId[0])) {
+            stopVoice(ctx, rt, voiceIndex);
+            continue;
+        }
+        const AudioSfxClipSlot &clip = ctx->sfxSlots[voice.slotIndex];
+        if (!clip.loaded || !clip.isMidi || !clip.pcm || clip.eventCount == 0U) {
+            stopVoice(ctx, rt, voiceIndex);
+            continue;
+        }
+        const auto *events = reinterpret_cast<const AudioMidiClipEvent *>(clip.pcm);
+        const uint32_t blockEnd = (voice.pos <= UINT32_MAX - BUFFER_FRAMES) ? (voice.pos + BUFFER_FRAMES) : UINT32_MAX;
+        while (voice.eventCursor < clip.eventCount && events[voice.eventCursor].frame < blockEnd) {
+            const AudioMidiClipEvent &ev = events[voice.eventCursor++];
+            if (voice.useSampler) {
+                if ((ev.status & 0xF0U) == 0x90U && ev.data1 > 0U) {
+                    const int semitones = static_cast<int>(ev.data0) - static_cast<int>(rt->samplerRootNote);
+                    const float pitchRatio = audiox::processing::semitoneToPitchRatio(semitones);
+                    startSamplerNoteVoice(ctx, rt, rt->samplerSlotIndex, pitchRatio, voiceIndex);
+                }
+            } else {
+                voice.channelMask |= static_cast<uint16_t>(1U << (ev.status & 0x0FU));
+                (void)dispatchMidiToGraph(rt, ev.status, ev.data0, ev.data1, voice.targetId, false);
+            }
+        }
+        voice.pos = blockEnd;
+        active = true;
+        if (voice.eventCursor >= clip.eventCount && voice.pos >= voice.frames) {
+            stopVoice(ctx, rt, voiceIndex);
+        }
+    }
+    return active;
 }
 
 static bool consumeMidiEvents(AudioContext *ctx, RuntimeGraph *rt) {
@@ -1470,47 +1707,7 @@ static bool consumeMidiEvents(AudioContext *ctx, RuntimeGraph *rt) {
     while (read != write) {
         const AudioMidiEvent ev = ctx->midiQueue[read % AudioContext::kMidiQueueCap];
         ++read;
-        const bool isAllNotesOff = (ev.status & 0xF0u) == 0xB0u && (ev.data0 == 120u || ev.data0 == 123u);
-        for (uint16_t node = 0; node < rt->snapshot.thingCount; ++node) {
-            if (rt->nodeKind[node] != NODE_EFFECT) {
-                continue;
-            }
-            const char *id = rt->snapshot.things[node].id;
-            if (ev.targetId[0] && strcmp(id, ev.targetId) != 0) {
-                continue;
-            }
-            const auto &params = rt->effectParamsCache[node];
-            if (!params.enabled && !isAllNotesOff) {
-                continue;
-            }
-            if (!ev.targetId[0] && params.midiHook == audiox::effects::MIDI_HOOK_OFF) {
-                continue;
-            }
-            if (params.enabled) {
-                for (uint8_t ch = 0; ch < 2 && ch < rt->snapshot.things[node].outputs; ++ch) {
-                    audiox::effects::prepareSlotAudio(id, ch, params);
-                }
-            }
-            if (audiox::plugin::isPluginType(params.type)) {
-                if (params.pluginHost && params.pluginHost->supportsMidi()) {
-                    params.pluginHost->enqueueMidi(ev.status, ev.data0, ev.data1);
-                    rt->silentEffectChannels[node] = 0;
-                    delivered = true;
-                }
-            } else if (params.type == audiox::effects::EFFECT_HARP) {
-                auto *state = static_cast<audiox::effects::HarpState *>(
-                    audiox::effects::compiledStateFor(id, 0, params.type, true));
-                audiox::effects::harpMidiEvent(state, ev.status, ev.data0, ev.data1);
-                rt->silentEffectChannels[node] = 0;
-                delivered = true;
-            } else if (params.type == audiox::effects::EFFECT_PIANO) {
-                auto *state = static_cast<audiox::effects::PianoState *>(
-                    audiox::effects::compiledStateFor(id, 0, params.type, true));
-                audiox::effects::pianoMidiEvent(state, ev.status, ev.data0, ev.data1);
-                rt->silentEffectChannels[node] = 0;
-                delivered = true;
-            }
-        }
+        delivered |= dispatchMidiToGraph(rt, ev.status, ev.data0, ev.data1, ev.targetId, true);
     }
     ctx->midiQueueRead.store(read, std::memory_order_release);
     return delivered;
@@ -2011,7 +2208,7 @@ static void renderSourceNode(AudioContext *ctx,
 
             for (uint32_t voiceIndex = 0; voiceIndex < kMaxSoundboardVoices; ++voiceIndex) {
                 RuntimeGraph::SoundboardVoice &voice = rt->soundboardVoices[voiceIndex];
-                if (!voice.active) {
+                if (!voice.active || voice.isMidi) {
                     continue;
                 }
 
@@ -2020,13 +2217,13 @@ static void renderSourceNode(AudioContext *ctx,
                     voice.sampleRate == 0U ||
                     (voice.channels != 1U && voice.channels != 2U) ||
                     voice.pos >= voice.frames) {
-                    stopVoice(ctx, rt, voiceIndex);
+                    stopVoiceCore(ctx, rt, voiceIndex);
                     continue;
                 }
 
                 const AudioSfxClipSlot &clip = ctx->sfxSlots[voice.slotIndex];
                 if (!clip.loaded || !clip.pcm) {
-                    stopVoice(ctx, rt, voiceIndex);
+                    stopVoiceCore(ctx, rt, voiceIndex);
                     continue;
                 }
                 uint32_t posA = voice.pos;
@@ -2045,7 +2242,7 @@ static void renderSourceNode(AudioContext *ctx,
                 }
 
                 if (voice.pos >= voice.frames) {
-                    stopVoice(ctx, rt, voiceIndex);
+                    stopVoiceCore(ctx, rt, voiceIndex);
                 }
             }
 
@@ -2517,10 +2714,22 @@ static void wakeAudio(RuntimeGraph *rt, uint64_t nowMs) {
 
 static bool updateIdleControls(AudioContext *ctx, RuntimeGraph *rt) {
     const uint32_t effectSeq = ctx->effectStatesSeq.load(std::memory_order_acquire);
+    const uint32_t activeInstrumentSeq = ctx->activeInstrumentSeq.load(std::memory_order_acquire);
     const float captureGain = ctx->gadgetVolume.captureGain.load(std::memory_order_relaxed);
     const float playbackGain = ctx->gadgetVolume.playbackGain.load(std::memory_order_relaxed);
     bool changed = !rt->idleControlsKnown || effectSeq != rt->idleEffectSeq ||
+        activeInstrumentSeq != rt->idleActiveInstrumentSeq ||
         captureGain != rt->idleCaptureGain || playbackGain != rt->idlePlaybackGain;
+    if (!rt->idleControlsKnown || activeInstrumentSeq != rt->idleActiveInstrumentSeq) {
+        {
+            std::lock_guard<std::mutex> lock(ctx->soundSynthsMutex);
+            snprintf(rt->activeInstrumentId, sizeof(rt->activeInstrumentId), "%s",
+                     ctx->activeInstrumentTarget.c_str());
+        }
+        rt->samplerSlotIndex = ctx->samplerSlotIndex.load(std::memory_order_acquire);
+        rt->samplerRootNote = ctx->samplerRootNote.load(std::memory_order_acquire);
+        rt->idleActiveInstrumentSeq = activeInstrumentSeq;
+    }
     for (uint16_t node = 0; node < rt->snapshot.thingCount; ++node) {
         const float gain = ctx->nodeGainAtomics[node].load(std::memory_order_relaxed);
         changed |= gain != rt->idleNodeGains[node];
@@ -2622,11 +2831,12 @@ static void processGraphBlock(AudioContext *ctx, RuntimeGraph *rt, AlsaCaptureBa
     serviceCaptureIo(captureBackend);
     const bool controlsChanged = updateIdleControls(ctx, rt);
     const bool midiTriggered = consumeMidiEvents(ctx, rt);
+    const bool midiVoiceTriggered = advanceMidiSoundboardVoices(ctx, rt);
     for (uint16_t i = 0; i < rt->sourceNodeCount; ++i) {
         renderSourceNode(ctx, rt, captureBackend, rt->sourceNodes[i]);
     }
 
-    if (controlsChanged || triggered || midiTriggered) {
+    if (controlsChanged || triggered || midiTriggered || midiVoiceTriggered) {
         wakeAudio(rt, nowMs);
     } else if (idleSourcesActive(rt)) {
         wakeAudio(rt, nowMs);

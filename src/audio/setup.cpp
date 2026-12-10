@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "config/context.hpp"
+#include "midi/context.hpp"
 
 namespace {
 
@@ -47,11 +48,74 @@ static void clearSfxSlot(AudioSfxClipSlot *slot) {
         slot->pcm = nullptr;
     }
     slot->loaded = 0;
+    slot->isMidi = 0;
     slot->name[0] = '\0';
     slot->frames = 0;
     slot->sampleRate = 0;
     slot->channels = 0;
     slot->sampleCount = 0;
+    slot->eventCount = 0;
+}
+
+static int loadMidiClipFile(const char *path, const char *name, AudioSfxClipSlot *slot) {
+    if (!path || !name || !slot || !name[0]) {
+        return RET_ERR;
+    }
+
+    clearSfxSlot(slot);
+
+    FILE *fp = fopen(path, "rb");
+    if (!fp) {
+        return RET_WARN;
+    }
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        return RET_ERR;
+    }
+    const long rawSize = ftell(fp);
+    if (rawSize <= 0 || static_cast<size_t>(rawSize) > AUDIO_MIDI_CLIP_MAX_BYTES ||
+        fseek(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
+        return RET_ERR;
+    }
+    std::vector<uint8_t> raw(static_cast<size_t>(rawSize));
+    if (fread(raw.data(), 1, raw.size(), fp) != raw.size()) {
+        fclose(fp);
+        return RET_ERR;
+    }
+    fclose(fp);
+
+    std::vector<AudioMidiClipEvent> events;
+    uint32_t durationFrames = 0;
+    char err[128]{};
+    if (parseStandardMidiFile(raw.data(), raw.size(), SAMPLE_RATE, &events,
+                              &durationFrames, err, sizeof(err)) != RET_OK ||
+        events.empty() || events.size() > AUDIO_MIDI_CLIP_MAX_EVENTS) {
+        if (err[0]) {
+            printf("[AUDIO] [WARN] invalid MIDI soundboard %s: %s\n", name, err);
+        }
+        return RET_ERR;
+    }
+
+    const size_t bytesNeeded = events.size() * sizeof(AudioMidiClipEvent);
+    int16_t *storage = static_cast<int16_t *>(malloc(bytesNeeded));
+    if (!storage) {
+        return RET_ERR;
+    }
+    memcpy(storage, events.data(), bytesNeeded);
+
+    slot->loaded = 1U;
+    slot->isMidi = 1U;
+    size_t n = strnlen(name, sizeof(slot->name) - 1);
+    memcpy(slot->name, name, n);
+    slot->name[n] = '\0';
+    slot->frames = durationFrames;
+    slot->channels = 0U;
+    slot->sampleRate = SAMPLE_RATE;
+    slot->eventCount = static_cast<uint32_t>(events.size());
+    slot->sampleCount = static_cast<uint32_t>(bytesNeeded / sizeof(int16_t));
+    slot->pcm = storage;
+    return RET_OK;
 }
 
 static int loadPcm16WavFile(const char *path, const char *name, AudioSfxClipSlot *slot) {
@@ -214,7 +278,12 @@ static int findLoadedSfxSlot(const AudioContext *ctx, const char *basename) {
     return -1;
 }
 
-static int enqueueSfxEvent(AudioContext *ctx, uint8_t slotIndex, int holdStart, float pitchRatio) {
+static int enqueueSfxEvent(AudioContext *ctx,
+                           uint8_t slotIndex,
+                           int holdStart,
+                           float pitchRatio,
+                           const char *targetId = nullptr,
+                           bool followActive = false) {
     if (!ctx || slotIndex >= AUDIO_SFX_SLOT_COUNT) {
         return RET_ERR;
     }
@@ -228,9 +297,16 @@ static int enqueueSfxEvent(AudioContext *ctx, uint8_t slotIndex, int holdStart, 
     }
 
     uint32_t idx = write % AUDIO_SFX_QUEUE_CAP;
+    ctx->sfxQueue[idx] = {};
     ctx->sfxQueue[idx].slotIndex = slotIndex;
     ctx->sfxQueue[idx].holdStart = holdStart ? 1U : 0U;
+    ctx->sfxQueue[idx].followActive = followActive ? 1U : 0U;
     ctx->sfxQueue[idx].pitchRatio = pitchRatio;
+    if (targetId && targetId[0]) {
+        const size_t n = strnlen(targetId, sizeof(ctx->sfxQueue[idx].targetId) - 1);
+        memcpy(ctx->sfxQueue[idx].targetId, targetId, n);
+        ctx->sfxQueue[idx].targetId[n] = '\0';
+    }
     ctx->sfxQueueWrite.store(write + 1U, std::memory_order_release);
     return RET_OK;
 }
@@ -249,11 +325,14 @@ static int queueSfxByPath(AudioContext *ctx, const char *sfxPath, int holdStart,
     }
 
     int slotIndex = -1;
+    uint8_t slotIsMidi = 0;
     {
         std::lock_guard<std::mutex> lock(ctx->sfxBankMutex);
         slotIndex = findLoadedSfxSlot(ctx, basename);
-        if (slotIndex >= 0)
+        if (slotIndex >= 0) {
+            slotIsMidi = ctx->sfxSlots[slotIndex].isMidi;
             ctx->sfxSlotRefs[(uint32_t)slotIndex].fetch_add(1U, std::memory_order_acq_rel);
+        }
     }
 
     if (slotIndex < 0) {
@@ -271,7 +350,24 @@ static int queueSfxByPath(AudioContext *ctx, const char *sfxPath, int holdStart,
             printf("[AUDIO] [WARN] SFX not preloaded: %s\n", basename);
             return RET_WARN;
         }
+        slotIsMidi = ctx->sfxSlots[slotIndex].isMidi;
         ctx->sfxSlotRefs[(uint32_t)slotIndex].fetch_add(1U, std::memory_order_acq_rel);
+    }
+
+    char targetId[64]{};
+    bool followActive = false;
+    bool useSampler = false;
+    if (slotIsMidi) {
+        bool targetEnabled = false;
+        if (!ctx->resolveMidiSoundTarget(sfxPath, targetId, sizeof(targetId), &targetEnabled,
+                                         &followActive, &useSampler)) {
+            printf("[AUDIO] [WARN] MIDI soundboard %s has no synth effect or sampler WAV available\n", basename);
+            ctx->sfxSlotRefs[(uint32_t)slotIndex].fetch_sub(1U, std::memory_order_acq_rel);
+            return RET_WARN;
+        }
+        if (!useSampler && targetId[0] && !targetEnabled) {
+            (void)ctx->setEffectEnabled(targetId, 1U);
+        }
     }
 
     {
@@ -282,7 +378,7 @@ static int queueSfxByPath(AudioContext *ctx, const char *sfxPath, int holdStart,
     }
     ctx->sfxTriggerSeq.fetch_add(1U, std::memory_order_release);
 
-    int queueRc = enqueueSfxEvent(ctx, (uint8_t)slotIndex, holdStart, pitchRatio);
+    int queueRc = enqueueSfxEvent(ctx, (uint8_t)slotIndex, holdStart, pitchRatio, targetId, followActive);
     if (queueRc != RET_OK) {
         ctx->sfxSlotRefs[(uint32_t)slotIndex].fetch_sub(1U, std::memory_order_acq_rel);
         if (queueRc == RET_WARN) {
@@ -418,7 +514,9 @@ int AudioContext::reloadSfxBank() {
         }
 
         size_t len = strlen(name);
-        if (len < 5 || strcmp(name + (len - 4), ".wav") != 0) {
+        const bool isWav = len >= 5 && strcasecmp(name + (len - 4), ".wav") == 0;
+        const bool isMidi = isMidiSoundFilename(name);
+        if (!isWav && !isMidi) {
             continue;
         }
 
@@ -453,7 +551,8 @@ int AudioContext::reloadSfxBank() {
         }
 
         AudioSfxClipSlot loaded = {};
-        int loadRc = loadPcm16WavFile(path, name, &loaded);
+        int loadRc = isMidi ? loadMidiClipFile(path, name, &loaded)
+                            : loadPcm16WavFile(path, name, &loaded);
         if (loadRc != RET_OK) {
             clearSfxSlot(&loaded);
             if (loadRc == RET_WARN) {
@@ -484,6 +583,27 @@ int AudioContext::reloadSfxBank() {
         clearSfxSlot(&sfxSlots[i]);
     }
 
+    int16_t picked = -1;
+    std::string selectedName;
+    {
+        std::lock_guard<std::mutex> synthsLock(soundSynthsMutex);
+        selectedName = samplerSelectedName;
+    }
+    if (!selectedName.empty()) {
+        int slot = findLoadedSfxSlot(this, selectedName.c_str());
+        if (slot >= 0 && !sfxSlots[slot].isMidi) picked = static_cast<int16_t>(slot);
+    }
+    if (picked < 0) {
+        for (uint32_t i = 0; i < AUDIO_SFX_SLOT_COUNT; ++i) {
+            if (sfxSlots[i].loaded && !sfxSlots[i].isMidi) {
+                picked = static_cast<int16_t>(i);
+                break;
+            }
+        }
+    }
+    samplerSlotIndex.store(picked, std::memory_order_release);
+    activeInstrumentSeq.fetch_add(1U, std::memory_order_release);
+
     return rcOverall;
 }
 
@@ -504,6 +624,134 @@ void AudioContext::stopHeldSfx() {
 
 void AudioContext::stopAllSfx() {
     pendingSfxStopAll.fetch_add(1U, std::memory_order_relaxed);
+}
+
+void AudioContext::syncSoundSynths(const MidiMapData &map) {
+    std::lock_guard<std::mutex> lock(soundSynthsMutex);
+    soundSynthLinks.clear();
+    uint32_t count = map.soundSynthCount;
+    if (count > MIDI_SOUND_SYNTHS_MAX) count = MIDI_SOUND_SYNTHS_MAX;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (map.soundSynths[i].sfxPath[0] && map.soundSynths[i].effectId[0]) {
+            soundSynthLinks[map.soundSynths[i].sfxPath] = map.soundSynths[i].effectId;
+        }
+    }
+}
+
+void AudioContext::setActiveInstrumentTarget(const char *effectId) {
+    {
+        std::lock_guard<std::mutex> lock(soundSynthsMutex);
+        activeInstrumentTarget = (effectId && effectId[0]) ? effectId : "";
+    }
+    activeInstrumentSeq.fetch_add(1U, std::memory_order_release);
+}
+
+void AudioContext::setSamplerSelection(const char *sfxBasename, uint8_t rootNote) {
+    const char *raw = (sfxBasename && sfxBasename[0]) ? sfxBasename : "";
+    if (strncmp(raw, SFX_ROOT_DIR "/", strlen(SFX_ROOT_DIR) + 1) == 0) {
+        raw += strlen(SFX_ROOT_DIR) + 1;
+    } else if (const char *slash = strrchr(raw, '/')) {
+        raw = slash + 1;
+    }
+    {
+        std::lock_guard<std::mutex> bankLock(sfxBankMutex);
+        {
+            std::lock_guard<std::mutex> synthsLock(soundSynthsMutex);
+            samplerSelectedName = raw;
+        }
+        int16_t picked = -1;
+        if (raw[0]) {
+            int slot = findLoadedSfxSlot(this, raw);
+            if (slot >= 0 && !sfxSlots[slot].isMidi) picked = static_cast<int16_t>(slot);
+        }
+        if (picked < 0) {
+            for (uint32_t i = 0; i < AUDIO_SFX_SLOT_COUNT; ++i) {
+                if (sfxSlots[i].loaded && !sfxSlots[i].isMidi) {
+                    picked = static_cast<int16_t>(i);
+                    break;
+                }
+            }
+        }
+        samplerSlotIndex.store(picked, std::memory_order_release);
+    }
+    samplerRootNote.store(rootNote, std::memory_order_release);
+    activeInstrumentSeq.fetch_add(1U, std::memory_order_release);
+}
+
+bool AudioContext::resolveMidiSoundTarget(const char *sfxPath,
+                                          char *outEffectId,
+                                          size_t outSz,
+                                          bool *outEnabled,
+                                          bool *outFollowActive,
+                                          bool *outUseSampler) const {
+    if (outEffectId && outSz > 0) outEffectId[0] = '\0';
+    if (outEnabled) *outEnabled = false;
+    if (outFollowActive) *outFollowActive = false;
+    if (outUseSampler) *outUseSampler = false;
+    if (!sfxPath || !sfxPath[0]) return false;
+
+    const char *base = sfxPath;
+    if (strncmp(sfxPath, SFX_ROOT_DIR "/", strlen(SFX_ROOT_DIR) + 1) == 0) {
+        base = sfxPath + strlen(SFX_ROOT_DIR) + 1;
+    } else if (const char *slash = strrchr(sfxPath, '/')) {
+        base = slash + 1;
+    }
+    if (!base[0]) return false;
+
+    std::string effectId;
+    {
+        std::lock_guard<std::mutex> lock(soundSynthsMutex);
+        auto it = soundSynthLinks.find(base);
+        if (it != soundSynthLinks.end()) effectId = it->second;
+    }
+    if (effectId.empty() && app && app->config) {
+        const MidiMapData map = app->config->readMidiMapFile();
+        uint32_t count = map.soundSynthCount;
+        if (count > MIDI_SOUND_SYNTHS_MAX) count = MIDI_SOUND_SYNTHS_MAX;
+        for (uint32_t i = 0; i < count; ++i) {
+            if (strcmp(map.soundSynths[i].sfxPath, base) == 0 && map.soundSynths[i].effectId[0]) {
+                effectId = map.soundSynths[i].effectId;
+                break;
+            }
+        }
+    }
+
+    if (!effectId.empty()) {
+        audiox::effects::SlotParams params = {};
+        if (getEffectParams(effectId.c_str(), &params) != RET_OK ||
+            !audiox::effects::isMidiCapableSlot(params)) {
+            return false;
+        }
+        if (outEffectId && outSz > 0) snprintf(outEffectId, outSz, "%s", effectId.c_str());
+        if (outEnabled) *outEnabled = params.enabled != 0U;
+        return true;
+    }
+
+    if (outFollowActive) *outFollowActive = true;
+
+    std::string active;
+    {
+        std::lock_guard<std::mutex> lock(soundSynthsMutex);
+        active = activeInstrumentTarget;
+    }
+    if (active.empty() && app && app->midi && app->midi->activeInstrumentId[0]) {
+        active = app->midi->activeInstrumentId;
+    }
+    if (!active.empty()) {
+        audiox::effects::SlotParams params = {};
+        if (getEffectParams(active.c_str(), &params) == RET_OK &&
+            audiox::effects::isMidiCapableSlot(params)) {
+            if (outEffectId && outSz > 0) snprintf(outEffectId, outSz, "%s", active.c_str());
+            if (outEnabled) *outEnabled = params.enabled != 0U;
+            return true;
+        }
+    }
+
+    if (samplerSlotIndex.load(std::memory_order_acquire) >= 0) {
+        if (outUseSampler) *outUseSampler = true;
+        return true;
+    }
+    return false;
 }
 
 void AudioContext::setSoundboardMode(uint8_t mode) {
@@ -761,6 +1009,7 @@ void AudioContext::loadEffectsFromConfig() {
         nextEffectId = 1;
     }
 
+    syncSoundSynths(data);
     effectStatesSeq.fetch_add(1U, std::memory_order_release);
 }
 

@@ -2766,6 +2766,145 @@ int main() {
         assert(unlink("config/volumes.txt") == 0);
     }
 
+    // MIDI soundboard upload, synth linking, trigger validation, and deletion cleanup.
+    {
+        Audiox sbApp;
+        ConfigStore sbConfig(&sbApp);
+        AudioContext sbAudio(&sbApp);
+        MidiContext sbMidi(&sbApp);
+        HttpServer sbHttp(&sbApp);
+
+        // Minimal SMF Format 0 file: MThd (len=6, fmt=0, tracks=1, ppqn=480) + MTrk with Tempo 500000 + NoteOn A4 + NoteOff A4 + EOT.
+        const uint8_t validMidi[] = {
+            'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0,
+            'M', 'T', 'r', 'k', 0, 0, 0, 20,
+            0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20,
+            0x00, 0x90, 69, 100,
+            0x83, 0x60, 0x80, 69, 0,
+            0x00, 0xFF, 0x2F, 0x00
+        };
+        std::vector<AudioMidiClipEvent> parsed;
+        uint32_t durFrames = 0;
+        assert(parseStandardMidiFile(validMidi, sizeof(validMidi), SAMPLE_RATE, &parsed, &durFrames) == RET_OK);
+        assert(parsed.size() == 2 && durFrames > 0);
+        assert(parsed[0].status == 0x90 && parsed[0].data0 == 69 && parsed[0].data1 == 100 && parsed[0].frame == 0);
+        assert(parsed[1].status == 0x80 && parsed[1].data0 == 69);
+
+        const uint8_t badMidi[] = {'B', 'A', 'D', '!', 0, 0, 0, 0};
+        assert(parseStandardMidiFile(badMidi, sizeof(badMidi), SAMPLE_RATE, &parsed, &durFrames) == RET_ERR);
+
+        auto sendReq = [&](const char *method, const char *path, const void *body = nullptr, size_t len = 0) {
+            int socks[2];
+            assert(socketpair(AF_UNIX, SOCK_STREAM, 0, socks) == 0);
+            if (strcmp(method, "PUT") == 0 && strncmp(path, "/api/rootfs/", 12) == 0) {
+                assert(handleApiPutRootfs(&sbHttp, socks[0], path, static_cast<const char *>(body), len) == 0);
+            } else if (strcmp(method, "DELETE") == 0) {
+                assert(handleApiDeleteRootfs(&sbHttp, socks[0], path) == 0);
+            } else if (strcmp(path, HTTP_SOUNDBOARD_SYNTHS_PATH) == 0) {
+                assert(handleSoundboardSynths(&sbHttp, socks[0], method, path) == 0);
+            } else if (strcmp(path, HTTP_SOUNDBOARD_SYNTH_SET_PATH) == 0) {
+                assert(handleSoundboardSynthSet(&sbHttp, socks[0], method, path, static_cast<const char *>(body), len) == 0);
+            } else if (strncmp(path, HTTP_SOUNDBOARD_TRIGGER_PREFIX, strlen(HTTP_SOUNDBOARD_TRIGGER_PREFIX)) == 0) {
+                assert(handleSoundboardTrigger(&sbHttp, socks[0], method, path, HTTP_SOUNDBOARD_TRIGGER_PREFIX, 0) == 0);
+            } else {
+                assert(false);
+            }
+            assert(shutdown(socks[0], SHUT_WR) == 0);
+            std::string reply;
+            char buf[2048];
+            ssize_t n;
+            while ((n = read(socks[1], buf, sizeof(buf))) > 0) reply.append(buf, n);
+            close(socks[0]);
+            close(socks[1]);
+            return reply;
+        };
+
+        // Storing a valid .mid file makes it appear in listSoundboardFiles and load into sfxSlots.
+        assert(sendReq("PUT", "/api/rootfs/sfx/melody.mid", validMidi, sizeof(validMidi)).find("200 OK") != std::string::npos);
+        assert(access("sfx/melody.mid", F_OK) == 0);
+        assert(sbAudio.reloadSfxBank() == RET_OK);
+
+        char sbFiles[SOUNDBOARD_ORDER_MAX][MIDI_SFX_PATH_MAX]{};
+        uint32_t sbCount = 0;
+        assert(sbConfig.listSoundboardFiles(sbFiles, SOUNDBOARD_ORDER_MAX, &sbCount) == RET_OK);
+        bool sawMelody = false;
+        for (uint32_t i = 0; i < sbCount; ++i) {
+            if (strcmp(sbFiles[i], "melody.mid") == 0) sawMelody = true;
+        }
+        assert(sawMelody);
+
+        // Unlinked trigger fails with 409 Conflict when neither an active instrument nor a sampler WAV exists.
+        sbAudio.samplerSlotIndex.store(-1, std::memory_order_release);
+        assert(sendReq("POST", "/api/soundboard/trigger/melody.mid").find("409 Conflict") != std::string::npos);
+
+        // With a loaded WAV sample and no active instrument, unlinked MIDI plays via the sampler.
+        free(sbAudio.sfxSlots[0].pcm);
+        sbAudio.sfxSlots[0] = {};
+        sbAudio.sfxSlots[0].loaded = 1;
+        sbAudio.sfxSlots[0].isMidi = 0;
+        strcpy(sbAudio.sfxSlots[0].name, "sample.wav");
+        sbAudio.sfxSlots[0].channels = 1;
+        sbAudio.sfxSlots[0].frames = 8;
+        sbAudio.sfxSlots[0].sampleRate = SAMPLE_RATE;
+        sbAudio.sfxSlots[0].sampleCount = 8;
+        sbAudio.sfxSlots[0].pcm = static_cast<int16_t *>(calloc(8, sizeof(int16_t)));
+        sbAudio.samplerSlotIndex.store(0, std::memory_order_release);
+        bool follow = false, samplerFallback = false;
+        char resolved[64]{};
+        assert(sbAudio.resolveMidiSoundTarget("melody.mid", resolved, sizeof(resolved), nullptr, &follow, &samplerFallback));
+        assert(follow && samplerFallback && !resolved[0]);
+        assert(sendReq("POST", "/api/soundboard/trigger/melody.mid").find("200 OK") != std::string::npos);
+        const AudioSfxTriggerEvent &samplerEv = sbAudio.sfxQueue[(sbAudio.sfxQueueWrite.load() - 1) % AUDIO_SFX_QUEUE_CAP];
+        assert(samplerEv.followActive == 1U && !samplerEv.targetId[0]);
+
+        // Create a non-MIDI effect (gain) and MIDI synth effects (piano, harp).
+        char gainId[64]{}, pianoId[64]{}, harpId[64]{};
+        assert(sbAudio.createEffect("gain", gainId, sizeof(gainId)) == RET_OK);
+        assert(sbAudio.createEffect("piano", pianoId, sizeof(pianoId)) == RET_OK);
+        assert(sbAudio.createEffect("harp", harpId, sizeof(harpId)) == RET_OK);
+        (void)sbAudio.setEffectEnabled(pianoId, 0U);
+        (void)sbAudio.setEffectEnabled(harpId, 0U);
+
+        // When unlinked and an active instrument is selected, trigger plays via activeInstrumentId and follows it.
+        sbMidi.setActiveInstrument(harpId);
+        assert(sbAudio.resolveMidiSoundTarget("melody.mid", resolved, sizeof(resolved), nullptr, &follow, &samplerFallback));
+        assert(follow && !samplerFallback && strcmp(resolved, harpId) == 0);
+        assert(sendReq("POST", "/api/soundboard/trigger/melody.mid").find("200 OK") != std::string::npos);
+        const AudioSfxTriggerEvent &harpEv = sbAudio.sfxQueue[(sbAudio.sfxQueueWrite.load() - 1) % AUDIO_SFX_QUEUE_CAP];
+        assert(harpEv.followActive == 1U && strcmp(harpEv.targetId, harpId) == 0);
+        audiox::effects::SlotParams harpAfter = {};
+        assert(sbAudio.getEffectParams(harpId, &harpAfter) == RET_OK && harpAfter.enabled == 1U);
+
+        // Reject linking to a non-MIDI effect.
+        const std::string badLink = std::string("sfx=melody.mid&effect_id=") + gainId;
+        assert(sendReq("POST", "/api/soundboard/synth/set", badLink.data(), badLink.size()).find("409 Conflict") != std::string::npos);
+
+        // Explicit link overrides the active instrument, and unlinking returns to the active instrument.
+        const std::string goodLink = std::string("sfx=melody.mid&effect_id=") + pianoId;
+        assert(sendReq("POST", "/api/soundboard/synth/set", goodLink.data(), goodLink.size()).find("200 OK") != std::string::npos);
+        assert(sbAudio.resolveMidiSoundTarget("melody.mid", resolved, sizeof(resolved)) && strcmp(resolved, pianoId) == 0);
+        const std::string synthsJson = sendReq("GET", "/api/soundboard/synths");
+        assert(synthsJson.find("200 OK") != std::string::npos && synthsJson.find("melody.mid") != std::string::npos && synthsJson.find(pianoId) != std::string::npos);
+        const MidiMapData persisted = sbConfig.readMidiMapFile();
+        assert(persisted.soundSynthCount == 1 && strcmp(persisted.soundSynths[0].sfxPath, "melody.mid") == 0 && strcmp(persisted.soundSynths[0].effectId, pianoId) == 0);
+
+        const uint32_t beforeTrig = sbAudio.sfxTriggerSeq.load();
+        assert(sendReq("POST", "/api/soundboard/trigger/melody.mid").find("200 OK") != std::string::npos);
+        assert(sbAudio.sfxTriggerSeq.load() == beforeTrig + 1);
+        audiox::effects::SlotParams pianoAfter = {};
+        assert(sbAudio.getEffectParams(pianoId, &pianoAfter) == RET_OK && pianoAfter.enabled == 1U);
+
+        const std::string clearLink = "sfx=melody.mid&effect_id=";
+        assert(sendReq("POST", "/api/soundboard/synth/set", clearLink.data(), clearLink.size()).find("200 OK") != std::string::npos);
+        assert(sbAudio.resolveMidiSoundTarget("melody.mid", resolved, sizeof(resolved)) && strcmp(resolved, harpId) == 0);
+        assert(sendReq("POST", "/api/soundboard/synth/set", goodLink.data(), goodLink.size()).find("200 OK") != std::string::npos);
+
+        // Deleting melody.mid purges sound_synth entry.
+        assert(sendReq("DELETE", "/api/rootfs/sfx/melody.mid").find("200 OK") != std::string::npos);
+        const MidiMapData afterDel = sbConfig.readMidiMapFile();
+        assert(afterDel.soundSynthCount == 0);
+    }
+
     {
         const std::string futureConfig = "config_version=2\nusb_sample_rate=96000\n";
         FILE *future = fopen("config/config.txt", "w");

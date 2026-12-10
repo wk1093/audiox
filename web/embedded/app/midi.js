@@ -404,7 +404,9 @@ document.getElementById('sampler-instrument-select')?.addEventListener('change',
       return;
     }
     const data = JSON.parse(txt);
-    setStatus(data.active_instrument ? `Keyboard switched to ${data.active_instrument}` : 'Keyboard switched to Soundboard Sampler', 'ok');
+    state.activeInstrument = String(data.active_instrument || '');
+    setStatus(state.activeInstrument ? `Keyboard switched to ${state.activeInstrument}` : 'Keyboard switched to Soundboard Sampler', 'ok');
+    if (typeof renderSoundboardGrid === 'function') renderSoundboardGrid();
     if (typeof effectsManager?.loadEffects === 'function') await effectsManager.loadEffects();
   } catch (err) {
     setStatus(`instrument switch error: ${err}`, 'warn');

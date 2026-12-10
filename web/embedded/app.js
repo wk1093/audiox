@@ -202,6 +202,9 @@ function setActiveTab(tab) {
   } else {
     stopMeterPolling();
   }
+  if (tab === 'soundboard') {
+    loadSoundboardSynths();
+  }
   if (tab === 'bluetooth') {
     loadBluetoothDevices();
   }
@@ -276,6 +279,7 @@ async function initializeGraphFromConfig() {
   await loadLegacyConfigStatus();
   await loadFramebufferView();
   await loadSoundboardModes();
+  await loadSoundboardSynths();
   await listSfxFiles();
   await loadSoundboardLayout();
   await loadMappings();
@@ -574,9 +578,13 @@ document.querySelectorAll('.sb-grid-learn').forEach((button) => {
   button.addEventListener('click', () => beginSoundboardGridLearn(button.dataset.corner));
 });
 
+document.getElementById('upload_file').addEventListener('change', refreshUploadSynthRow);
+document.getElementById('upload_name').addEventListener('input', refreshUploadSynthRow);
+
 document.getElementById('btn-upload-clear').addEventListener('click', () => {
   document.getElementById('upload_name').value = '';
   document.getElementById('upload_file').value = '';
+  refreshUploadSynthRow();
   AudioxUI.setUnsaved('sound-upload', false);
   setStatus('upload form cleared');
 });
@@ -587,6 +595,7 @@ document.getElementById('btn-sb-refresh').addEventListener('click', async () => 
   await loadSoundboardLayout();
   await loadMappings();
   await loadSoundboardModes();
+  await loadSoundboardSynths();
   setStatus('soundboard refreshed', 'ok');
 });
 

@@ -272,11 +272,17 @@
           <div class="stack sb-panel-content">
           <div class="cfg-row" style="margin-top: 0;">
             <label for="upload_name">Filename</label>
-            <input id="upload_name" type="text" placeholder="kick.wav" data-unsaved-key="sound-upload">
+            <input id="upload_name" type="text" placeholder="kick.wav or song.mid" data-unsaved-key="sound-upload">
           </div>
           <div class="cfg-row">
-            <label for="upload_file">Audio File</label>
-            <input id="upload_file" type="file" accept="audio/*" data-unsaved-key="sound-upload">
+            <label for="upload_file">Audio or MIDI File</label>
+            <input id="upload_file" type="file" accept="audio/*,.mid,.midi,audio/midi,audio/x-midi" data-unsaved-key="sound-upload">
+          </div>
+          <div class="cfg-row" id="sb-upload-synth-row" hidden>
+            <label for="sb-upload-synth">Synth Effect</label>
+            <select id="sb-upload-synth" data-unsaved-key="sound-upload">
+              <option value="">Select synth&#x2026;</option>
+            </select>
           </div>
           <div class="cfg-row sb-grid-only" hidden>
             <label for="sb-upload-cell">Grid cell</label>

@@ -353,7 +353,7 @@ SOUNDBOARD_CONFIG_TEST_SRCS = tests/native/config/soundboard_config_test.cpp src
     src/config/scenes.cpp src/http/scenes.cpp src/system/hardware_telemetry.cpp \
 	src/system/usage_telemetry_store.cpp src/system/usage_telemetry.cpp \
 	src/config/basic.cpp src/config/midi_map.cpp src/config/backup.cpp src/config/storage.cpp \
-	src/midi/midi.cpp src/scripting/runtime.cpp src/midi/usb.cpp src/scripting/keyboard.cpp src/scripting/script.cpp src/scripting/storage.cpp src/scripting/utilities.cpp src/audio/setup.cpp src/audio/worker.cpp src/audio/plugins.cpp src/audio/gadget_volume.cpp src/audio/processing_fx.cpp \
+	src/midi/midi.cpp src/scripting/runtime.cpp src/midi/usb.cpp src/scripting/keyboard.cpp src/scripting/script.cpp src/scripting/storage.cpp src/scripting/utilities.cpp src/audio/setup.cpp src/audio/worker.cpp src/audio/plugins.cpp src/audio/gadget_volume.cpp src/audio/processing_fx.cpp src/audio/midi_clip.cpp \
 	src/http/server.cpp src/http/logs.cpp src/init/recovery.cpp src/touch/touch.cpp src/bluetooth/hci.cpp \
 	$(AUDIO_EFFECT_SRCS)
 
@@ -421,12 +421,12 @@ $(OUT_DIR)/host/audiox-config-backup-test: tests/native/config/config_backup_tes
 	$(call step_msg,TESTCC,$@)
 	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Iinclude -Wl,--wrap=fsync -o "$@" tests/native/config/config_backup_test.cpp src/config/backup.cpp
 
-$(OUT_DIR)/host/audiox-config-backup-http-test: tests/native/config/config_backup_http_test.cpp src/config/backup.cpp src/http/server.cpp src/http/api.cpp $(wildcard include/config/*.hpp include/http/*.hpp include/desktop/*.hpp) include/json.hpp include/update_archive.hpp include/watchdog_heartbeat.hpp $(wildcard include/midi/*.hpp include/scripting/*.hpp)
+$(OUT_DIR)/host/audiox-config-backup-http-test: tests/native/config/config_backup_http_test.cpp src/config/backup.cpp src/http/server.cpp src/http/api.cpp src/audio/midi_clip.cpp $(wildcard include/config/*.hpp include/http/*.hpp include/desktop/*.hpp) include/json.hpp include/update_archive.hpp include/watchdog_heartbeat.hpp $(wildcard include/midi/*.hpp include/scripting/*.hpp)
 	@mkdir -p "$(dir $@)"
 	$(call step_msg,TESTCC,$@)
 	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Wno-format-truncation -Wno-unused-parameter -Iinclude \
 		-DROOT_MOUNT_POINT='"."' -ffunction-sections -fdata-sections -Wl,--gc-sections \
-		-o "$@" tests/native/config/config_backup_http_test.cpp src/config/backup.cpp -pthread
+		-o "$@" tests/native/config/config_backup_http_test.cpp src/config/backup.cpp src/audio/midi_clip.cpp -pthread
 
 test-audio-pcm-recover: $(OUT_DIR)/host/audiox-audio-pcm-recover-test $(OUT_DIR)/host/audiox-audio-pcm-setup-test
 	$(call run_test,test-audio-pcm-recover,"$<")
@@ -503,12 +503,12 @@ $(OUT_DIR)/host/audiox-audio-worker-fixture: tests/native/audio/audio_worker_fix
 	$(call step_msg,TESTCC,$@)
 	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Iinclude -o "$@" "$<" -pthread
 
-$(OUT_DIR)/host/audiox-audio-worker-api-test: tests/native/audio/audio_worker_api_test.cpp src/audio/worker.cpp src/audio/plugin_registry.cpp src/http/api.cpp src/http/server.cpp $(wildcard include/audio/*.hpp)
+$(OUT_DIR)/host/audiox-audio-worker-api-test: tests/native/audio/audio_worker_api_test.cpp src/audio/worker.cpp src/audio/plugin_registry.cpp src/audio/midi_clip.cpp src/http/api.cpp src/http/server.cpp $(wildcard include/audio/*.hpp)
 	@mkdir -p "$(dir $@)"
 	$(call step_msg,TESTCC,$@)
 	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Wno-unused-function -Wno-unused-parameter -Wno-format-truncation -Iinclude \
 		-ffunction-sections -fdata-sections -Wl,--gc-sections \
-		-o "$@" tests/native/audio/audio_worker_api_test.cpp src/audio/worker.cpp src/audio/plugin_registry.cpp src/http/server.cpp -pthread -lm
+		-o "$@" tests/native/audio/audio_worker_api_test.cpp src/audio/worker.cpp src/audio/plugin_registry.cpp src/audio/midi_clip.cpp src/http/server.cpp -pthread -lm
 
 .PHONY: test-audio-worker-plugins
 test-native: test-audio-worker-plugins

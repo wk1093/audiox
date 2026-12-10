@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -419,6 +420,8 @@ void MidiContext::disconnect() {
     usbStream = {};
     memset(passthroughToggleDown, 0, sizeof(passthroughToggleDown));
     if (fd >= 0) {
+        int stream = 0;
+        (void)ioctl(fd, _IOW('W', 0x30, int), &stream);
         close(fd);
     }
     fd = -1;
@@ -536,6 +539,11 @@ int MidiContext::reloadSoundboardMappings() {
         }
     }
     cachedMidiMap = data;
+    if (app->audio) {
+        app->audio->syncSoundSynths(data);
+        app->audio->setActiveInstrumentTarget(activeInstrumentId);
+        app->audio->setSamplerSelection(samplerSelectedValid ? samplerSelectedSfx : "", data.samplerRootNote);
+    }
     scripts.syncMacros();
     refreshAllLighting();
     return RET_OK;
@@ -575,6 +583,9 @@ void MidiContext::setActiveInstrument(const char *effectId) {
     copyBounded(activeInstrumentId, sizeof(activeInstrumentId), next);
     if (activeInstrumentId[0]) {
         samplerModeActive = 0U;
+    }
+    if (app && app->audio) {
+        app->audio->setActiveInstrumentTarget(activeInstrumentId);
     }
     refreshLightingFromState();
 }
@@ -1185,6 +1196,10 @@ void MidiContext::poll() {
                 if (samplerModeActive) {
                     copyBounded(samplerSelectedSfx, sizeof(samplerSelectedSfx), mapping->sfxPath);
                     samplerSelectedValid = mapping->sfxPath[0] ? 1U : 0U;
+                    if (app->audio) {
+                        app->audio->setSamplerSelection(samplerSelectedValid ? samplerSelectedSfx : "",
+                                                        cachedMidiMap.samplerRootNote);
+                    }
                     refreshLightingFromState();
                     printf("[MIDI] NOTE ON n=%u v=%u -> sampler selected %s\n",
                            (unsigned)d0,

@@ -1,5 +1,6 @@
 #include "config/context.hpp"
 #include "config/file.hpp"
+#include "audio/midi_clip.hpp"
 #include "audio/plugin_registry.hpp"
 
 #include <errno.h>
@@ -13,6 +14,7 @@
 #include <dirent.h>
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -186,6 +188,37 @@ static int parseSoundModeLine(const char *value,
     MidiSoundMode *sm = &out[*count_in_out];
     copyBounded(sm->sfxPath, MIDI_SFX_PATH_MAX, sfxPath);
     sm->mode = mode;
+    ++(*count_in_out);
+    return RET_OK;
+}
+
+static int parseSoundSynthLine(const char *value,
+                               MidiSoundSynth *out,
+                               uint32_t *count_in_out) {
+    if (!value || !out || !count_in_out || *count_in_out >= MIDI_SOUND_SYNTHS_MAX) {
+        return RET_ERR;
+    }
+
+    char buf[256];
+    copyBounded(buf, sizeof(buf), value);
+
+    char *comma = strchr(buf, ',');
+    if (!comma) {
+        return RET_ERR;
+    }
+    *comma = '\0';
+    char *sfxPath = trimLeft(buf);
+    char *effectId = trimLeft(comma + 1);
+    trimRight(sfxPath);
+    trimRight(effectId);
+
+    if (!sfxPath[0] || !effectId[0]) {
+        return RET_ERR;
+    }
+
+    MidiSoundSynth *ss = &out[*count_in_out];
+    copyBounded(ss->sfxPath, MIDI_SFX_PATH_MAX, sfxPath);
+    copyBounded(ss->effectId, sizeof(ss->effectId), effectId);
     ++(*count_in_out);
     return RET_OK;
 }
@@ -681,7 +714,8 @@ static int readMidiMapPath(const char *path, MidiMapData *out, bool scriptsOnly 
         return RET_ERR;
     }
 
-    MidiMapData data = {};
+    auto dataStorage = std::make_unique<MidiMapData>();
+    MidiMapData &data = *dataStorage;
     data.samplerKeyboardEnabled = 0;
     bool explicitSamplerEnabled = false;
     data.samplerKeyboardChannel = 0;
@@ -705,8 +739,9 @@ static int readMidiMapPath(const char *path, MidiMapData *out, bool scriptsOnly 
         return RET_ERR;
     }
 
-    char line[SCRIPT_STORAGE_MAX * 2 + 384];
-    while (fgets(line, sizeof(line), fp)) {
+    std::vector<char> lineBuf(SCRIPT_STORAGE_MAX * 2 + 384);
+    char *line = lineBuf.data();
+    while (fgets(line, static_cast<int>(lineBuf.size()), fp)) {
         char *eq = strchr(line, '=');
         if (!eq) {
             continue;
@@ -751,6 +786,8 @@ static int readMidiMapPath(const char *path, MidiMapData *out, bool scriptsOnly 
             (void)parseSoundLightLine(value, data.soundLights, &data.soundLightCount);
         } else if (strcmp(key, "sound_mode") == 0) {
             (void)parseSoundModeLine(value, data.soundModes, &data.soundModeCount);
+        } else if (strcmp(key, "sound_synth") == 0) {
+            (void)parseSoundSynthLine(value, data.soundSynths, &data.soundSynthCount);
         } else if (strcmp(key, "sound_order") == 0) {
             if (value[0] && strlen(value) < MIDI_SFX_PATH_MAX && data.soundOrderCount < SOUNDBOARD_ORDER_MAX) {
                 copyBounded(data.soundOrder[data.soundOrderCount++].sfxPath, MIDI_SFX_PATH_MAX, value);
@@ -1089,6 +1126,23 @@ static int writeMidiMapPath(const char *path, MidiMapData *data, bool scriptsOnl
                     "sound_mode=%s,%s\n",
                     data->soundModes[i].sfxPath,
                     soundboardModeToString(data->soundModes[i].mode));
+        }
+    }
+
+    uint32_t ssCount = data->soundSynthCount;
+    if (ssCount > MIDI_SOUND_SYNTHS_MAX) {
+        ssCount = MIDI_SOUND_SYNTHS_MAX;
+    }
+    if (ssCount > 0) {
+        fprintf(fd, "# per-sound MIDI synth link: sfx,effect_id\n");
+        for (uint32_t i = 0; i < ssCount; ++i) {
+            if (!data->soundSynths[i].sfxPath[0] || !data->soundSynths[i].effectId[0]) {
+                continue;
+            }
+            fprintf(fd,
+                    "sound_synth=%s,%s\n",
+                    data->soundSynths[i].sfxPath,
+                    data->soundSynths[i].effectId);
         }
     }
 
@@ -1431,15 +1485,15 @@ MidiMapData ConfigStore::readMidiMapFile() const {
     }
     if (rc == RET_ERR) return data;
     {
-        MidiMapData scripts{};
-        int scriptsRc = readMidiMapPath(SCRIPTS_FILE_PATH, &scripts, true);
+        auto scripts = std::make_unique<MidiMapData>();
+        int scriptsRc = readMidiMapPath(SCRIPTS_FILE_PATH, scripts.get(), true);
         if (scriptsRc == RET_ERR) {
             printf("[CONFIG] [WARN] cannot read standalone scripts\n");
             return data;
         }
         if (scriptsRc == RET_OK) {
-            data.chordCount = scripts.chordCount;
-            memcpy(data.chords, scripts.chords, sizeof(data.chords));
+            data.chordCount = scripts->chordCount;
+            memcpy(data.chords, scripts->chords, sizeof(data.chords));
         }
     }
 
@@ -1609,7 +1663,8 @@ int ConfigStore::purgeMissingSoundMappings(MidiMapData *data) {
         return RET_ERR;
     }
 
-    MidiMapData cleaned = *data;
+    auto cleanedStorage = std::make_unique<MidiMapData>(*data);
+    MidiMapData &cleaned = *cleanedStorage;
     bool changed = false;
     auto purge = [&](auto &entries, uint32_t &count, bool gridElements = false) -> int {
         if (count > sizeof(entries) / sizeof(entries[0])) {
@@ -1652,6 +1707,7 @@ int ConfigStore::purgeMissingSoundMappings(MidiMapData *data) {
     if (purge(cleaned.mappings, cleaned.mappingCount) != RET_OK ||
         purge(cleaned.soundLights, cleaned.soundLightCount) != RET_OK ||
         purge(cleaned.soundModes, cleaned.soundModeCount) != RET_OK ||
+        purge(cleaned.soundSynths, cleaned.soundSynthCount) != RET_OK ||
         purge(cleaned.soundOrder, cleaned.soundOrderCount) != RET_OK ||
         purge(cleaned.gridCells, cleaned.gridCellCount, true) != RET_OK) {
         return RET_ERR;
@@ -1682,7 +1738,8 @@ int ConfigStore::listSoundboardFiles(char (*files)[MIDI_SFX_PATH_MAX], uint32_t 
             break;
         }
         const size_t len = strlen(entry->d_name);
-        if (len < 5 || len >= MIDI_SFX_PATH_MAX || strcasecmp(entry->d_name + len - 4, ".wav") != 0) continue;
+        if (len < 5 || len >= MIDI_SFX_PATH_MAX ||
+            (strcasecmp(entry->d_name + len - 4, ".wav") != 0 && !isMidiSoundFilename(entry->d_name))) continue;
         struct stat st;
         if (fstatat(dirfd(dir), entry->d_name, &st, 0) != 0) {
             if (errno == ENOENT) continue;

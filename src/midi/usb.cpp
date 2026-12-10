@@ -6,7 +6,13 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <dirent.h>
+#include <poll.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
+
+inline constexpr uint64_t AUDIOX_USB_MIDI_BACKOFF_MS = 2000;
+inline constexpr unsigned long AUDIOX_RAWMIDI_IOCTL_DROP = _IOW('W', 0x30, int);
+inline constexpr int AUDIOX_RAWMIDI_STREAM_OUTPUT = 0;
 
 bool midiGadgetNode(const char *node) {
     unsigned card;
@@ -49,46 +55,84 @@ static bool usbHostConfigured() {
     return ok && strcmp(state, "configured\n") == 0;
 }
 
-void MidiUsbOutput::closeDevices() {
-    if (midiFd >= 0 || keyboardFd >= 0 || mediaFd >= 0) ++sessionGeneration;
+static void dropRawMidiOutput(int fd) {
+    if (fd < 0) return;
+    int stream = AUDIOX_RAWMIDI_STREAM_OUTPUT;
+    (void)ioctl(fd, AUDIOX_RAWMIDI_IOCTL_DROP, &stream);
+}
+
+void MidiUsbOutput::closeMidiDevice(bool trySilence) {
+    if (midiFd >= 0) {
+        bool silenceSent = false;
+        if (trySilence && !midiWriteBlocked) {
+            struct pollfd pfd{};
+            pfd.fd = midiFd;
+            pfd.events = POLLOUT;
+            const int ready = ::poll(&pfd, 1, 0);
+            if (ready > 0 && (pfd.revents & POLLOUT)) {
+                uint8_t silence[144];
+                for (unsigned ch = 0; ch < 16; ++ch) {
+                    const uint8_t controls[] = {64, 123, 120};
+                    for (unsigned i = 0; i < 3; ++i) {
+                        silence[ch * 9 + i * 3] = 0xb0 | ch;
+                        silence[ch * 9 + i * 3 + 1] = controls[i];
+                        silence[ch * 9 + i * 3 + 2] = 0;
+                    }
+                }
+                const ssize_t n = write(midiFd, silence, sizeof(silence));
+                if (n == static_cast<ssize_t>(sizeof(silence))) {
+                    silenceSent = true;
+                } else if (n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+                    printf("[MIDI] [WARN] Could not silence USB MIDI: %s\n",
+                           n < 0 ? strerror(errno) : "short write");
+                }
+            }
+        }
+        // Discard any stalled ALSA rawmidi TX queue so close() never blocks 10s draining.
+        if (!silenceSent || midiWriteBlocked || !usbHostConfigured()) {
+            dropRawMidiOutput(midiFd);
+        }
+        close(midiFd);
+    }
+    midiFd = -1;
+    pendingSize = 0;
+    midiWriteBlocked = false;
+    memset(notePolicy, 0, sizeof(notePolicy));
+}
+
+void MidiUsbOutput::closeHidDevices() {
+    if (keyboardFd >= 0 || mediaFd >= 0) ++sessionGeneration;
+    const bool hidActive = keyDown || keyHeld || mediaNeedsRelease || keyboardNeedsRelease;
     if (mediaFd >= 0) {
         const uint8_t release[2]{};
         const ssize_t n = writeHidReport(mediaFd, true, release, sizeof(release));
-        if (n != static_cast<ssize_t>(sizeof(release) + 1))
+        if (n != static_cast<ssize_t>(sizeof(release) + 1) &&
+            (hidActive || n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK))) {
             printf("[SCRIPT] [WARN] Could not release USB media keys: %s\n",
                    n < 0 ? strerror(errno) : "short report");
+        }
         close(mediaFd);
     }
     if (keyboardFd >= 0) {
         uint8_t released[8]{};
-        ssize_t n = writeHidReport(keyboardFd, false, released, sizeof(released));
-        if (n != static_cast<ssize_t>(sizeof(released) + 1)) {
-            printf("[MIDI] [WARN] Could not release USB keyboard keys: %s\n", n < 0 ? strerror(errno) : "short report");
+        const ssize_t n = writeHidReport(keyboardFd, false, released, sizeof(released));
+        if (n != static_cast<ssize_t>(sizeof(released) + 1) &&
+            (hidActive || n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK))) {
+            printf("[MIDI] [WARN] Could not release USB keyboard keys: %s\n",
+                   n < 0 ? strerror(errno) : "short report");
         }
         close(keyboardFd);
     }
-    if (midiFd >= 0) {
-        uint8_t silence[144];
-        for (unsigned ch = 0; ch < 16; ++ch) {
-            const uint8_t controls[] = {64, 123, 120};
-            for (unsigned i = 0; i < 3; ++i) {
-                silence[ch * 9 + i * 3] = 0xb0 | ch;
-                silence[ch * 9 + i * 3 + 1] = controls[i];
-                silence[ch * 9 + i * 3 + 2] = 0;
-            }
-        }
-        ssize_t n = write(midiFd, silence, sizeof(silence));
-        if (n != (ssize_t)sizeof(silence)) {
-            printf("[MIDI] [WARN] Could not silence USB MIDI: %s\n", n < 0 ? strerror(errno) : "short write");
-        }
-        close(midiFd);
-    }
-    midiFd = keyboardFd = mediaFd = -1;
-    pendingSize = chordCount = 0;
+    keyboardFd = mediaFd = -1;
+    chordCount = 0;
     keyDown = keyHeld = currentMedia = false;
     mediaNeedsRelease = false;
     keyboardNeedsRelease = false;
-    memset(notePolicy, 0, sizeof(notePolicy));
+}
+
+void MidiUsbOutput::closeDevices() {
+    closeHidDevices();
+    closeMidiDevice(true);
 }
 
 void MidiUsbOutput::forward(const uint8_t *bytes, size_t count, bool mapped, bool forcePass) {
@@ -105,7 +149,9 @@ void MidiUsbOutput::forward(const uint8_t *bytes, size_t count, bool mapped, boo
     if (!pass) return;
     if (count > sizeof(pending) - pendingSize) {
         printf("[MIDI] [WARN] USB output queue full; resetting output to avoid stuck notes\n");
-        closeDevices();
+        const bool wasBlocked = midiWriteBlocked;
+        closeMidiDevice(!wasBlocked);
+        if (wasBlocked) midiOverflowBackoff = true;
         return;
     }
     memcpy(pending + pendingSize, bytes, count);
@@ -173,15 +219,22 @@ void MidiUsbOutput::poll(uint64_t now, uint8_t passthrough, bool keyboard) {
         mode = passthrough;
         keyboardEnabled = keyboard;
         nextProbeMs = 0;
+        midiBackoffUntilMs = 0;
+        midiOverflowBackoff = false;
     }
     if (!mode && !keyboardEnabled) return;
+    if (midiOverflowBackoff) {
+        midiOverflowBackoff = false;
+        midiBackoffUntilMs = now + AUDIOX_USB_MIDI_BACKOFF_MS;
+    }
     if (now >= nextProbeMs) {
         nextProbeMs = now + AUDIOX_DEVICE_POLL_INTERVAL_MS;
         if (!usbHostConfigured()) {
+            midiBackoffUntilMs = 0;
             if (midiFd >= 0 || keyboardFd >= 0 || mediaFd >= 0) closeDevices();
             return;
         }
-        if (mode && midiFd < 0) {
+        if (mode && midiFd < 0 && now >= midiBackoffUntilMs) {
             DIR *dir = opendir("/dev/snd");
             if (dir) {
                 while (dirent *entry = readdir(dir)) {
@@ -239,9 +292,12 @@ void MidiUsbOutput::poll(uint64_t now, uint8_t passthrough, bool keyboard) {
         if (n > 0) {
             pendingSize -= (size_t)n;
             memmove(pending, pending + n, pendingSize);
-        } else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+            midiWriteBlocked = false;
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            midiWriteBlocked = true;
+        } else if (n == 0 || errno != EINTR) {
             printf("[MIDI] [WARN] USB MIDI write failed: %s\n", n < 0 ? strerror(errno) : "zero-length write");
-            closeDevices();
+            closeMidiDevice(false);
         }
     }
     if (keyDown && !keyHeld && now < releaseMs) return;

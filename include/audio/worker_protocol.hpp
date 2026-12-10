@@ -11,7 +11,7 @@ static_assert(std::atomic<uint32_t>::is_always_lock_free);
 static_assert(std::atomic<bool>::is_always_lock_free);
 
 constexpr uint32_t kMagic = 0x41585731;
-constexpr uint32_t kVersion = 4;
+constexpr uint32_t kVersion = 6;
 
 template <typename T> struct Mailbox {
     static_assert(std::is_trivially_copyable_v<T>);
@@ -54,6 +54,13 @@ struct Control {
     uint32_t releaseGeneration{};
     uint64_t stressExpiryNs{}, stressWorkNs{};
     int32_t spectrumNode{-1};
+    char activeInstrumentId[64]{};
+    int16_t samplerSlot{-1};
+    uint64_t samplerRevision{};
+    char samplerName[MIDI_SFX_PATH_MAX]{};
+    uint32_t samplerFrames{}, samplerSampleRate{}, samplerSampleCount{};
+    uint8_t samplerChannels{};
+    uint8_t samplerRootNote{60};
 };
 
 struct Telemetry {
@@ -82,8 +89,8 @@ struct Sound {
     AudioSfxTriggerEvent trigger{};
     uint64_t revision{};
     char name[MIDI_SFX_PATH_MAX]{};
-    uint32_t frames{}, sampleRate{}, sampleCount{};
-    uint8_t channels{};
+    uint32_t frames{}, sampleRate{}, sampleCount{}, eventCount{};
+    uint8_t channels{}, isMidi{};
 };
 
 struct Shared {
@@ -104,7 +111,7 @@ struct Shared {
     BluetoothInputStream bluetoothInputs[AUDIO_BT_MAX_LINKS];
     BluetoothOutputStream bluetoothOutputs[AUDIO_BT_MAX_LINKS];
     // Immutable while a queued trigger or playing voice holds a slot reference.
-    int16_t pcm[AUDIO_SFX_SLOT_COUNT][AUDIO_SFX_MAX_FRAMES * 2U];
+    alignas(AudioMidiClipEvent) int16_t pcm[AUDIO_SFX_SLOT_COUNT][AUDIO_SFX_MAX_FRAMES * 2U];
 };
 
 } // namespace audiox::worker

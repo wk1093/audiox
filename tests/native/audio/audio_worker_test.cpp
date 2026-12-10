@@ -85,7 +85,7 @@ int main(int argc, char **argv) {
             clip.sampleRate = 48000;
             ctx->sfxBankRevision[0] = 1;
             ctx->sfxSlotRefs[0].store(1);
-            ctx->sfxQueue[0] = {0, 0, 1};
+            ctx->sfxQueue[0] = {0, 0, 0, 1, {}};
             ctx->sfxQueueWrite.store(1, std::memory_order_release);
         }
         until([&] { return ctx->sfxSlotRefs[0].load() == 0; });

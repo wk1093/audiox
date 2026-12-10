@@ -29,6 +29,7 @@ inline constexpr const char *SCRIPT_CONFIG_FILES[] = {
 #define MIDI_SFX_PATH_MAX 160
 #define MIDI_SOUND_LIGHTS_MAX MIDI_MAPPINGS_MAX
 #define MIDI_SOUND_MODES_MAX MIDI_MAPPINGS_MAX
+#define MIDI_SOUND_SYNTHS_MAX MIDI_MAPPINGS_MAX
 #define SOUNDBOARD_ORDER_MAX 64
 #define SOUNDBOARD_GRID_ROWS_MAX 8
 #define SOUNDBOARD_GRID_COLUMNS_MAX 8
@@ -171,6 +172,11 @@ struct MidiSoundMode {
     uint8_t mode;                    // SoundboardMode
 };
 
+struct MidiSoundSynth {
+    char sfxPath[MIDI_SFX_PATH_MAX]; // basename, e.g. "song.mid"
+    char effectId[64];               // e.g. "fx_piano"
+};
+
 struct SoundboardOrderEntry {
     char sfxPath[MIDI_SFX_PATH_MAX];
 };
@@ -214,6 +220,8 @@ struct MidiMapData {
     MidiSoundLight soundLights[MIDI_SOUND_LIGHTS_MAX];
     uint32_t soundModeCount;
     MidiSoundMode soundModes[MIDI_SOUND_MODES_MAX];
+    uint32_t soundSynthCount;
+    MidiSoundSynth soundSynths[MIDI_SOUND_SYNTHS_MAX];
     uint32_t soundOrderCount;
     SoundboardOrderEntry soundOrder[SOUNDBOARD_ORDER_MAX];
     uint8_t soundboardLayout;

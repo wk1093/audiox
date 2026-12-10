@@ -606,6 +606,22 @@ void testTransport(const char *upgrade, const std::string &badArchive) {
         expect(request(wavRequest), "ok converted kick.wav");
         assert(get("sfx/kick.wav") == wav);
     }
+    const std::string badMidiReq = "PUT /api/rootfs/sfx/bad.mid" + head + "Content-Length: 4\r\n\r\nNOPE";
+    expect(request(badMidiReq), "415 Unsupported Media Type");
+    assert(!fs::exists("sfx/bad.mid"));
+    const std::string validMidi(
+        "MThd\x00\x00\x00\x06\x00\x00\x00\x01\x01\xe0"
+        "MTrk\x00\x00\x00\x0c\x00\x90\x3c\x64\x60\x80\x3c\x00\x00\xff\x2f\x00", 34);
+    const std::string midiReq = "PUT /api/rootfs/sfx/song.midi" + head +
+        "Content-Length: " + std::to_string(validMidi.size()) + "\r\n\r\n" + validMidi;
+    expect(request(midiReq), "ok saved song.mid");
+    assert(get("sfx/song.mid") == validMidi);
+    assert(fs::remove("sfx/song.mid"));
+    const std::string midiAsWavReq = "PUT /api/rootfs/sfx/magic_song.wav" + head +
+        "Content-Length: " + std::to_string(validMidi.size()) + "\r\n\r\n" + validMidi;
+    expect(request(midiAsWavReq), "ok saved magic_song.mid");
+    assert(get("sfx/magic_song.mid") == validMidi);
+    assert(fs::remove("sfx/magic_song.mid"));
     assert(fs::is_empty("staging"));
 }
 

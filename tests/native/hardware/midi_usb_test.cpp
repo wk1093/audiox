@@ -420,5 +420,36 @@ int main() {
         empty(keyboard[1]);
     }
     close(keyboard[1]);
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, midi) == 0);
+    assert(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0, keyboard) == 0);
+    {
+        MidiUsbOutput usb;
+        usb.mode = 2;
+        usb.keyboardEnabled = true;
+        usb.midiFd = midi[0];
+        usb.keyboardFd = keyboard[0];
+        usb.nextProbeMs = UINT64_MAX;
+        uint8_t bytes[1024]{};
+        bytes[0] = 0xf0;
+        usb.forward(bytes, 3, false);
+        limitedFd = midi[0];
+        writeError = EAGAIN;
+        usb.poll(100, 2, true);
+        assert(usb.midiWriteBlocked);
+        limitedFd = -1;
+        writeError = 0;
+        for (int i = 0; i < 4; ++i) usb.forward(bytes, sizeof(bytes), false);
+        assert(usb.midiFd == -1 && usb.pendingSize == 0);
+        // Stalled MIDI overflow keeps HID intact and triggers backoff without writing into a stalled pipe.
+        assert(usb.keyboardFd == keyboard[0]);
+        assert(usb.midiOverflowBackoff);
+        uint8_t trailing = 0;
+        assert(read(midi[1], &trailing, 1) == 0);
+        empty(keyboard[1]);
+        usb.poll(101, 2, true);
+        assert(!usb.midiOverflowBackoff && usb.midiBackoffUntilMs == 2101);
+    }
+    close(midi[1]);
+    close(keyboard[1]);
     puts("MIDI stream, filtering, note releases, and USB keyboard chord tests passed");
 }

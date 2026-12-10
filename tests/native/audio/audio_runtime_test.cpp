@@ -357,6 +357,36 @@ int AudioContext::getEffectParams(const char *id, audiox::effects::SlotParams *o
     *out = it->second;
     return RET_OK;
 }
+void AudioContext::setActiveInstrumentTarget(const char *effectId) {
+    {
+        std::lock_guard<std::mutex> lock(soundSynthsMutex);
+        activeInstrumentTarget = (effectId && effectId[0]) ? effectId : "";
+    }
+    activeInstrumentSeq.fetch_add(1U, std::memory_order_release);
+}
+void AudioContext::setSamplerSelection(const char *sfxBasename, uint8_t rootNote) {
+    const char *raw = (sfxBasename && sfxBasename[0]) ? sfxBasename : "";
+    if (const char *slash = strrchr(raw, '/')) raw = slash + 1;
+    {
+        std::lock_guard<std::mutex> bankLock(sfxBankMutex);
+        {
+            std::lock_guard<std::mutex> synthsLock(soundSynthsMutex);
+            samplerSelectedName = raw;
+        }
+        int16_t picked = -1;
+        for (uint32_t i = 0; i < AUDIO_SFX_SLOT_COUNT; ++i) {
+            if (!sfxSlots[i].loaded || sfxSlots[i].isMidi) continue;
+            if (picked < 0) picked = static_cast<int16_t>(i);
+            if (raw[0] && strcmp(sfxSlots[i].name, raw) == 0) {
+                picked = static_cast<int16_t>(i);
+                break;
+            }
+        }
+        samplerSlotIndex.store(picked, std::memory_order_release);
+    }
+    samplerRootNote.store(rootNote, std::memory_order_release);
+    activeInstrumentSeq.fetch_add(1U, std::memory_order_release);
+}
 
 static void testIdleSleep() {
     auto context = std::make_unique<AudioContext>(nullptr);
@@ -572,7 +602,7 @@ static void testIdleSleep() {
     clip.frames = BUFFER_FRAMES * 2;
     clip.sampleRate = SAMPLE_RATE;
     context->sfxSlotRefs[0].store(1);
-    context->sfxQueue[0] = {0, 0, 1.0f};
+    context->sfxQueue[0] = {0, 0, 0, 1.0f, {}};
     context->sfxQueueWrite.store(1);
     processGraphBlock(context.get(), runtime.get(), capture.get(), 70000);
     assert(!runtime->sleeping && runtime->soundboardVoices[0].pos == BUFFER_FRAMES);
@@ -1415,7 +1445,7 @@ int main(int argc, char **argv) {
     context->pendingSfxHoldStops.store(0);
     context->sfxQueueRead.store(0);
     context->sfxQueueWrite.store(1);
-    context->sfxQueue[0] = {0, 0, 1.0f};
+    context->sfxQueue[0] = {0, 0, 0, 1.0f, {}};
     context->sfxSlotRefs[0].store(1);
     context->sfxIsPlaying.store(0);
     context->sfxPlayingSeq.store(0);
@@ -1452,7 +1482,7 @@ int main(int argc, char **argv) {
     // A short voice can start and finish within one processing block.
     clip.frames = 1;
     context->sfxSlotRefs[0].store(1);
-    context->sfxQueue[1] = {0, 0, 1.0f};
+    context->sfxQueue[1] = {0, 0, 0, 1.0f, {}};
     context->sfxQueueWrite.store(2);
     processGraphBlock(context.get(), runtime.get(), capture.get());
     assert(context->popScriptSoundEvent(&soundEvent) && soundEvent.started);
@@ -1461,7 +1491,7 @@ int main(int argc, char **argv) {
 
     clip.frames = BUFFER_FRAMES * 2;
     context->sfxSlotRefs[0].store(1);
-    context->sfxQueue[2] = {0, 0, 1.0f};
+    context->sfxQueue[2] = {0, 0, 0, 1.0f, {}};
     context->sfxQueueWrite.store(3);
     processGraphBlock(context.get(), runtime.get(), capture.get());
     assert(context->popScriptSoundEvent(&soundEvent) && soundEvent.started);
@@ -1611,7 +1641,7 @@ int main(int argc, char **argv) {
     assert(helperRuntime->sourceRouteCount == AUDIO_GRAPH_MAX_EDGES);
     assert(helperRuntime->processRouteCount == 0);
     assert(helperRuntime->processNodeCount == 0);
-    context->sfxQueue[1] = {0, 0, 1.0f};
+    context->sfxQueue[1] = {0, 0, 0, 1.0f, {}};
     context->sfxQueueWrite.store(2);
     context->sfxSlotRefs[0].store(1);
     processGraphBlock(context.get(), helperRuntime.get(), helperCapture.get());
@@ -1665,6 +1695,162 @@ int main(int argc, char **argv) {
     }
     assert(midiPeak > 0.02f);
     assert(midiRuntime->silentEffectChannels[0] == 0);
+
+    // MIDI soundboard slot plays directly into the linked synth effect even without soundboard_out.
+    {
+        auto &midiSlot = context->sfxSlots[2];
+        midiSlot = {};
+        midiSlot.loaded = 1;
+        midiSlot.isMidi = 1;
+        strcpy(midiSlot.name, "harp_song.mid");
+        midiSlot.sampleRate = SAMPLE_RATE;
+        midiSlot.frames = SAMPLE_RATE / 4U;
+        midiSlot.eventCount = 2;
+        midiSlot.sampleCount = static_cast<uint32_t>((midiSlot.eventCount * sizeof(AudioMidiClipEvent)) / sizeof(int16_t));
+        midiSlot.pcm = static_cast<int16_t *>(malloc(midiSlot.eventCount * sizeof(AudioMidiClipEvent)));
+        assert(midiSlot.pcm != nullptr);
+        const AudioMidiClipEvent clipEvents[2] = {
+            {0U, 0x90U, 64U, 115U, 0U},
+            {SAMPLE_RATE / 8U, 0x80U, 64U, 0U, 0U},
+        };
+        memcpy(midiSlot.pcm, clipEvents, sizeof(clipEvents));
+
+        audiox::effects::resetSlotAudio(harpId, 0);
+        audiox::effects::resetSlotAudio(harpId, 1);
+        midiRuntime->silentEffectChannels[0] = 0x3;
+
+        const uint32_t w = context->sfxQueueWrite.load(std::memory_order_relaxed);
+        auto &ev = context->sfxQueue[w % AUDIO_SFX_QUEUE_CAP];
+        ev = {};
+        ev.slotIndex = 2;
+        ev.holdStart = 1;
+        ev.pitchRatio = 1.0f;
+        strcpy(ev.targetId, harpId);
+        context->sfxQueueWrite.store(w + 1U, std::memory_order_release);
+        context->sfxSlotRefs[2].store(1U, std::memory_order_release);
+
+        processGraphBlock(context.get(), midiRuntime.get(), midiCapture.get());
+        float sbMidiPeak = 0.0f;
+        for (unsigned ch = 0; ch < 2; ++ch) {
+            for (unsigned i = 0; i < BUFFER_FRAMES; ++i) {
+                sbMidiPeak = std::max(sbMidiPeak, std::fabs(midiRuntime->inputs[1][ch][i]));
+            }
+        }
+        assert(sbMidiPeak > 0.01f);
+        assert(midiRuntime->holdVoiceIndex >= 0);
+
+        context->pendingSfxStopAll.fetch_add(1U, std::memory_order_release);
+        processGraphBlock(context.get(), midiRuntime.get(), midiCapture.get());
+        assert(midiRuntime->holdVoiceIndex == -1);
+        assert(context->sfxSlotRefs[2].load(std::memory_order_acquire) == 0U);
+    }
+
+    // Unlinked MIDI soundboard follows activeInstrumentTarget mid-song across synths and sampler.
+    {
+        const char *pianoId = "fx_piano";
+        auto &pianoFx = context->effectStates[pianoId];
+        pianoFx = {};
+        pianoFx.enabled = 1;
+        pianoFx.type = audiox::effects::EFFECT_PIANO;
+        pianoFx.midiHook = audiox::effects::MIDI_HOOK_INSTRUMENT;
+        audiox::effects::setSlotDefaultsForType(&pianoFx, pianoFx.type);
+
+        // Prepare WAV slot 0 for sampler fallback and wire soundboard_out -> test_out alongside synths.
+        auto &wavSlot = context->sfxSlots[0];
+        wavSlot = {};
+        wavSlot.loaded = 1;
+        wavSlot.isMidi = 0;
+        strcpy(wavSlot.name, "pad.wav");
+        wavSlot.sampleRate = SAMPLE_RATE;
+        wavSlot.channels = 1;
+        wavSlot.frames = BUFFER_FRAMES * 4U;
+        wavSlot.sampleCount = wavSlot.frames;
+        wavSlot.pcm = static_cast<int16_t *>(calloc(wavSlot.sampleCount, sizeof(int16_t)));
+        for (uint32_t i = 0; i < wavSlot.sampleCount; ++i) wavSlot.pcm[i] = 16000;
+
+        auto &midiSlot = context->sfxSlots[2];
+        free(midiSlot.pcm);
+        midiSlot = {};
+        midiSlot.loaded = 1;
+        midiSlot.isMidi = 1;
+        strcpy(midiSlot.name, "switch_song.mid");
+        midiSlot.sampleRate = SAMPLE_RATE;
+        midiSlot.frames = BUFFER_FRAMES * 4U;
+        midiSlot.eventCount = 3;
+        midiSlot.sampleCount = static_cast<uint32_t>((midiSlot.eventCount * sizeof(AudioMidiClipEvent)) / sizeof(int16_t));
+        midiSlot.pcm = static_cast<int16_t *>(malloc(midiSlot.eventCount * sizeof(AudioMidiClipEvent)));
+        const AudioMidiClipEvent clipEvents[3] = {
+            {0U, 0x90U, 64U, 110U, 0U},                  // Block 0: plays on harpId
+            {BUFFER_FRAMES, 0x90U, 67U, 115U, 0U},       // Block 1: plays on pianoId after switch
+            {BUFFER_FRAMES * 2U, 0x90U, 60U, 100U, 0U},  // Block 2: plays on sampler after clearing instrument
+        };
+        memcpy(midiSlot.pcm, clipEvents, sizeof(clipEvents));
+
+        AudioGraphState switchGraph{};
+        switchGraph.generation = 2;
+        switchGraph.thingCount = 4;
+        strcpy(switchGraph.things[0].id, harpId);
+        switchGraph.things[0].inputs = switchGraph.things[0].outputs = 2;
+        strcpy(switchGraph.things[1].id, pianoId);
+        switchGraph.things[1].inputs = switchGraph.things[1].outputs = 2;
+        strcpy(switchGraph.things[2].id, "soundboard_out");
+        switchGraph.things[2].outputs = 2;
+        strcpy(switchGraph.things[3].id, "test_out");
+        switchGraph.things[3].inputs = 2;
+        strcpy(switchGraph.edges[0].src, harpId);
+        strcpy(switchGraph.edges[0].dst, "test_out");
+        strcpy(switchGraph.edges[1].src, pianoId);
+        strcpy(switchGraph.edges[1].dst, "test_out");
+        strcpy(switchGraph.edges[2].src, "soundboard_out");
+        strcpy(switchGraph.edges[2].dst, "test_out");
+        switchGraph.edgeCount = 3;
+
+        auto swRuntime = std::make_unique<RuntimeGraph>();
+        auto swCapture = std::make_unique<AlsaCaptureBackend>();
+        swCapture->reset();
+        rebuildRuntimeGraph(context.get(), swRuntime.get(), swCapture.get(), switchGraph);
+        audiox::effects::resetSlotAudio(harpId, 0);
+        audiox::effects::resetSlotAudio(pianoId, 0);
+
+        context->setSamplerSelection("pad.wav", 60);
+        context->setActiveInstrumentTarget(harpId);
+        const uint32_t w = context->sfxQueueWrite.load(std::memory_order_relaxed);
+        auto &ev = context->sfxQueue[w % AUDIO_SFX_QUEUE_CAP];
+        ev = {};
+        ev.slotIndex = 2;
+        ev.followActive = 1;
+        ev.pitchRatio = 1.0f;
+        strcpy(ev.targetId, harpId);
+        context->sfxQueueWrite.store(w + 1U, std::memory_order_release);
+        context->sfxSlotRefs[2].store(1U, std::memory_order_release);
+
+        // Block 0: renders through harpId.
+        processGraphBlock(context.get(), swRuntime.get(), swCapture.get());
+        float harpOut = 0.0f;
+        for (unsigned i = 0; i < BUFFER_FRAMES; ++i) harpOut = std::max(harpOut, std::fabs(swRuntime->outputs[0][0][i]));
+        assert(harpOut > 0.01f);
+
+        // Switch mid-song to pianoId: Block 1 renders through pianoId.
+        context->setActiveInstrumentTarget(pianoId);
+        processGraphBlock(context.get(), swRuntime.get(), swCapture.get());
+        float pianoOut = 0.0f;
+        for (unsigned i = 0; i < BUFFER_FRAMES; ++i) pianoOut = std::max(pianoOut, std::fabs(swRuntime->outputs[1][0][i]));
+        assert(pianoOut > 0.01f);
+
+        // Switch mid-song to Sampler (no active instrument): Block 2 triggers pad.wav via soundboard_out.
+        context->setActiveInstrumentTarget("");
+        processGraphBlock(context.get(), swRuntime.get(), swCapture.get());
+        float samplerOut = 0.0f;
+        for (unsigned i = 0; i < BUFFER_FRAMES; ++i) samplerOut = std::max(samplerOut, std::fabs(swRuntime->outputs[2][0][i]));
+        assert(samplerOut > 0.01f);
+
+        context->pendingSfxStopAll.fetch_add(1U, std::memory_order_release);
+        processGraphBlock(context.get(), swRuntime.get(), swCapture.get());
+        assert(context->sfxSlotRefs[2].load(std::memory_order_acquire) == 0U);
+        closeAllStreams(swRuntime.get(), swCapture.get());
+        context->effectStates.erase(pianoId);
+    }
+
     closeAllStreams(midiRuntime.get(), midiCapture.get());
     context->effectStates.erase(harpId);
     puts("MIDI instrument runtime delivery and wake tests passed");

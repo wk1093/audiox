@@ -283,7 +283,8 @@ static int enqueueSfxEvent(AudioContext *ctx,
                            int holdStart,
                            float pitchRatio,
                            const char *targetId = nullptr,
-                           bool followActive = false) {
+                           bool followActive = false,
+                           uint16_t edo = MIDI_EDO_DEFAULT) {
     if (!ctx || slotIndex >= AUDIO_SFX_SLOT_COUNT) {
         return RET_ERR;
     }
@@ -301,6 +302,7 @@ static int enqueueSfxEvent(AudioContext *ctx,
     ctx->sfxQueue[idx].slotIndex = slotIndex;
     ctx->sfxQueue[idx].holdStart = holdStart ? 1U : 0U;
     ctx->sfxQueue[idx].followActive = followActive ? 1U : 0U;
+    ctx->sfxQueue[idx].edo = (edo >= MIDI_EDO_MIN && edo <= MIDI_EDO_MAX) ? edo : MIDI_EDO_DEFAULT;
     ctx->sfxQueue[idx].pitchRatio = pitchRatio;
     if (targetId && targetId[0]) {
         const size_t n = strnlen(targetId, sizeof(ctx->sfxQueue[idx].targetId) - 1);
@@ -357,6 +359,7 @@ static int queueSfxByPath(AudioContext *ctx, const char *sfxPath, int holdStart,
     char targetId[64]{};
     bool followActive = false;
     bool useSampler = false;
+    uint16_t midiEdo = MIDI_EDO_DEFAULT;
     if (slotIsMidi) {
         bool targetEnabled = false;
         if (!ctx->resolveMidiSoundTarget(sfxPath, targetId, sizeof(targetId), &targetEnabled,
@@ -368,6 +371,7 @@ static int queueSfxByPath(AudioContext *ctx, const char *sfxPath, int holdStart,
         if (!useSampler && targetId[0] && !targetEnabled) {
             (void)ctx->setEffectEnabled(targetId, 1U);
         }
+        midiEdo = ctx->resolveMidiSoundEdo(sfxPath);
     }
 
     {
@@ -378,7 +382,7 @@ static int queueSfxByPath(AudioContext *ctx, const char *sfxPath, int holdStart,
     }
     ctx->sfxTriggerSeq.fetch_add(1U, std::memory_order_release);
 
-    int queueRc = enqueueSfxEvent(ctx, (uint8_t)slotIndex, holdStart, pitchRatio, targetId, followActive);
+    int queueRc = enqueueSfxEvent(ctx, (uint8_t)slotIndex, holdStart, pitchRatio, targetId, followActive, midiEdo);
     if (queueRc != RET_OK) {
         ctx->sfxSlotRefs[(uint32_t)slotIndex].fetch_sub(1U, std::memory_order_acq_rel);
         if (queueRc == RET_WARN) {
@@ -636,6 +640,16 @@ void AudioContext::syncSoundSynths(const MidiMapData &map) {
             soundSynthLinks[map.soundSynths[i].sfxPath] = map.soundSynths[i].effectId;
         }
     }
+    soundEdoLinks.clear();
+    uint32_t edoCount = map.soundEdoCount;
+    if (edoCount > MIDI_SOUND_EDOS_MAX) edoCount = MIDI_SOUND_EDOS_MAX;
+    for (uint32_t i = 0; i < edoCount; ++i) {
+        if (map.soundEdos[i].sfxPath[0] &&
+            map.soundEdos[i].edo >= MIDI_EDO_MIN &&
+            map.soundEdos[i].edo <= MIDI_EDO_MAX) {
+            soundEdoLinks[map.soundEdos[i].sfxPath] = map.soundEdos[i].edo;
+        }
+    }
 }
 
 void AudioContext::setActiveInstrumentTarget(const char *effectId) {
@@ -752,6 +766,40 @@ bool AudioContext::resolveMidiSoundTarget(const char *sfxPath,
         return true;
     }
     return false;
+}
+
+uint16_t AudioContext::resolveMidiSoundEdo(const char *sfxPath) const {
+    if (!sfxPath || !sfxPath[0]) return MIDI_EDO_DEFAULT;
+    const char *base = sfxPath;
+    if (strncmp(sfxPath, SFX_ROOT_DIR "/", strlen(SFX_ROOT_DIR) + 1) == 0) {
+        base = sfxPath + strlen(SFX_ROOT_DIR) + 1;
+    } else if (const char *slash = strrchr(sfxPath, '/')) {
+        base = slash + 1;
+    }
+    if (!base[0]) return MIDI_EDO_DEFAULT;
+
+    {
+        std::lock_guard<std::mutex> lock(soundSynthsMutex);
+        auto it = soundEdoLinks.find(base);
+        if (it != soundEdoLinks.end() &&
+            it->second >= MIDI_EDO_MIN &&
+            it->second <= MIDI_EDO_MAX) {
+            return it->second;
+        }
+    }
+    if (app && app->config) {
+        const MidiMapData map = app->config->readMidiMapFile();
+        uint32_t count = map.soundEdoCount;
+        if (count > MIDI_SOUND_EDOS_MAX) count = MIDI_SOUND_EDOS_MAX;
+        for (uint32_t i = 0; i < count; ++i) {
+            if (strcmp(map.soundEdos[i].sfxPath, base) == 0 &&
+                map.soundEdos[i].edo >= MIDI_EDO_MIN &&
+                map.soundEdos[i].edo <= MIDI_EDO_MAX) {
+                return map.soundEdos[i].edo;
+            }
+        }
+    }
+    return MIDI_EDO_DEFAULT;
 }
 
 void AudioContext::setSoundboardMode(uint8_t mode) {

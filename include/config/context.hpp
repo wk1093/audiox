@@ -30,6 +30,10 @@ inline constexpr const char *SCRIPT_CONFIG_FILES[] = {
 #define MIDI_SOUND_LIGHTS_MAX MIDI_MAPPINGS_MAX
 #define MIDI_SOUND_MODES_MAX MIDI_MAPPINGS_MAX
 #define MIDI_SOUND_SYNTHS_MAX MIDI_MAPPINGS_MAX
+#define MIDI_SOUND_EDOS_MAX MIDI_MAPPINGS_MAX
+#define MIDI_EDO_DEFAULT 12U
+#define MIDI_EDO_MIN 1U
+#define MIDI_EDO_MAX 999U
 #define SOUNDBOARD_ORDER_MAX 64
 #define SOUNDBOARD_GRID_ROWS_MAX 8
 #define SOUNDBOARD_GRID_COLUMNS_MAX 8
@@ -39,7 +43,7 @@ inline constexpr const char *SCRIPT_CONFIG_FILES[] = {
 #define SOUNDBOARD_GRID_SAMPLER_TOGGLE_ID "__sampler_toggle__"
 #define MIDI_ACTION_MAPPINGS_MAX MIDI_MAPPINGS_MAX
 #define MIDI_CC_VOLUME_MAPPINGS_MAX 16
-#define MIDI_EFFECT_STATES_MAX 16
+#define MIDI_EFFECT_STATES_MAX 32
 #define MIDI_EFFECT_PARAMS_MAX 1024
 #define MIDI_EFFECT_CC_MAPPINGS_MAX 64
 #define MIDI_EFFECT_TOGGLE_MAPPINGS_MAX 32
@@ -178,6 +182,11 @@ struct MidiSoundSynth {
     char effectId[64];               // e.g. "fx_piano"
 };
 
+struct MidiSoundEdo {
+    char sfxPath[MIDI_SFX_PATH_MAX]; // basename, e.g. "song.mid"
+    uint16_t edo;                    // Equal divisions of the octave (default 12, non-MPE)
+};
+
 struct SoundboardOrderEntry {
     char sfxPath[MIDI_SFX_PATH_MAX];
 };
@@ -223,6 +232,8 @@ struct MidiMapData {
     MidiSoundMode soundModes[MIDI_SOUND_MODES_MAX];
     uint32_t soundSynthCount;
     MidiSoundSynth soundSynths[MIDI_SOUND_SYNTHS_MAX];
+    uint32_t soundEdoCount;
+    MidiSoundEdo soundEdos[MIDI_SOUND_EDOS_MAX];
     uint32_t soundOrderCount;
     SoundboardOrderEntry soundOrder[SOUNDBOARD_ORDER_MAX];
     uint8_t soundboardLayout;

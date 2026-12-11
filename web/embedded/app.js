@@ -585,6 +585,8 @@ document.getElementById('upload_name').addEventListener('input', refreshUploadSy
 document.getElementById('btn-upload-clear').addEventListener('click', () => {
   document.getElementById('upload_name').value = '';
   document.getElementById('upload_file').value = '';
+  const uploadEdo = document.getElementById('sb-upload-edo');
+  if (uploadEdo) uploadEdo.value = '12';
   refreshUploadSynthRow();
   AudioxUI.setUnsaved('sound-upload', false);
   setStatus('upload form cleared');

@@ -2844,6 +2844,8 @@ int main() {
                 assert(handleSoundboardSynths(&sbHttp, socks[0], method, path) == 0);
             } else if (strcmp(path, HTTP_SOUNDBOARD_SYNTH_SET_PATH) == 0) {
                 assert(handleSoundboardSynthSet(&sbHttp, socks[0], method, path, static_cast<const char *>(body), len) == 0);
+            } else if (strcmp(path, HTTP_SOUNDBOARD_EDO_SET_PATH) == 0) {
+                assert(handleSoundboardEdoSet(&sbHttp, socks[0], method, path, static_cast<const char *>(body), len) == 0);
             } else if (strncmp(path, HTTP_SOUNDBOARD_TRIGGER_PREFIX, strlen(HTTP_SOUNDBOARD_TRIGGER_PREFIX)) == 0) {
                 assert(handleSoundboardTrigger(&sbHttp, socks[0], method, path, HTTP_SOUNDBOARD_TRIGGER_PREFIX, 0) == 0);
             } else {
@@ -2939,10 +2941,37 @@ int main() {
         assert(sbAudio.resolveMidiSoundTarget("melody.mid", resolved, sizeof(resolved)) && strcmp(resolved, harpId) == 0);
         assert(sendReq("POST", "/api/soundboard/synth/set", goodLink.data(), goodLink.size()).find("200 OK") != std::string::npos);
 
-        // Deleting melody.mid purges sound_synth entry.
+        // Per-file custom EDO persistence, validation, trigger propagation, and delete cleanup.
+        const std::string badEdoLow = "sfx=melody.mid&edo=0";
+        assert(sendReq("POST", "/api/soundboard/edo/set", badEdoLow.data(), badEdoLow.size()).find("400 Bad Request") != std::string::npos);
+        const std::string badEdoStr = "sfx=melody.mid&edo=abc";
+        assert(sendReq("POST", "/api/soundboard/edo/set", badEdoStr.data(), badEdoStr.size()).find("400 Bad Request") != std::string::npos);
+
+        const std::string setEdo19 = "sfx=melody.mid&edo=19";
+        assert(sendReq("POST", "/api/soundboard/edo/set", setEdo19.data(), setEdo19.size()).find("200 OK") != std::string::npos);
+        assert(sbAudio.resolveMidiSoundEdo("melody.mid") == 19U);
+        const std::string synthsWithEdo = sendReq("GET", "/api/soundboard/synths");
+        assert(synthsWithEdo.find("\"edo_count\":1") != std::string::npos && synthsWithEdo.find("\"edo\":19") != std::string::npos);
+        const MidiMapData edoPersisted = sbConfig.readMidiMapFile();
+        assert(edoPersisted.soundEdoCount == 1 && strcmp(edoPersisted.soundEdos[0].sfxPath, "melody.mid") == 0 && edoPersisted.soundEdos[0].edo == 19U);
+
+        assert(sendReq("POST", "/api/soundboard/trigger/melody.mid").find("200 OK") != std::string::npos);
+        const AudioSfxTriggerEvent &edoEv = sbAudio.sfxQueue[(sbAudio.sfxQueueWrite.load() - 1) % AUDIO_SFX_QUEUE_CAP];
+        assert(edoEv.edo == 19U);
+
+        // Resetting back to 12 removes the custom EDO override; setting 31 then deleting purges it.
+        const std::string setEdo12 = "sfx=melody.mid&edo=12";
+        assert(sendReq("POST", "/api/soundboard/edo/set", setEdo12.data(), setEdo12.size()).find("200 OK") != std::string::npos);
+        assert(sbAudio.resolveMidiSoundEdo("melody.mid") == 12U);
+        assert(sbConfig.readMidiMapFile().soundEdoCount == 0);
+        const std::string setEdo31 = "sfx=melody.mid&edo=31";
+        assert(sendReq("POST", "/api/soundboard/edo/set", setEdo31.data(), setEdo31.size()).find("200 OK") != std::string::npos);
+
+        // Deleting melody.mid purges sound_synth and sound_edo entries.
         assert(sendReq("DELETE", "/api/rootfs/sfx/melody.mid").find("200 OK") != std::string::npos);
         const MidiMapData afterDel = sbConfig.readMidiMapFile();
         assert(afterDel.soundSynthCount == 0);
+        assert(afterDel.soundEdoCount == 0);
     }
 
     {

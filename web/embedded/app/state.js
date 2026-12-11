@@ -79,6 +79,7 @@ const state = {
   effectsPollFailures: 0,
   soundboardModesBySfx: {},
   soundboardSynthsBySfx: {},
+  soundboardEdosBySfx: {},
   soundboardSynthOptions: [],
   activeInstrument: '',
   soundboardLayout: { mode: 'normal', rows: 4, columns: 4, corners: [null, null, null, null], cells: [] },

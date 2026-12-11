@@ -89,10 +89,12 @@ struct RuntimeGraph {
         uint32_t pos;
         uint32_t eventCursor;
         uint16_t channelMask;
+        uint16_t edo;
         float frac;
         float pitchRatio;
         uint64_t startedAtBlock;
         char targetId[64];
+        uint8_t pluginNoteMap[128];
     };
 
     struct CompiledRoute {
@@ -1312,9 +1314,12 @@ static bool dispatchMidiToGraph(RuntimeGraph *rt,
                                 uint8_t data0,
                                 uint8_t data1,
                                 const char *targetId,
-                                bool respectMidiHook) {
+                                bool respectMidiHook,
+                                uint16_t edo = MIDI_EDO_DEFAULT,
+                                uint8_t *pluginNoteMap = nullptr) {
     if (!rt) return false;
     bool delivered = false;
+    const uint16_t effectiveEdo = (edo >= MIDI_EDO_MIN && edo <= MIDI_EDO_MAX) ? edo : MIDI_EDO_DEFAULT;
     const bool isAllNotesOff = (status & 0xF0u) == 0xB0u && (data0 == 120u || data0 == 123u);
     const char *explicitTarget = (targetId && targetId[0]) ? targetId : nullptr;
     for (uint16_t node = 0; node < rt->snapshot.thingCount; ++node) {
@@ -1339,31 +1344,59 @@ static bool dispatchMidiToGraph(RuntimeGraph *rt,
         }
         if (audiox::plugin::isPluginType(params.type)) {
             if (params.pluginHost && params.pluginHost->supportsMidi()) {
-                params.pluginHost->enqueueMidi(status, data0, data1);
+                const uint8_t kind = status & 0xF0u;
+                const uint8_t ch = status & 0x0Fu;
+                if (effectiveEdo != MIDI_EDO_DEFAULT && kind == 0x90u && data1 > 0u) {
+                    const double eff12 = 69.0 + (static_cast<double>(data0) - 69.0) *
+                        (12.0 / static_cast<double>(effectiveEdo));
+                    const int mapped = std::clamp(static_cast<int>(std::llround(eff12)), 0, 127);
+                    const double fracSemis = std::clamp(eff12 - static_cast<double>(mapped), -2.0, 2.0);
+                    const int bendVal = std::clamp(
+                        static_cast<int>(std::llround(8192.0 + (fracSemis / 2.0) * 8192.0)),
+                        0, 16383);
+                    params.pluginHost->enqueueMidi(
+                        static_cast<uint8_t>(0xE0u | ch),
+                        static_cast<uint8_t>(bendVal & 0x7Fu),
+                        static_cast<uint8_t>((bendVal >> 7) & 0x7Fu));
+                    params.pluginHost->enqueueMidi(status, static_cast<uint8_t>(mapped), data1);
+                    if (pluginNoteMap) {
+                        pluginNoteMap[data0 & 0x7Fu] = static_cast<uint8_t>(mapped);
+                    }
+                } else if (effectiveEdo != MIDI_EDO_DEFAULT &&
+                           (kind == 0x80u || (kind == 0x90u && data1 == 0u))) {
+                    const uint8_t mapped = pluginNoteMap ? pluginNoteMap[data0 & 0x7Fu] : data0;
+                    params.pluginHost->enqueueMidi(status, mapped, data1);
+                } else {
+                    params.pluginHost->enqueueMidi(status, data0, data1);
+                }
                 rt->silentEffectChannels[node] = 0;
                 delivered = true;
             }
         } else if (params.type == audiox::effects::EFFECT_HARP) {
             auto *state = static_cast<audiox::effects::HarpState *>(
                 audiox::effects::compiledStateFor(id, 0, params.type, true));
+            audiox::effects::harpSetEdo(state, effectiveEdo);
             audiox::effects::harpMidiEvent(state, status, data0, data1);
             rt->silentEffectChannels[node] = 0;
             delivered = true;
         } else if (params.type == audiox::effects::EFFECT_PIANO) {
             auto *state = static_cast<audiox::effects::PianoState *>(
                 audiox::effects::compiledStateFor(id, 0, params.type, true));
+            audiox::effects::pianoSetEdo(state, effectiveEdo);
             audiox::effects::pianoMidiEvent(state, status, data0, data1);
             rt->silentEffectChannels[node] = 0;
             delivered = true;
         } else if (params.type == audiox::effects::EFFECT_PRIMITIVE_SYNTH) {
             auto *state = static_cast<audiox::effects::PrimitiveSynthState *>(
                 audiox::effects::compiledStateFor(id, 0, params.type, true));
+            audiox::effects::primitiveSynthSetEdo(state, effectiveEdo);
             audiox::effects::primitiveSynthMidiEvent(state, status, data0, data1);
             rt->silentEffectChannels[node] = 0;
             delivered = true;
         } else if (params.type == audiox::effects::EFFECT_FM_SYNTH) {
             auto *state = static_cast<audiox::effects::FmSynthState *>(
                 audiox::effects::compiledStateFor(id, 0, params.type, true));
+            audiox::effects::fmSynthSetEdo(state, effectiveEdo);
             audiox::effects::fmSynthMidiEvent(state, status, data0, data1);
             rt->silentEffectChannels[node] = 0;
             delivered = true;
@@ -1377,6 +1410,7 @@ static void releaseMidiVoiceTarget(RuntimeGraph *rt, const RuntimeGraph::Soundbo
     const uint16_t mask = voice.channelMask ? voice.channelMask : 1U;
     for (uint8_t ch = 0; ch < 16; ++ch) {
         if ((mask & (1U << ch)) == 0U) continue;
+        (void)dispatchMidiToGraph(rt, static_cast<uint8_t>(0xE0U | ch), 0x00U, 0x40U, voice.targetId, false);
         (void)dispatchMidiToGraph(rt, static_cast<uint8_t>(0xB0U | ch), 64U, 0U, voice.targetId, false);
         (void)dispatchMidiToGraph(rt, static_cast<uint8_t>(0xB0U | ch), 123U, 0U, voice.targetId, false);
     }
@@ -1629,6 +1663,10 @@ static void consumeSoundboardTriggers(AudioContext *ctx, RuntimeGraph *rt) {
         voice.pos = 0U;
         voice.eventCursor = 0U;
         voice.channelMask = 0U;
+        voice.edo = (ev.edo >= MIDI_EDO_MIN && ev.edo <= MIDI_EDO_MAX) ? ev.edo : MIDI_EDO_DEFAULT;
+        for (uint32_t ni = 0; ni < 128U; ++ni) {
+            voice.pluginNoteMap[ni] = static_cast<uint8_t>(ni);
+        }
         voice.frac = 0.0f;
         voice.pitchRatio = audiox::processing::clampPitchRatio(ev.pitchRatio);
         voice.startedAtBlock = rt->blocksProcessed;
@@ -1688,15 +1726,19 @@ static bool advanceMidiSoundboardVoices(AudioContext *ctx, RuntimeGraph *rt) {
         const uint32_t blockEnd = (voice.pos <= UINT32_MAX - BUFFER_FRAMES) ? (voice.pos + BUFFER_FRAMES) : UINT32_MAX;
         while (voice.eventCursor < clip.eventCount && events[voice.eventCursor].frame < blockEnd) {
             const AudioMidiClipEvent &ev = events[voice.eventCursor++];
+            const uint16_t edo = (voice.edo >= MIDI_EDO_MIN && voice.edo <= MIDI_EDO_MAX)
+                ? voice.edo : MIDI_EDO_DEFAULT;
             if (voice.useSampler) {
                 if ((ev.status & 0xF0U) == 0x90U && ev.data1 > 0U) {
-                    const int semitones = static_cast<int>(ev.data0) - static_cast<int>(rt->samplerRootNote);
-                    const float pitchRatio = audiox::processing::semitoneToPitchRatio(semitones);
+                    const float pitchRatio = std::pow(
+                        2.0f,
+                        static_cast<float>(static_cast<int>(ev.data0) - static_cast<int>(rt->samplerRootNote)) /
+                            static_cast<float>(edo));
                     startSamplerNoteVoice(ctx, rt, rt->samplerSlotIndex, pitchRatio, voiceIndex);
                 }
             } else {
                 voice.channelMask |= static_cast<uint16_t>(1U << (ev.status & 0x0FU));
-                (void)dispatchMidiToGraph(rt, ev.status, ev.data0, ev.data1, voice.targetId, false);
+                (void)dispatchMidiToGraph(rt, ev.status, ev.data0, ev.data1, voice.targetId, false, edo, voice.pluginNoteMap);
             }
         }
         voice.pos = blockEnd;

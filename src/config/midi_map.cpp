@@ -223,6 +223,52 @@ static int parseSoundSynthLine(const char *value,
     return RET_OK;
 }
 
+static int parseSoundEdoLine(const char *value,
+                             MidiSoundEdo *out,
+                             uint32_t *count_in_out) {
+    if (!value || !out || !count_in_out || *count_in_out >= MIDI_SOUND_EDOS_MAX) {
+        return RET_ERR;
+    }
+
+    char buf[256];
+    copyBounded(buf, sizeof(buf), value);
+
+    char *comma = strchr(buf, ',');
+    if (!comma) {
+        return RET_ERR;
+    }
+    *comma = '\0';
+    char *sfxPath = trimLeft(buf);
+    char *edoStr = trimLeft(comma + 1);
+    trimRight(sfxPath);
+    trimRight(edoStr);
+
+    if (!sfxPath[0] || !edoStr[0]) {
+        return RET_ERR;
+    }
+
+    char *end = nullptr;
+    errno = 0;
+    long parsed = strtol(edoStr, &end, 10);
+    if (errno != 0 || !end || *end != '\0' ||
+        parsed < (long)MIDI_EDO_MIN || parsed > (long)MIDI_EDO_MAX) {
+        return RET_ERR;
+    }
+
+    for (uint32_t i = 0; i < *count_in_out; ++i) {
+        if (strcmp(out[i].sfxPath, sfxPath) == 0) {
+            out[i].edo = (uint16_t)parsed;
+            return RET_OK;
+        }
+    }
+
+    MidiSoundEdo *se = &out[*count_in_out];
+    copyBounded(se->sfxPath, MIDI_SFX_PATH_MAX, sfxPath);
+    se->edo = (uint16_t)parsed;
+    ++(*count_in_out);
+    return RET_OK;
+}
+
 static int parseSoundboardGridCellLine(const char *value,
                                        SoundboardGridCell *out,
                                        uint32_t *count_in_out) {
@@ -795,6 +841,8 @@ static int readMidiMapPath(const char *path, MidiMapData *out, bool scriptsOnly 
             (void)parseSoundModeLine(value, data.soundModes, &data.soundModeCount);
         } else if (strcmp(key, "sound_synth") == 0) {
             (void)parseSoundSynthLine(value, data.soundSynths, &data.soundSynthCount);
+        } else if (strcmp(key, "sound_edo") == 0) {
+            (void)parseSoundEdoLine(value, data.soundEdos, &data.soundEdoCount);
         } else if (strcmp(key, "sound_order") == 0) {
             if (value[0] && strlen(value) < MIDI_SFX_PATH_MAX && data.soundOrderCount < SOUNDBOARD_ORDER_MAX) {
                 copyBounded(data.soundOrder[data.soundOrderCount++].sfxPath, MIDI_SFX_PATH_MAX, value);
@@ -1150,6 +1198,30 @@ static int writeMidiMapPath(const char *path, MidiMapData *data, bool scriptsOnl
                     "sound_synth=%s,%s\n",
                     data->soundSynths[i].sfxPath,
                     data->soundSynths[i].effectId);
+        }
+    }
+
+    uint32_t seCount = data->soundEdoCount;
+    if (seCount > MIDI_SOUND_EDOS_MAX) {
+        seCount = MIDI_SOUND_EDOS_MAX;
+    }
+    if (seCount > 0) {
+        bool wroteHeader = false;
+        for (uint32_t i = 0; i < seCount; ++i) {
+            if (!data->soundEdos[i].sfxPath[0] ||
+                data->soundEdos[i].edo < MIDI_EDO_MIN ||
+                data->soundEdos[i].edo > MIDI_EDO_MAX ||
+                data->soundEdos[i].edo == MIDI_EDO_DEFAULT) {
+                continue;
+            }
+            if (!wroteHeader) {
+                fprintf(fd, "# per-sound MIDI EDO override: sfx,edo\n");
+                wroteHeader = true;
+            }
+            fprintf(fd,
+                    "sound_edo=%s,%u\n",
+                    data->soundEdos[i].sfxPath,
+                    (unsigned)data->soundEdos[i].edo);
         }
     }
 
@@ -1717,6 +1789,7 @@ int ConfigStore::purgeMissingSoundMappings(MidiMapData *data) {
         purge(cleaned.soundLights, cleaned.soundLightCount) != RET_OK ||
         purge(cleaned.soundModes, cleaned.soundModeCount) != RET_OK ||
         purge(cleaned.soundSynths, cleaned.soundSynthCount) != RET_OK ||
+        purge(cleaned.soundEdos, cleaned.soundEdoCount) != RET_OK ||
         purge(cleaned.soundOrder, cleaned.soundOrderCount) != RET_OK ||
         purge(cleaned.gridCells, cleaned.gridCellCount, true) != RET_OK) {
         return RET_ERR;

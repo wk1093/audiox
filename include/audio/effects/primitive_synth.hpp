@@ -33,6 +33,7 @@ struct PrimitiveSynthVoice {
     bool needsTrigger{};
     uint8_t note{};
     uint8_t velocity{};
+    uint16_t edo{12};
     EnvStage stage{ENV_OFF};
     uint32_t age{};
     float env{};
@@ -52,11 +53,13 @@ struct PrimitiveSynthState {
     uint32_t rngState{0x2468ace1u};
     uint32_t noteSeq{};
     bool sustainPedal{};
+    uint16_t edo{12};
     float pitchBendSemis{};
 };
 
 void resetPrimitiveSynth(PrimitiveSynthState *state);
 bool primitiveSynthHasPendingAudio(const PrimitiveSynthState &state, float threshold = 1.0e-12f);
+void primitiveSynthSetEdo(PrimitiveSynthState *state, uint16_t edo);
 void primitiveSynthMidiEvent(PrimitiveSynthState *state, uint8_t status, uint8_t data0, uint8_t data1);
 
 // params: [0]=gain [0,4]=0.7, [1]=waveform [0,5]=2 (Saw),

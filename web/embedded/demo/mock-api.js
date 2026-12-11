@@ -829,6 +829,7 @@
     S.mappings = S.mappings.filter((m) => m.sfx !== name);
     S.layout.cells = S.layout.cells.filter((c) => c.sfx !== name);
     if (S.soundSynths) delete S.soundSynths[name];
+    if (S.soundEdos) delete S.soundEdos[name];
     return reply('deleted\n');
   });
   on('POST', '/api/soundboard/reload', () => reply({ ok: true, loaded: S.sounds.length, max: 64 }));
@@ -860,7 +861,10 @@
   });
   on('GET', '/api/soundboard/synths', () => {
     const synths = Object.entries(S.soundSynths || {}).map(([sfx, effect_id]) => ({ sfx, effect_id }));
-    return reply({ count: synths.length, synths });
+    const edos = Object.entries(S.soundEdos || {})
+      .filter(([, edo]) => Number.isInteger(edo) && edo >= 1 && edo <= 999 && edo !== 12)
+      .map(([sfx, edo]) => ({ sfx, edo }));
+    return reply({ count: synths.length, synths, edo_count: edos.length, edos });
   });
   on('POST', '/api/soundboard/synth/set', ({ body }) => {
     const f = form(body);
@@ -872,6 +876,15 @@
       delete S.soundSynths[f.sfx];
     }
     return ok({ sfx: f.sfx, effect_id: f.effect_id || '' });
+  });
+  on('POST', '/api/soundboard/edo/set', ({ body }) => {
+    const f = form(body);
+    const edo = Math.round(Number(f.edo));
+    if (!Number.isFinite(edo) || edo < 1 || edo > 999) return fail('edo must be between 1 and 999', 400);
+    S.soundEdos = S.soundEdos || {};
+    if (edo === 12) delete S.soundEdos[f.sfx];
+    else S.soundEdos[f.sfx] = edo;
+    return ok({ sfx: f.sfx, edo });
   });
   on('GET', '/api/soundboard/layout', () => reply(S.layout));
   on('POST', '/api/soundboard/layout', ({ body }) => {

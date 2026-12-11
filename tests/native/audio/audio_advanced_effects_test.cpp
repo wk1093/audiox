@@ -521,6 +521,119 @@ void testFmSynth() {
     assert(!fmSynthHasPendingAudio(*state));
 }
 
+float measurePosZeroCrossingFreq(const std::vector<float> &samples) {
+    std::vector<size_t> crossings;
+    for (size_t i = 1; i < samples.size(); ++i) {
+        if (samples[i - 1] <= 0.0f && samples[i] > 0.0f) {
+            crossings.push_back(i);
+        }
+    }
+    assert(crossings.size() >= 6);
+    const size_t spanSamples = crossings.back() - crossings.front();
+    const float avgPeriod = static_cast<float>(spanSamples) / static_cast<float>(crossings.size() - 1);
+    return static_cast<float>(SAMPLE_RATE) / avgPeriod;
+}
+
+void testCustomEdo() {
+    std::vector<float> zero(256, 0.0f);
+    std::vector<float> outL(256, 0.0f);
+    std::vector<float> outR(256, 0.0f);
+
+    // 1. Primitive synth (sine wave, wide open filter): note 88 in 19-EDO = 69 + 19 = 880 Hz (octave above A4).
+    {
+        auto state = std::make_unique<PrimitiveSynthState>();
+        resetPrimitiveSynth(state.get());
+        float params[10] = {0.8f, 0.0f, 0.0f, 1.0f, 10.0f, 1.0f, 40.0f, 18000.0f, 0.0f, 0.0f};
+        primitiveSynthSetEdo(state.get(), 19);
+        primitiveSynthMidiEvent(state.get(), 0x90, 88, 110);
+        std::vector<float> steady;
+        for (int block = 0; block < 16; ++block) {
+            processPrimitiveSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
+                                  uint32_t(outL.size()), params, state.get());
+            if (block >= 4) steady.insert(steady.end(), outL.begin(), outL.end());
+        }
+        const float f880 = measurePosZeroCrossingFreq(steady);
+        assert(std::fabs(f880 - 880.0f) < 12.0f);
+
+        // Reset + 24-EDO note 81 (69 + 12 = half octave = 440 * sqrt(2) ~ 622.25 Hz).
+        resetPrimitiveSynth(state.get());
+        primitiveSynthSetEdo(state.get(), 24);
+        primitiveSynthMidiEvent(state.get(), 0x90, 81, 110);
+        steady.clear();
+        for (int block = 0; block < 16; ++block) {
+            processPrimitiveSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
+                                  uint32_t(outL.size()), params, state.get());
+            if (block >= 4) steady.insert(steady.end(), outL.begin(), outL.end());
+        }
+        const float fQuarter = measurePosZeroCrossingFreq(steady);
+        assert(std::fabs(fQuarter - 622.25f) < 12.0f);
+    }
+
+    // 2. FM synth (pure carrier sine): note 88 in 19-EDO = 880 Hz; note 50 (69 - 19) = 220 Hz.
+    {
+        auto state = std::make_unique<FmSynthState>();
+        resetFmSynth(state.get());
+        float params[9] = {0.8f, 1.0f, 0.0f, 0.0f, 100.0f, 1.0f, 10.0f, 1.0f, 40.0f};
+        fmSynthSetEdo(state.get(), 19);
+        fmSynthMidiEvent(state.get(), 0x90, 88, 110);
+        std::vector<float> steady;
+        for (int block = 0; block < 16; ++block) {
+            processFmSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
+                           uint32_t(outL.size()), params, state.get());
+            if (block >= 4) steady.insert(steady.end(), outL.begin(), outL.end());
+        }
+        const float f880 = measurePosZeroCrossingFreq(steady);
+        assert(std::fabs(f880 - 880.0f) < 12.0f);
+
+        // Concurrent voice captured with default/12-EDO keeps 12-EDO pitch (out-of-range 0 defaults to 12).
+        resetFmSynth(state.get());
+        fmSynthSetEdo(state.get(), 0);
+        fmSynthMidiEvent(state.get(), 0x90, 81, 110); // 12-EDO A5 = 880 Hz
+        steady.clear();
+        for (int block = 0; block < 16; ++block) {
+            processFmSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
+                           uint32_t(outL.size()), params, state.get());
+            if (block >= 4) steady.insert(steady.end(), outL.begin(), outL.end());
+        }
+        assert(std::fabs(measurePosZeroCrossingFreq(steady) - 880.0f) < 12.0f);
+    }
+
+    // 3. Harp and Piano accept custom EDOs cleanly without NaN or silence.
+    {
+        auto harp = std::make_unique<HarpState>();
+        resetHarp(harp.get());
+        float harpParams[6] = {0.8f, 0.994f, 0.65f, 0.15f, 0.5f, 0.25f};
+        harpSetEdo(harp.get(), 31);
+        harpMidiEvent(harp.get(), 0x90, 69, 100);
+        float harpPeak = 0.0f;
+        for (int block = 0; block < 4; ++block) {
+            processHarp({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
+                        uint32_t(outL.size()), harpParams, harp.get());
+            for (float s : outL) {
+                assert(std::isfinite(s));
+                harpPeak = std::max(harpPeak, std::fabs(s));
+            }
+        }
+        assert(harpPeak > 0.01f);
+
+        auto piano = std::make_unique<PianoState>();
+        resetPiano(piano.get());
+        float pianoParams[8] = {0.8f, 0.6f, 1.5f, 220.0f, 0.25f, 0.35f, 2.0f, 1.0f};
+        pianoSetEdo(piano.get(), 19);
+        pianoMidiEvent(piano.get(), 0x90, 69, 100);
+        float pianoPeak = 0.0f;
+        for (int block = 0; block < 6; ++block) {
+            processPiano({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
+                         uint32_t(outL.size()), pianoParams, piano.get());
+            for (float s : outL) {
+                assert(std::isfinite(s));
+                pianoPeak = std::max(pianoPeak, std::fabs(s));
+            }
+        }
+        assert(pianoPeak > 0.005f);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -535,6 +648,7 @@ int main() {
     testPiano();
     testPrimitiveSynth();
     testFmSynth();
-    std::puts("advanced EQ, APO, bass enhancer, crossfeed, maximizer, delay, harp, piano, primitive_synth and fm_synth tests passed");
+    testCustomEdo();
+    std::puts("advanced EQ, APO, bass enhancer, crossfeed, maximizer, delay, harp, piano, primitive_synth, fm_synth and custom EDO tests passed");
     return 0;
 }

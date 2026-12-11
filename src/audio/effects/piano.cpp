@@ -789,7 +789,8 @@ void triggerPianoVoice(PianoVoice &v,
     v.releaseAge = 0;
     v.dampNoisePos = v.dampNoiseLen = 0;
 
-    float midi = static_cast<float>(v.note) + state.pitchBendSemis;
+    const float edoVal = static_cast<float>((v.edo >= 1U && v.edo <= 999U) ? v.edo : 12U);
+    float midi = 69.0f + (static_cast<float>(v.note) - 69.0f) * (12.0f / edoVal) + state.pitchBendSemis;
     while (midi < 21.0f) midi += 12.0f;
     while (midi > 108.0f) midi -= 12.0f;
 
@@ -1073,9 +1074,15 @@ void resetPiano(PianoState *state) {
         v.peakAmp = 0.0f;
     }
     state->sustainPedal = false;
+    state->edo = 12U;
     state->pitchBendSemis = 0.0f;
     state->boardInit = false;
     state->boardTailSamples = 0;
+}
+
+void pianoSetEdo(PianoState *state, uint16_t edo) {
+    if (!state) return;
+    state->edo = (edo >= 1U && edo <= 999U) ? edo : 12U;
 }
 
 bool pianoHasPendingAudio(const PianoState &state, float threshold) {
@@ -1119,6 +1126,7 @@ void pianoMidiEvent(PianoState *state, uint8_t status, uint8_t data0, uint8_t da
         chosen->needsTrigger = true;
         chosen->note = data0 & 0x7Fu;
         chosen->velocity = data1 & 0x7Fu;
+        chosen->edo = (state->edo >= 1U && state->edo <= 999U) ? state->edo : 12U;
         chosen->age = ++state->noteSeq;
         chosen->peakAmp = 1.0f;
         return;

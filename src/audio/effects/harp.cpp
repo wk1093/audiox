@@ -35,7 +35,9 @@ void exciteHarpVoice(HarpVoice &v, uint32_t &rng, float brightness, float stereo
     v.envPeak = 1.0f;
     v.silentRun = 0;
 
-    float note = static_cast<float>(v.note);
+    const float edoVal = static_cast<float>((v.edo >= 1U && v.edo <= 999U) ? v.edo : 12U);
+    float note = 69.0f + (static_cast<float>(v.note) - 69.0f) * (12.0f / edoVal);
+    const float panNote = note;
     while (note < 21.0f) note += 12.0f;
     const float freq = 440.0f * std::pow(2.0f, (note - 69.0f) / 12.0f);
     // Account for ~0.5 sample phase delay of the loop averaging filter.
@@ -75,7 +77,7 @@ void exciteHarpVoice(HarpVoice &v, uint32_t &rng, float brightness, float stereo
         v.line[i] -= dc;
     }
 
-    const float pan = std::clamp((static_cast<float>(v.note) - 60.0f) / 30.0f, -1.0f, 1.0f) * stereoWidth;
+    const float pan = std::clamp((panNote - 60.0f) / 30.0f, -1.0f, 1.0f) * stereoWidth;
     const float angle = (pan * 0.5f + 0.5f) * 1.5707963f;
     v.panL = std::cos(angle);
     v.panR = std::sin(angle);
@@ -96,9 +98,15 @@ void resetHarp(HarpState *state) {
         v.line.fill(0.0f);
     }
     state->sustainPedal = false;
+    state->edo = 12U;
     state->pitchBendSemis = 0.0f;
     state->bodyZ1L = state->bodyZ2L = 0.0f;
     state->bodyZ1R = state->bodyZ2R = 0.0f;
+}
+
+void harpSetEdo(HarpState *state, uint16_t edo) {
+    if (!state) return;
+    state->edo = (edo >= 1U && edo <= 999U) ? edo : 12U;
 }
 
 bool harpHasPendingAudio(const HarpState &state, float threshold) {
@@ -139,6 +147,7 @@ void harpMidiEvent(HarpState *state, uint8_t status, uint8_t data0, uint8_t data
         chosen->needsExcite = true;
         chosen->note = data0 & 0x7Fu;
         chosen->velocity = data1 & 0x7Fu;
+        chosen->edo = (state->edo >= 1U && state->edo <= 999U) ? state->edo : 12U;
         chosen->age = ++state->noteSeq;
         chosen->envPeak = 1.0f;
         return;

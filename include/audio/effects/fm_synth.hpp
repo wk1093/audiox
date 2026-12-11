@@ -23,6 +23,7 @@ struct FmSynthVoice {
     bool needsTrigger{};
     uint8_t note{};
     uint8_t velocity{};
+    uint16_t edo{12};
     EnvStage stage{ENV_OFF};
     uint32_t age{};
     float carrierPhase{};
@@ -40,11 +41,13 @@ struct FmSynthState {
     std::array<FmSynthVoice, kMaxVoices> voices{};
     uint32_t noteSeq{};
     bool sustainPedal{};
+    uint16_t edo{12};
     float pitchBendSemis{};
 };
 
 void resetFmSynth(FmSynthState *state);
 bool fmSynthHasPendingAudio(const FmSynthState &state, float threshold = 1.0e-12f);
+void fmSynthSetEdo(FmSynthState *state, uint16_t edo);
 void fmSynthMidiEvent(FmSynthState *state, uint8_t status, uint8_t data0, uint8_t data1);
 
 // params: [0]=gain [0,4]=0.7, [1]=ratio [0.5,12]=2.0,

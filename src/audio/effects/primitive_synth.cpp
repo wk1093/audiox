@@ -100,7 +100,13 @@ void resetPrimitiveSynth(PrimitiveSynthState *state) {
         v.panR = 0.7071f;
     }
     state->sustainPedal = false;
+    state->edo = 12U;
     state->pitchBendSemis = 0.0f;
+}
+
+void primitiveSynthSetEdo(PrimitiveSynthState *state, uint16_t edo) {
+    if (!state) return;
+    state->edo = (edo >= 1U && edo <= 999U) ? edo : 12U;
 }
 
 bool primitiveSynthHasPendingAudio(const PrimitiveSynthState &state, float threshold) {
@@ -143,6 +149,7 @@ void primitiveSynthMidiEvent(PrimitiveSynthState *state, uint8_t status, uint8_t
         chosen->needsTrigger = true;
         chosen->note = note;
         chosen->velocity = velocity;
+        chosen->edo = (state->edo >= 1U && state->edo <= 999U) ? state->edo : 12U;
         chosen->stage = PrimitiveSynthVoice::ENV_ATTACK;
         chosen->age = ++state->noteSeq;
         chosen->env = 0.0f;
@@ -256,7 +263,8 @@ void processPrimitiveSynth(const StereoIo &io, uint32_t frames, const float *par
                 }
             }
 
-            const float baseFreq = 440.0f * std::pow(2.0f, (static_cast<float>(v.note) - 69.0f) / 12.0f) * bendRatio;
+            const float edoVal = static_cast<float>((v.edo >= 1U && v.edo <= 999U) ? v.edo : 12U);
+            const float baseFreq = 440.0f * std::pow(2.0f, (static_cast<float>(v.note) - 69.0f) / edoVal) * bendRatio;
             const float dt = std::min(baseFreq / sr, 0.45f);
 
             float oscL = 0.0f;

@@ -92,16 +92,26 @@ test('setup and upload are collapsed Edit-only panels', () => {
   }
 });
 
-test('MIDI soundboard helper preserves .mid/.midi and groups Synth setting', () => {
+test('MIDI soundboard helper preserves .mid/.midi and groups Synth and EDO settings', () => {
   const f = fixture();
   const synth = new f.preview.constructor('select');
   synth.className = 'sb-edit-only sb-synth-select';
   f.actions.appendChild(synth);
+  const edo = new f.preview.constructor('input');
+  edo.className = 'sb-edit-only sb-edo-input';
+  f.actions.appendChild(edo);
   const settings = f.group();
   const controls = settings.children[1];
   const synthField = controls.children.find((node) => node.textContent === 'Synth');
   assert.ok(synthField);
   assert.equal(synthField.children[0], synth);
+  const edoField = controls.children.find((node) => node.textContent === 'EDO');
+  assert.ok(edoField);
+  assert.equal(edoField.children[0], edo);
+
+  const html = fs.readFileSync(require.resolve('../../web/embedded/index.html'), 'utf8');
+  assert.match(html, /id="sb-upload-edo-row"/);
+  assert.match(html, /<input id="sb-upload-edo" type="number" min="1" max="999" step="1" value="12"/);
 
   const fnContext = apiContext();
   vm.runInContext(source.slice(source.indexOf('function isMidiSfxName('),
@@ -113,4 +123,8 @@ test('MIDI soundboard helper preserves .mid/.midi and groups Synth setting', () 
   assert.equal(fnContext.sanitizeSfxName('song.mid'), 'song.mid');
   assert.equal(fnContext.sanitizeSfxName('My Song', 'piano.mid'), 'My_Song.mid');
   assert.equal(fnContext.sanitizeSfxName('kick'), 'kick.wav');
+  assert.equal(fnContext.normalizeSoundboardEdo('19'), 19);
+  assert.equal(fnContext.normalizeSoundboardEdo(31.4), 31);
+  assert.equal(fnContext.normalizeSoundboardEdo('0'), 12);
+  assert.equal(fnContext.normalizeSoundboardEdo('abc'), 12);
 });

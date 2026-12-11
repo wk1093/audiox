@@ -29,6 +29,7 @@ struct PianoVoice {
     bool hasDamper{true};
     uint8_t note{};
     uint8_t velocity{};
+    uint16_t edo{12};
     uint32_t age{};
 
     uint32_t modeCount{};
@@ -86,6 +87,7 @@ struct PianoState {
     uint32_t rngState{0x87654321u};
     uint32_t noteSeq{};
     bool sustainPedal{};
+    uint16_t edo{12};
     float pitchBendSemis{};
 
     bool boardInit{};
@@ -160,6 +162,7 @@ struct PianoState {
 
 void resetPiano(PianoState *state);
 bool pianoHasPendingAudio(const PianoState &state, float threshold = 1.0e-12f);
+void pianoSetEdo(PianoState *state, uint16_t edo);
 void pianoMidiEvent(PianoState *state, uint8_t status, uint8_t data0, uint8_t data1);
 
 // params: [0]=gain [0,4]=0.7, [1]=brightness [0,1]=0.6, [2]=decay [0.2,4]=1.5,

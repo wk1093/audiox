@@ -58,6 +58,7 @@
 #define HTTP_SOUNDBOARD_MODE_SET_PATH HTTP_API_PREFIX "soundboard/mode/set"
 #define HTTP_SOUNDBOARD_SYNTHS_PATH HTTP_API_PREFIX "soundboard/synths"
 #define HTTP_SOUNDBOARD_SYNTH_SET_PATH HTTP_API_PREFIX "soundboard/synth/set"
+#define HTTP_SOUNDBOARD_EDO_SET_PATH HTTP_API_PREFIX "soundboard/edo/set"
 #define HTTP_SOUNDBOARD_RELOAD_PATH HTTP_API_PREFIX "soundboard/reload"
 #define HTTP_FRAMEBUFFER_VIEW_PATH HTTP_API_PREFIX "framebuffer/view"
 #define HTTP_UPDATE_NOTIFICATIONS_PATH HTTP_API_PREFIX "updates/notifications"
@@ -1893,6 +1894,48 @@ static int handleSoundboardSynths(HttpServer *server,
 		first = 0;
 	}
 
+	n = snprintf(out + off, sizeof(out) - off, "],");
+	if (n > 0 && (size_t)n < sizeof(out) - off) {
+		off += (size_t)n;
+	}
+
+	uint32_t edoCount = data.soundEdoCount;
+	if (edoCount > MIDI_SOUND_EDOS_MAX) {
+		edoCount = MIDI_SOUND_EDOS_MAX;
+	}
+	uint32_t validEdos = 0;
+	for (uint32_t i = 0; i < edoCount; ++i) {
+		if (data.soundEdos[i].sfxPath[0] &&
+			data.soundEdos[i].edo >= MIDI_EDO_MIN &&
+			data.soundEdos[i].edo <= MIDI_EDO_MAX &&
+			data.soundEdos[i].edo != MIDI_EDO_DEFAULT) {
+			++validEdos;
+		}
+	}
+	n = snprintf(out + off, sizeof(out) - off, "\"edo_count\":%u,\"edos\":[", (unsigned)validEdos);
+	if (n > 0 && (size_t)n < sizeof(out) - off) {
+		off += (size_t)n;
+	}
+	int firstEdo = 1;
+	for (uint32_t i = 0; i < edoCount; ++i) {
+		if (!data.soundEdos[i].sfxPath[0] ||
+			data.soundEdos[i].edo < MIDI_EDO_MIN ||
+			data.soundEdos[i].edo > MIDI_EDO_MAX ||
+			data.soundEdos[i].edo == MIDI_EDO_DEFAULT) {
+			continue;
+		}
+		n = snprintf(out + off,
+					 sizeof(out) - off,
+					 "%s{\"sfx\":\"%s\",\"edo\":%u}",
+					 firstEdo ? "" : ",",
+					 audiox::json::escape(data.soundEdos[i].sfxPath).c_str(),
+					 (unsigned)data.soundEdos[i].edo);
+		if (n <= 0 || (size_t)n >= sizeof(out) - off) {
+			break;
+		}
+		off += (size_t)n;
+		firstEdo = 0;
+	}
 	n = snprintf(out + off, sizeof(out) - off, "]}\n");
 	if (n > 0 && (size_t)n < sizeof(out) - off) {
 		off += (size_t)n;
@@ -1995,6 +2038,102 @@ static int handleSoundboardSynthSet(HttpServer *server,
 	int n = snprintf(out, sizeof(out), "{\"ok\":true,\"sfx\":\"%s\",\"effect_id\":\"%s\"}\n",
 					 audiox::json::escape(normalized).c_str(),
 					 audiox::json::escape(effect_buf).c_str());
+	if (n < 0 || (size_t)n >= sizeof(out)) n = 0;
+	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out, (size_t)n);
+}
+
+static int handleSoundboardEdoSet(HttpServer *server,
+								  int cfd,
+								  const char *method,
+								  const char *path,
+								  const char *body,
+								  size_t body_len) {
+	(void)path;
+	if (!server || !server->app || !server->app->config || !method || !body) {
+		return -1;
+	}
+	if (strcmp(method, "POST") != 0 && strcmp(method, "PUT") != 0) {
+		return sendMethodNotAllowed(server, cfd);
+	}
+
+	char sfx_buf[MIDI_SFX_PATH_MAX]{};
+	char edo_buf[32]{};
+	if (!body_get_value(body, body_len, "sfx", sfx_buf, sizeof(sfx_buf)) ||
+		!body_get_value(body, body_len, "edo", edo_buf, sizeof(edo_buf))) {
+		static const char bad[] = "expected sfx and edo\n";
+		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+	}
+
+	char normalized[MIDI_SFX_PATH_MAX];
+	if (mapping_normalize_sfx(sfx_buf, normalized, sizeof(normalized)) != RET_OK ||
+		!isMidiSoundFilename(normalized)) {
+		static const char bad[] = "invalid MIDI sfx path\n";
+		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+	}
+
+	uint16_t edo = MIDI_EDO_DEFAULT;
+	if (edo_buf[0]) {
+		char *end = nullptr;
+		errno = 0;
+		long parsed = strtol(edo_buf, &end, 10);
+		if (errno != 0 || !end || *end != '\0' ||
+			parsed < (long)MIDI_EDO_MIN || parsed > (long)MIDI_EDO_MAX) {
+			static const char bad[] = "edo must be between 1 and 999\n";
+			return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+		}
+		edo = (uint16_t)parsed;
+	}
+
+	MidiMapData data = server->app->config->readMidiMapFile();
+	uint32_t count = data.soundEdoCount;
+	if (count > MIDI_SOUND_EDOS_MAX) {
+		count = MIDI_SOUND_EDOS_MAX;
+	}
+
+	int idx = -1;
+	for (uint32_t i = 0; i < count; ++i) {
+		if (strcmp(data.soundEdos[i].sfxPath, normalized) == 0) {
+			idx = (int)i;
+			break;
+		}
+	}
+
+	if (edo == MIDI_EDO_DEFAULT) {
+		if (idx >= 0) {
+			for (uint32_t i = (uint32_t)idx; i + 1 < count; ++i) {
+				data.soundEdos[i] = data.soundEdos[i + 1];
+			}
+			data.soundEdoCount = (count > 0) ? (count - 1U) : 0U;
+		}
+	} else if (idx >= 0) {
+		copy_bound(data.soundEdos[idx].sfxPath, sizeof(data.soundEdos[idx].sfxPath), normalized);
+		data.soundEdos[idx].edo = edo;
+	} else {
+		if (count >= MIDI_SOUND_EDOS_MAX) {
+			static const char full[] = "sound EDO table full\n";
+			return server->sendResponse(cfd, "409 Conflict", "text/plain; charset=utf-8", full, sizeof(full) - 1);
+		}
+		copy_bound(data.soundEdos[count].sfxPath, sizeof(data.soundEdos[count].sfxPath), normalized);
+		data.soundEdos[count].edo = edo;
+		data.soundEdoCount = count + 1U;
+	}
+
+	if (server->app->config->writeMidiMapFile(&data) != RET_OK) {
+		static const char err[] = "failed to write midi_map\n";
+		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8", err, sizeof(err) - 1);
+	}
+
+	if (server->app->midi) {
+		server->app->midi->cachedMidiMap = data;
+	}
+	if (server->app->audio) {
+		server->app->audio->syncSoundSynths(data);
+	}
+
+	char out[256];
+	int n = snprintf(out, sizeof(out), "{\"ok\":true,\"sfx\":\"%s\",\"edo\":%u}\n",
+					 audiox::json::escape(normalized).c_str(),
+					 (unsigned)edo);
 	if (n < 0 || (size_t)n >= sizeof(out)) n = 0;
 	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out, (size_t)n);
 }
@@ -6794,6 +6933,10 @@ int handleApiRequest(HttpServer *server,
 
 	if (strcmp(path, HTTP_SOUNDBOARD_SYNTH_SET_PATH) == 0) {
 		return handleSoundboardSynthSet(server, cfd, method, path, body, body_len);
+	}
+
+	if (strcmp(path, HTTP_SOUNDBOARD_EDO_SET_PATH) == 0) {
+		return handleSoundboardEdoSet(server, cfd, method, path, body, body_len);
 	}
 
 	if (strcmp(path, HTTP_SOUNDBOARD_RELOAD_PATH) == 0) {

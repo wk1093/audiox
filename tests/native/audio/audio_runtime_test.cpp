@@ -602,7 +602,7 @@ static void testIdleSleep() {
     clip.frames = BUFFER_FRAMES * 2;
     clip.sampleRate = SAMPLE_RATE;
     context->sfxSlotRefs[0].store(1);
-    context->sfxQueue[0] = {0, 0, 0, 1.0f, {}};
+    context->sfxQueue[0] = {0, 0, 0, 12, 1.0f, {}};
     context->sfxQueueWrite.store(1);
     processGraphBlock(context.get(), runtime.get(), capture.get(), 70000);
     assert(!runtime->sleeping && runtime->soundboardVoices[0].pos == BUFFER_FRAMES);
@@ -1445,7 +1445,7 @@ int main(int argc, char **argv) {
     context->pendingSfxHoldStops.store(0);
     context->sfxQueueRead.store(0);
     context->sfxQueueWrite.store(1);
-    context->sfxQueue[0] = {0, 0, 0, 1.0f, {}};
+    context->sfxQueue[0] = {0, 0, 0, 12, 1.0f, {}};
     context->sfxSlotRefs[0].store(1);
     context->sfxIsPlaying.store(0);
     context->sfxPlayingSeq.store(0);
@@ -1482,7 +1482,7 @@ int main(int argc, char **argv) {
     // A short voice can start and finish within one processing block.
     clip.frames = 1;
     context->sfxSlotRefs[0].store(1);
-    context->sfxQueue[1] = {0, 0, 0, 1.0f, {}};
+    context->sfxQueue[1] = {0, 0, 0, 12, 1.0f, {}};
     context->sfxQueueWrite.store(2);
     processGraphBlock(context.get(), runtime.get(), capture.get());
     assert(context->popScriptSoundEvent(&soundEvent) && soundEvent.started);
@@ -1491,7 +1491,7 @@ int main(int argc, char **argv) {
 
     clip.frames = BUFFER_FRAMES * 2;
     context->sfxSlotRefs[0].store(1);
-    context->sfxQueue[2] = {0, 0, 0, 1.0f, {}};
+    context->sfxQueue[2] = {0, 0, 0, 12, 1.0f, {}};
     context->sfxQueueWrite.store(3);
     processGraphBlock(context.get(), runtime.get(), capture.get());
     assert(context->popScriptSoundEvent(&soundEvent) && soundEvent.started);
@@ -1641,7 +1641,7 @@ int main(int argc, char **argv) {
     assert(helperRuntime->sourceRouteCount == AUDIO_GRAPH_MAX_EDGES);
     assert(helperRuntime->processRouteCount == 0);
     assert(helperRuntime->processNodeCount == 0);
-    context->sfxQueue[1] = {0, 0, 0, 1.0f, {}};
+    context->sfxQueue[1] = {0, 0, 0, 12, 1.0f, {}};
     context->sfxQueueWrite.store(2);
     context->sfxSlotRefs[0].store(1);
     processGraphBlock(context.get(), helperRuntime.get(), helperCapture.get());
@@ -1847,6 +1847,50 @@ int main(int argc, char **argv) {
         context->pendingSfxStopAll.fetch_add(1U, std::memory_order_release);
         processGraphBlock(context.get(), swRuntime.get(), swCapture.get());
         assert(context->sfxSlotRefs[2].load(std::memory_order_acquire) == 0U);
+
+        // Verify custom non-MPE EDO propagates to synth and sampler fallback voices.
+        const AudioMidiClipEvent edoEvents[2] = {
+            {0U, 0x90U, 79U, 110U, 0U},             // 19-EDO note 79 on root 60 => exact 2.0 octave pitch ratio in sampler
+            {BUFFER_FRAMES, 0x90U, 88U, 110U, 0U},  // 19-EDO note 88 on harp => 19 steps above A4
+        };
+        memcpy(midiSlot.pcm, edoEvents, sizeof(edoEvents));
+        midiSlot.eventCount = 2;
+        midiSlot.frames = BUFFER_FRAMES * 2U;
+        context->setActiveInstrumentTarget("");
+        const uint32_t wEdo = context->sfxQueueWrite.load(std::memory_order_relaxed);
+        auto &evEdo = context->sfxQueue[wEdo % AUDIO_SFX_QUEUE_CAP];
+        evEdo = {};
+        evEdo.slotIndex = 2;
+        evEdo.followActive = 1;
+        evEdo.edo = 19;
+        evEdo.pitchRatio = 1.0f;
+        context->sfxQueueWrite.store(wEdo + 1U, std::memory_order_release);
+        context->sfxSlotRefs[2].store(1U, std::memory_order_release);
+        processGraphBlock(context.get(), swRuntime.get(), swCapture.get());
+        assert(swRuntime->soundboardVoices[0].edo == 19U);
+        bool sawOctaveSampler = false;
+        for (uint32_t vi = 1; vi < kMaxSoundboardVoices; ++vi) {
+            const auto &sv = swRuntime->soundboardVoices[vi];
+            if (sv.active && !sv.isMidi && std::fabs(sv.pitchRatio - 2.0f) < 1e-4f) {
+                sawOctaveSampler = true;
+            }
+        }
+        assert(sawOctaveSampler);
+        context->setActiveInstrumentTarget(harpId);
+        processGraphBlock(context.get(), swRuntime.get(), swCapture.get());
+        auto *harpState = static_cast<audiox::effects::HarpState *>(
+            audiox::effects::compiledStateFor(harpId, 0, audiox::effects::EFFECT_HARP, false));
+        assert(harpState != nullptr);
+        bool sawHarp19EdoVoice = false;
+        for (const auto &v : harpState->voices) {
+            if (v.active && v.note == 88U && v.edo == 19U) {
+                sawHarp19EdoVoice = true;
+            }
+        }
+        assert(sawHarp19EdoVoice);
+
+        context->pendingSfxStopAll.fetch_add(1U, std::memory_order_release);
+        processGraphBlock(context.get(), swRuntime.get(), swCapture.get());
         closeAllStreams(swRuntime.get(), swCapture.get());
         context->effectStates.erase(pianoId);
     }

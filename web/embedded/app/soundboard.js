@@ -104,14 +104,21 @@ function soundboardSynthLabel(effectId) {
   return match ? match.name : effectId;
 }
 
+function normalizeSoundboardEdo(value) {
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) && n >= 1 && n <= 999 ? n : 12;
+}
+
 function refreshUploadSynthRow() {
   const row = document.getElementById('sb-upload-synth-row');
   const select = document.getElementById('sb-upload-synth');
+  const edoRow = document.getElementById('sb-upload-edo-row');
   if (!row || !select) return;
   const selectedFile = document.getElementById('upload_file')?.files?.[0]?.name || '';
   const manualName = document.getElementById('upload_name')?.value || '';
   const isMidi = isMidiSfxName(manualName) || (!/\.wav$/i.test(manualName.trim()) && isMidiSfxName(selectedFile));
   row.hidden = !isMidi;
+  if (edoRow) edoRow.hidden = !isMidi;
   const prev = select.value;
   select.innerHTML = '';
   if (!state.soundboardSynthOptions.length) {
@@ -141,12 +148,21 @@ async function loadSoundboardSynths() {
     if (synthsRes.ok) {
       const data = JSON.parse(await synthsRes.text());
       state.soundboardSynthsBySfx = {};
+      state.soundboardEdosBySfx = {};
       const entries = Array.isArray(data?.synths) ? data.synths : [];
       for (const entry of entries) {
         const sfx = String(entry?.sfx || '');
         const effectId = String(entry?.effect_id || '');
         if (sfx && effectId) {
           state.soundboardSynthsBySfx[sfx] = effectId;
+        }
+      }
+      const edoEntries = Array.isArray(data?.edos) ? data.edos : [];
+      for (const entry of edoEntries) {
+        const sfx = String(entry?.sfx || '');
+        const edo = normalizeSoundboardEdo(entry?.edo);
+        if (sfx && edo !== 12) {
+          state.soundboardEdosBySfx[sfx] = edo;
         }
       }
     }
@@ -191,6 +207,34 @@ async function saveSoundboardSynthForSfx(sfx, effectId) {
     return true;
   } catch (err) {
     setStatus(`synth link error: ${err}`, 'warn');
+    return false;
+  }
+}
+
+async function saveSoundboardEdoForSfx(sfx, edoValue) {
+  const edo = normalizeSoundboardEdo(edoValue);
+  setStatus(`saving ${edo}-EDO for ${sfx}...`);
+  try {
+    const res = await apiFetch('/api/soundboard/edo/set', {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: `sfx=${encodeURIComponent(sfx)}&edo=${encodeURIComponent(String(edo))}`,
+    });
+    const txt = (await res.text()).trim();
+    if (!res.ok) {
+      setStatus(`EDO update failed: ${res.status} ${txt}`, 'warn');
+      return false;
+    }
+    if (edo === 12) {
+      delete state.soundboardEdosBySfx[sfx];
+    } else {
+      state.soundboardEdosBySfx[sfx] = edo;
+    }
+    setStatus(`set ${sfx} to ${edo}-EDO`, 'ok');
+    renderSoundboardGrid();
+    return true;
+  } catch (err) {
+    setStatus(`EDO update error: ${err}`, 'warn');
     return false;
   }
 }
@@ -282,6 +326,34 @@ async function saveSoundboardLayout(fields, statusLabel = 'Soundboard layout sav
   } catch (error) {
     setStatus(`Soundboard layout save failed: ${error}`, 'warn', 'soundboard-layout');
     await loadSoundboardLayout();
+    return false;
+  }
+}
+
+async function saveSoundboardEdoForSfx(sfx, edoValue) {
+  const edo = normalizeSoundboardEdo(edoValue);
+  setStatus(`saving ${edo}-EDO for ${sfx}...`);
+  try {
+    const res = await apiFetch('/api/soundboard/edo/set', {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: `sfx=${encodeURIComponent(sfx)}&edo=${encodeURIComponent(String(edo))}`,
+    });
+    const txt = (await res.text()).trim();
+    if (!res.ok) {
+      setStatus(`EDO update failed: ${res.status} ${txt}`, 'warn');
+      return false;
+    }
+    if (edo === 12) {
+      delete state.soundboardEdosBySfx[sfx];
+    } else {
+      state.soundboardEdosBySfx[sfx] = edo;
+    }
+    setStatus(`set ${sfx} to ${edo}-EDO`, 'ok');
+    renderSoundboardGrid();
+    return true;
+  } catch (err) {
+    setStatus(`EDO update error: ${err}`, 'warn');
     return false;
   }
 }
@@ -482,6 +554,34 @@ async function reloadSoundboardBank() {
   }
 }
 
+async function saveSoundboardEdoForSfx(sfx, edoValue) {
+  const edo = normalizeSoundboardEdo(edoValue);
+  setStatus(`saving ${edo}-EDO for ${sfx}...`);
+  try {
+    const res = await apiFetch('/api/soundboard/edo/set', {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: `sfx=${encodeURIComponent(sfx)}&edo=${encodeURIComponent(String(edo))}`,
+    });
+    const txt = (await res.text()).trim();
+    if (!res.ok) {
+      setStatus(`EDO update failed: ${res.status} ${txt}`, 'warn');
+      return false;
+    }
+    if (edo === 12) {
+      delete state.soundboardEdosBySfx[sfx];
+    } else {
+      state.soundboardEdosBySfx[sfx] = edo;
+    }
+    setStatus(`set ${sfx} to ${edo}-EDO`, 'ok');
+    renderSoundboardGrid();
+    return true;
+  } catch (err) {
+    setStatus(`EDO update error: ${err}`, 'warn');
+    return false;
+  }
+}
+
 function groupSoundboardTileSettings(actions, midi, file, label, isTarget) {
   const settings = document.createElement('details');
   settings.className = 'sb-tile-settings sb-edit-only';
@@ -493,13 +593,15 @@ function groupSoundboardTileSettings(actions, midi, file, label, isTarget) {
   controls.className = 'sb-tile-controls';
   for (const control of [...actions.children]) {
     if (!control.classList.contains('sb-edit-only')) continue;
-    if (control.tagName === 'SELECT') {
+    if (control.tagName === 'SELECT' || control.classList.contains('sb-edo-input')) {
       const field = document.createElement('label');
       field.textContent = control.classList.contains('sb-grid-cell-select')
         ? 'Grid position'
         : control.classList.contains('sb-synth-select')
           ? 'Synth'
-          : 'Playback';
+          : control.classList.contains('sb-edo-input')
+            ? 'EDO'
+            : 'Playback';
       field.appendChild(control);
       controls.appendChild(field);
     } else {
@@ -748,6 +850,7 @@ function renderSoundboardGrid() {
 
     const isMidiClip = !action && isMidiSfxName(file);
     const linkedSynth = isMidiClip ? (state.soundboardSynthsBySfx[file] || '') : '';
+    const clipEdo = isMidiClip ? normalizeSoundboardEdo(state.soundboardEdosBySfx?.[file]) : 12;
     if (isMidiClip) {
       const synthEl = document.createElement('div');
       const synthKnown = linkedSynth && state.soundboardSynthOptions.some((opt) => opt.id === linkedSynth);
@@ -756,7 +859,7 @@ function renderSoundboardGrid() {
       const hasWavSampler = !linkedSynth && !activeKnown &&
         state.sfxFiles.some((name) => !AudioxSoundboardGrid.actionFor(name) && !isMidiSfxName(name));
       synthEl.className = `sb-card-synth${(synthKnown || activeKnown || hasWavSampler) ? ' linked' : ' missing'}`;
-      synthEl.textContent = synthKnown
+      const baseLabel = synthKnown
         ? `Synth: ${soundboardSynthLabel(linkedSynth)}`
         : linkedSynth
           ? `Missing synth (${linkedSynth})`
@@ -765,6 +868,7 @@ function renderSoundboardGrid() {
             : hasWavSampler
               ? 'Following: Sampler'
               : 'Sampler (upload a WAV)';
+      synthEl.textContent = clipEdo !== 12 ? `${baseLabel} · ${clipEdo}-EDO` : baseLabel;
       midiEl.after(synthEl);
     }
 
@@ -786,6 +890,21 @@ function renderSoundboardGrid() {
         saveSoundboardSynthForSfx(file, synthSelect.value);
       });
       actionsEl.appendChild(synthSelect);
+
+      const edoInput = document.createElement('input');
+      edoInput.type = 'number';
+      edoInput.min = '1';
+      edoInput.max = '999';
+      edoInput.step = '1';
+      edoInput.value = String(clipEdo);
+      edoInput.className = 'sb-edit-only sb-edo-input';
+      edoInput.setAttribute('aria-label', `EDO divisions per octave for ${label}`);
+      edoInput.addEventListener('change', () => {
+        const nextEdo = normalizeSoundboardEdo(edoInput.value);
+        edoInput.value = String(nextEdo);
+        saveSoundboardEdoForSfx(file, nextEdo);
+      });
+      actionsEl.appendChild(edoInput);
     }
     actionsEl.appendChild(assignBtn);
 
@@ -903,6 +1022,7 @@ async function uploadSfxFile() {
   const manualName = document.getElementById('upload_name').value;
   const selectedCell = document.getElementById('sb-upload-cell').value;
   const selectedSynth = document.getElementById('sb-upload-synth')?.value || '';
+  const selectedEdo = normalizeSoundboardEdo(document.getElementById('sb-upload-edo')?.value);
   if (!file) {
     setStatus('pick a file first', 'warn');
     return;
@@ -935,6 +1055,10 @@ async function uploadSfxFile() {
     if (isMidiSfxName(savedName) && selectedSynth) {
       synthSaved = await saveSoundboardSynthForSfx(savedName, selectedSynth);
     }
+    let edoSaved = true;
+    if (isMidiSfxName(savedName) && selectedEdo !== 12) {
+      edoSaved = await saveSoundboardEdoForSfx(savedName, selectedEdo);
+    }
     await listSfxFiles();
     await loadSoundboardLayout();
     let cellSaved = true;
@@ -949,6 +1073,8 @@ async function uploadSfxFile() {
       setStatus(`uploaded ${savedName}, but the selected grid cell could not be assigned. Choose a free cell.`, 'warn');
     } else if (!synthSaved) {
       setStatus(`uploaded ${savedName}, but synth linking failed. Pick a synth in tile Settings.`, 'warn');
+    } else if (!edoSaved) {
+      setStatus(`uploaded ${savedName}, but EDO setting failed. Adjust EDO in tile Settings.`, 'warn');
     } else {
       setStatus(`uploaded ${savedName}`, 'ok');
     }

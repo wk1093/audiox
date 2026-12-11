@@ -166,6 +166,7 @@ struct AudioSfxTriggerEvent {
     uint8_t slotIndex;
     uint8_t holdStart;
     uint8_t followActive;
+    uint16_t edo;
     float pitchRatio;
     char targetId[64];
 };
@@ -241,6 +242,7 @@ struct AudioContext {
     char sfxPlayingBasenames[AUDIO_SFX_SLOT_COUNT][MIDI_SFX_PATH_MAX];
     mutable std::mutex sfxPlayingMutex;
     std::unordered_map<std::string, std::string> soundSynthLinks;
+    std::unordered_map<std::string, uint16_t> soundEdoLinks;
     mutable std::mutex soundSynthsMutex;
     std::string activeInstrumentTarget;
     std::string samplerSelectedName;
@@ -366,6 +368,7 @@ struct AudioContext {
                                 bool *outEnabled = nullptr,
                                 bool *outFollowActive = nullptr,
                                 bool *outUseSampler = nullptr) const;
+    uint16_t resolveMidiSoundEdo(const char *sfxPath) const;
     void setSoundboardMode(uint8_t mode);
     uint8_t getSoundboardMode() const;
 

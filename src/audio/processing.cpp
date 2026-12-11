@@ -1400,6 +1400,11 @@ static bool dispatchMidiToGraph(RuntimeGraph *rt,
             audiox::effects::fmSynthMidiEvent(state, status, data0, data1);
             rt->silentEffectChannels[node] = 0;
             delivered = true;
+        } else if (params.type == audiox::effects::EFFECT_SOUNDFONT) {
+            audiox::effects::soundFontMidiEvent(params.soundfontState, params.values, effectiveEdo,
+                                              status, data0, data1);
+            rt->silentEffectChannels[node] = 0;
+            delivered = params.soundfontState != nullptr;
         }
     }
     return delivered;
@@ -2698,11 +2703,15 @@ static void prepareNativeBlock(AudioContext *ctx, RuntimeGraph *rt, audiox::grap
             rt->silentEffectChannels[index] = 0;
             rt->processedEffectType[index] = params.type;
             rt->processedEffectEnabled[index] = params.enabled;
+            if (!params.enabled && params.type == audiox::effects::EFFECT_SOUNDFONT)
+                audiox::effects::resetSoundFont(params.soundfontState);
         }
         if (node.plugin || !params.enabled || node.blocked) continue;
         audiox::effects::clampSlotParams(&node.params);
         for (unsigned channel = 0; channel < node.channels; ++channel) {
-            if (initialize || changed)
+            if (params.type == audiox::effects::EFFECT_SOUNDFONT)
+                node.states[channel] = params.soundfontState;
+            else if (initialize || changed)
                 node.states[channel] = audiox::effects::compiledStateFor(thing.id, channel, params.type);
         }
         if (params.type == audiox::effects::EFFECT_PITCH)

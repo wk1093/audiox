@@ -124,6 +124,35 @@ documentation- or test-only changes plainly.
 
 ## Validation
 
+### C/C++ formatting and naming
+
+Install `clang-format` and `clang-tidy` for the optional, repository-local
+`.clang-format` and `.clang-tidy` configurations. Format only files you change;
+no repository-wide reformat or rename is required.
+
+Formatting uses four spaces, attached braces (including function definitions),
+`int *p` pointer placement, and no column limit. Include ordering and comment
+wrapping are left alone, and short conditionals and loops may stay on one line.
+
+Clang-tidy enables only naming checks: global variables and enum values use
+`UPPER_CASE`, functions, methods, members, parameters and local variables use
+`camelBack`, and types (including enum types) use `CamelCase`. Checks are
+advisory; existing names are not automatically rewritten.
+
+```sh
+clang-format -i src/audio/effects/gain.cpp
+clang-format --dry-run --Werror src/audio/effects/gain.cpp
+clang-tidy src/audio/effects/gain.cpp -- -std=c++17 -Iinclude
+```
+
+For files with additional dependencies or target-specific definitions, supply
+their compile flags after `--`, or use `clang-tidy -p <build-directory>` with a
+matching `compile_commands.json`. The Make build does not generate that database
+automatically. Do not use `--fix` for broad naming changes: external APIs and
+serialization names may need to remain stable.
+
+### Tests
+
 Run the smallest relevant test set while iterating. Before a release, run
 `make test` and build the affected firmware target.
 

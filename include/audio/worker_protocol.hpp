@@ -11,7 +11,7 @@ static_assert(std::atomic<uint32_t>::is_always_lock_free);
 static_assert(std::atomic<bool>::is_always_lock_free);
 
 constexpr uint32_t kMagic = 0x41585731;
-constexpr uint32_t kVersion = 7;
+constexpr uint32_t kVersion = 8;
 
 template <typename T> struct Mailbox {
     static_assert(std::is_trivially_copyable_v<T>);
@@ -36,6 +36,7 @@ struct Effect {
     char type[24]{};
     uint8_t enabled{};
     uint8_t midiHook{};
+    char soundfont[160]{};
     uint64_t revision{};
     float values[audiox::effects::EFFECT_PARAM_MAX]{};
 };

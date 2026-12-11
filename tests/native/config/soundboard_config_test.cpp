@@ -3,6 +3,7 @@
 #include "midi/context.hpp"
 #include "touch/context.hpp"
 #include "../script_device_stubs.hpp"
+#include "../audio/soundfont_fixture.hpp"
 
 #include <cassert>
 #include <cstdio>
@@ -224,8 +225,8 @@ int main() {
     data.actionMappingCount = 1;
     data.actionMappings[0] = {39, MIDI_ACTION_STOP_ALL};
     data.effectStateCount = 2;
-    data.effectStates[0] = {"fx_7", "cut", 1, 0, 0, 0, 0, "", 0, 0};
-    data.effectStates[1] = {"fx_8", "gain", 1, 1, 0, 0, 0, "", 0, 0};
+    data.effectStates[0] = {"fx_7", "cut", 1, 0, 0, 0, 0, "", 0, 0, ""};
+    data.effectStates[1] = {"fx_8", "gain", 1, 1, 0, 0, 0, "", 0, 0, ""};
     data.effectParamCount = 1;
     data.effectParams[0] = {"fx_7", "channels", 6};
     data.effectToggleMappingCount = 1;
@@ -771,6 +772,36 @@ int main() {
             assert(config.readMidiMapFile().effectStateCount == savedBeforeBuiltinCount);
         }
         puts("New builtin HTTP creation, parameter metadata, full parameter persistence/reload and deletion tests passed");
+        {
+            const auto bytes = soundfont_test::font();
+            FILE *upload = tmpfile();
+            assert(upload && fwrite(bytes.data(), 1, bytes.size(), upload) == bytes.size());
+            assert(fflush(upload) == 0);
+            std::string error;
+            assert(audiox::effects::installSoundFont(fileno(upload), "HTTP Test.sf2", error));
+            assert(fclose(upload) == 0);
+            assert(pluginRequest("POST", "/api/effect/create", "type=soundfont").find("200 OK") != std::string::npos);
+            saved = config.readMidiMapFile();
+            const std::string effectId = saved.effectStates[saved.effectStateCount - 1].effectId;
+            const std::string selection = "id=" + effectId + "&soundfont_hex=" + scriptHexEncode("HTTP Test.sf2") +
+                "&param=preset&value=1";
+            assert(pluginRequest("POST", "/api/effect/set", selection).find("200 OK") != std::string::npos);
+            const auto metadata = pluginRequest("GET", "/api/effects", "");
+            assert(metadata.find("\"soundfont\":\"HTTP Test.sf2\",\"soundfont_loaded\":true") != std::string::npos);
+            assert(pluginRequest("POST", "/api/effect/set", "id=" + effectId + "&param=preset&value=2")
+                .find("400 Bad Request") != std::string::npos);
+            assert(pluginRequest("POST", "/api/effect/set", "id=" + effectId + "&soundfont_hex=zz")
+                .find("400 Bad Request") != std::string::npos);
+            assert(pluginRequest("POST", "/api/effect/set", "id=" + effectId + "&soundfont_hex=" +
+                scriptHexEncode("Missing.sf2")).find("422 Unprocessable Entity") != std::string::npos);
+            audio.loadEffectsFromConfig();
+            audiox::effects::SlotParams restored{};
+            assert(audio.getEffectParams(effectId.c_str(), &restored) == RET_OK);
+            assert(restored.soundfontState && !strcmp(restored.soundfont, "HTTP Test.sf2") && restored.values[1] == 1);
+            assert(pluginRequest("POST", "/api/effect/delete", "id=" + effectId).find("200 OK") != std::string::npos);
+            assert(unlink("soundfonts/HTTP Test.sf2") == 0);
+            assert(rmdir("soundfonts") == 0);
+        }
         {
             const auto created = pluginRequest("POST", "/api/effect/create", "type=advanced_eq");
             const size_t idAt = created.find("\"id\":\"") + 6;

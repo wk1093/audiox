@@ -38,6 +38,13 @@ thread cannot acknowledge silence within 250 ms, recall fails without changing
 the setup. Disconnected device routes remain stored but cannot sound until the
 device returns. Custom effect plugins must remain installed.
 
+Each setup supports up to 32 effect instances, including 32 instances of the
+same built-in synth or stereo delay. The separate budget of 1,024 saved effect
+parameters still applies (Advanced EQ uses 130 parameters per instance).
+SoundFont scenes store the font filename and preset, not the sample bank;
+keep the corresponding files in `/audiox/soundfonts/`. An unavailable bank or
+preset prevents recall without replacing the current setup.
+
 ## Storage and compatibility
 
 Scenes are independent versioned files in `/audiox/config/scenes/<id>.scene`, written

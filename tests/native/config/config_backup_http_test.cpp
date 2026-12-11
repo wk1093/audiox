@@ -6,6 +6,7 @@
 #include <string>
 #include <thread>
 #include <sys/statvfs.h>
+#include "../audio/soundfont_fixture.hpp"
 
 namespace {
 int rebootRequests = 0;
@@ -227,6 +228,23 @@ void testTransport(const char *upgrade, const std::string &badArchive) {
         close(fd);
     };
     const std::string head = " HTTP/1.1\r\nHost: localhost\r\n";
+    for (size_t padding : {size_t(0), size_t(65536)}) {
+        const auto font = soundfont_test::font(padding);
+        const std::string name = padding ? "Large.sf2" : "Small.sf2";
+        const std::string path = "/api/soundfonts/upload?name_hex=" + scriptHexEncode(name.c_str());
+        const std::string header = "PUT " + path + head +
+            "Content-Length: " + std::to_string(font.size()) + "\r\n\r\n";
+        const std::string bytes(reinterpret_cast<const char *>(font.data()), font.size());
+        expect(request(header + bytes), "201 Created");
+        assert(get(("soundfonts/" + name).c_str()) == bytes);
+        expect(request(header + bytes), "already exists");
+    }
+    expect(request("PUT /api/soundfonts/upload?name_hex=4261642e736632" + head +
+        "Content-Length: 4\r\n\r\nnope"), "422 Unprocessable Entity");
+    assert(!fs::exists("soundfonts/Bad.sf2"));
+    expect(request("PUT /api/soundfonts/upload?name_hex=4261642e736632" + head +
+        "Content-Length: 67108865\r\n\r\n"), "413 Payload Too Large");
+    expect(request("POST /api/soundfonts/upload" + head + "Content-Length: 0\r\n\r\n"), "405 Method Not Allowed");
     const std::string status = "GET /api/config/restore/check?size=20" + head + "\r\n";
     const std::string restore = "PUT /api/config/restore" + head +
         "Content-Length: " + std::to_string(badArchive.size()) + "\r\n\r\n";

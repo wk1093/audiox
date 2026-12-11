@@ -1,6 +1,7 @@
 #include "audio/worker_protocol.hpp"
 #include "audio/plugin_registry.hpp"
 #include "../script_device_stubs.hpp"
+#include "soundfont_fixture.hpp"
 
 #include <cassert>
 #include <chrono>
@@ -213,6 +214,30 @@ int main(int argc, char **argv) {
             return ctx->nodeChannelLevels[1][0].load() > 0.16f &&
                    ctx->nodeChannelLevels[2][0].load() > 0.08f;
         }, service);
+        std::filesystem::create_directory("soundfonts");
+        {
+            const auto bytes = soundfont_test::font();
+            std::ofstream file("soundfonts/Worker.sf2", std::ios::binary);
+            file.write(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+            assert(file.good());
+        }
+        assert(ctx->setEffectType("worker_plugin", audiox::effects::EFFECT_SOUNDFONT) == RET_OK);
+        std::string fontError;
+        assert(ctx->setEffectSoundFont("worker_plugin", "Worker.sf2", 1, fontError) == RET_OK);
+        assert(ctx->setEffectMidiHook("worker_plugin", audiox::effects::MIDI_HOOK_ALWAYS) == RET_OK);
+        until([&] { return levelIs(0.125f); }, service);
+        assert(ctx->sendMidiToEffect("worker_plugin", 0x90, 69, 127) == RET_OK);
+        until([&] { return ctx->nodeChannelLevels[1][0].load() > 0.2f; }, service);
+        assert(ctx->setEffectParam("worker_plugin", "gain", 0) == RET_OK);
+        until([&] { return levelIs(0.125f); }, service);
+        assert(ctx->setEffectParam("worker_plugin", "gain", 0.7f) == RET_OK);
+        until([&] { return ctx->nodeChannelLevels[1][0].load() > 0.2f; }, service);
+        assert(ctx->sendMidiToEffect("worker_plugin", 0x80, 69, 0) == RET_OK);
+        until([&] { return levelIs(0.125f); }, service);
+        assert(ctx->sendMidiToEffect("worker_plugin", 0x90, 69, 127) == RET_OK);
+        until([&] { return ctx->nodeChannelLevels[1][0].load() > 0.2f; }, service);
+        assert(ctx->setEffectType("worker_plugin", audiox::effects::EFFECT_SOUNDFONT) == RET_OK);
+        until([&] { return levelIs(0.125f); }, service);
     }
     assert(chdir(previous.c_str()) == 0);
     std::filesystem::remove_all(temporary);

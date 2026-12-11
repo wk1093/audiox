@@ -12,7 +12,7 @@
     multiband: 'Multiband Compressor', noise_reduction: 'Noise Reduction',
     advanced_eq: 'Advanced EQ', bass_enhancer: 'Bass Enhancer', crossfeed: 'Crossfeed', maximizer: 'Maximizer',
     delay: 'Delay', harp: 'Harp Synth', piano: 'Piano Synth (WIP)',
-    primitive_synth: 'Primitive Synth', fm_synth: 'FM Synth',
+    primitive_synth: 'Primitive Synth', fm_synth: 'FM Synth', soundfont: 'SoundFont Synth',
   };
 
   // ---------------------------------------------------------------- helpers
@@ -382,7 +382,7 @@
 
   // ---------------------------------------------------------------- JSON views
   const isMidiCapable = (fx) => fx.type === 'harp' || fx.type === 'piano' ||
-    fx.type === 'primitive_synth' || fx.type === 'fm_synth' || !!plugin(fx.type)?.midi;
+    fx.type === 'primitive_synth' || fx.type === 'fm_synth' || fx.type === 'soundfont' || !!plugin(fx.type)?.midi;
   function effectJson(fx) {
     const spec = specFor(fx.type);
     const meta = plugin(fx.type);
@@ -667,6 +667,8 @@
 
   // Plugins
   on('GET', '/api/plugins', () => reply({ plugins: S.plugins }));
+  on('GET', '/api/soundfonts', () => reply({ soundfonts: [] }));
+  on('PUT', '/api/soundfonts/upload', () => fail('SoundFont uploads are disabled in the live demo.', 403));
   on('PUT', '/api/plugins/install', () => fail('Installing native plugins is disabled in the live demo.', 403));
   on('POST', '/api/plugins/reload', () => reply('plugin reloaded\n'));
   on('POST', '/api/plugins/remove', () => fail('Removing plugins is disabled in the live demo.', 403));

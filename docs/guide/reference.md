@@ -181,7 +181,11 @@ unavailable. The commands require access to your device, not this docs site.
 | `GET /api/audio/volumes` | Audio thing IDs/names and current gains |
 | `POST /api/audio/volume/set` | Set and save a gain using `id` and `gain` |
 | `GET /api/effects` | Existing effects, display `name`, saved `custom_name`, parameter metadata, and MIDI assignments |
+| `GET /api/soundfonts` | List uploaded SF2 filenames |
+| `GET /api/soundfonts/presets?name_hex=...` | List preset indices, names and zero-based bank/program numbers |
+| `PUT /api/soundfonts/upload?name_hex=...` | Upload raw SF2 bytes, up to 64 MiB; filenames are ASCII encoded as hex; existing files are not overwritten |
 | `POST /api/effect/create`, `/set`, `/delete` | Manage an effect or its parameters |
+| `POST /api/effect/set` with `id`, `soundfont_hex`, `param=preset`, `value` | Load a font and zero-based preset index into a `soundfont` synth |
 | `POST /api/effect/name` | Save `id` and `name_hex` (UTF-8 encoded as hex, up to 63 decoded bytes); empty name restores automatic naming |
 | `POST /api/effect/midi_cc/set`, `/delete` | Effect parameter CC mapping |
 | `POST /api/effect/midi_toggle/set`, `/delete` | Effect bypass-note mapping |

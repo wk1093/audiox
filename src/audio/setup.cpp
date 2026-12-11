@@ -992,6 +992,7 @@ void AudioContext::loadEffectsFromConfig() {
 
     std::unordered_map<std::string, audiox::effects::SlotParams> states;
     std::unordered_map<std::string, std::unique_ptr<audiox::plugin::PluginHost>> hosts;
+    std::unordered_map<std::string, std::shared_ptr<audiox::effects::SoundFontState>> fonts;
 
     uint32_t maxId = 0;
     uint32_t count = data.effectStateCount;
@@ -1023,6 +1024,14 @@ void AudioContext::loadEffectsFromConfig() {
             params.pluginHost = host.get();
             if (host) hosts[cfg.effectId] = std::move(host);
         }
+        if (params.type == audiox::effects::EFFECT_SOUNDFONT && cfg.soundfont[0]) {
+            std::string error;
+            auto font = audiox::effects::loadSoundFont(cfg.soundfont, error);
+            snprintf(params.soundfont, sizeof(params.soundfont), "%s", cfg.soundfont);
+            params.soundfontState = font.get();
+            if (font) fonts[cfg.effectId] = std::move(font);
+            else printf("[SOUNDFONT] [WARN] Effect %s: %s\n", cfg.effectId, error.c_str());
+        }
         states[cfg.effectId] = params;
 
         unsigned parsedId = 0;
@@ -1049,8 +1058,10 @@ void AudioContext::loadEffectsFromConfig() {
 
     std::lock_guard<std::mutex> lock(effectsMutex);
     while (!pluginHosts.empty()) retirePlugin(pluginHosts.begin()->first.c_str());
+    while (!soundfontHosts.empty()) retirePlugin(soundfontHosts.begin()->first.c_str());
     effectStates.swap(states);
     pluginHosts.swap(hosts);
+    soundfontHosts.swap(fonts);
     pluginFaultReported.clear();
     nextEffectId = maxId + 1U;
     if (nextEffectId == 0) {
@@ -1136,6 +1147,8 @@ int AudioContext::setEffectType(const char *thingId, uint8_t type) {
     params.type = type;
     params.midiHook = audiox::effects::defaultMidiHookForType(type);
     params.pluginHost = nullptr;
+    params.soundfontState = nullptr;
+    params.soundfont[0] = '\0';
     audiox::effects::setSlotDefaultsForType(&params, type);
     std::unique_ptr<audiox::plugin::PluginHost> host;
     if (audiox::plugin::isPluginType(type)) {
@@ -1148,6 +1161,36 @@ int AudioContext::setEffectType(const char *thingId, uint8_t type) {
     params.enabled = it->second.enabled;
     attachPlugin(thingId, params, std::move(host));
     it->second = params;
+    effectStatesSeq.fetch_add(1U, std::memory_order_release);
+    return RET_OK;
+}
+
+int AudioContext::setEffectSoundFont(const char *thingId, const char *name, int preset, std::string &error) {
+    audiox::effects::SlotParams params{};
+    if (getEffectParams(thingId, &params) != RET_OK || params.type != audiox::effects::EFFECT_SOUNDFONT) {
+        error = "SoundFont effect not found";
+        return RET_ERR;
+    }
+    auto font = audiox::effects::loadSoundFont(name, error);
+    if (!font) return RET_ERR;
+    std::vector<audiox::effects::SoundFontPreset> presets;
+    if (!audiox::effects::soundFontPresets(name, presets, error)) return RET_ERR;
+    if (preset < 0 || size_t(preset) >= presets.size()) {
+        error = "SoundFont preset does not exist";
+        return RET_ERR;
+    }
+    std::lock_guard<std::mutex> lock(effectsMutex);
+    auto found = effectStates.find(thingId);
+    if (found == effectStates.end() || found->second.type != audiox::effects::EFFECT_SOUNDFONT) {
+        error = "SoundFont effect changed while loading";
+        return RET_ERR;
+    }
+    retirePlugin(thingId);
+    auto &updated = found->second;
+    snprintf(updated.soundfont, sizeof(updated.soundfont), "%s", name);
+    updated.soundfontState = font.get();
+    updated.values[1] = float(preset);
+    soundfontHosts[thingId] = std::move(font);
     effectStatesSeq.fetch_add(1U, std::memory_order_release);
     return RET_OK;
 }
@@ -1337,6 +1380,10 @@ int AudioContext::createEffect(const char *type, char *outId, size_t outIdSize) 
     char idBuf[64];
     {
         std::lock_guard<std::mutex> lock(effectsMutex);
+        if (effectStates.size() >= MIDI_EFFECT_STATES_MAX) {
+            printf("[AUDIO] [WARN] effect capacity (%u) reached\n", MIDI_EFFECT_STATES_MAX);
+            return RET_WARN;
+        }
         for (;;) {
             unsigned id = nextEffectId++;
             if (nextEffectId == 0) {
@@ -1355,6 +1402,10 @@ int AudioContext::createEffect(const char *type, char *outId, size_t outIdSize) 
         if (!host) return RET_ERR;
     }
     std::lock_guard<std::mutex> lock(effectsMutex);
+    if (effectStates.size() >= MIDI_EFFECT_STATES_MAX) {
+        printf("[AUDIO] [WARN] effect capacity (%u) reached\n", MIDI_EFFECT_STATES_MAX);
+        return RET_WARN;
+    }
     attachPlugin(idBuf, params, std::move(host));
     effectStates[idBuf] = params;
     effectStatesSeq.fetch_add(1U, std::memory_order_release);

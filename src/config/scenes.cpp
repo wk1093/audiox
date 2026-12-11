@@ -99,6 +99,16 @@ bool readPath(const std::string &path, const std::string &id, Scene &out, std::s
             effect.enabled = enabled;
             effect.gain = effect.drive = effect.clip = effect.output = 1.0f;
             scene.effects.push_back(effect);
+        } else if (tag == "soundfont") {
+            std::string id;
+            if (!(fields >> value >> id) || !decode(value, decoded))
+                return fail(error, "invalid scene SoundFont");
+            auto effect = std::find_if(scene.effects.begin(), scene.effects.end(),
+                [&](const auto &e) { return decoded == e.effectId; });
+            if (effect == scene.effects.end() || effect->soundfont[0] ||
+                !decode(id, decoded) || !effects::validSoundFontName(decoded.c_str()))
+                return fail(error, "invalid scene SoundFont");
+            copy(effect->soundfont, decoded);
         } else if (tag == "param") {
             MidiEffectParam param{};
             std::string name;
@@ -172,6 +182,8 @@ bool validate(const Scene &scene, std::string &error, bool requireAvailable) {
         if (strnlen(e.effectId, sizeof(e.effectId)) == sizeof(e.effectId) ||
             strnlen(e.type, sizeof(e.type)) == sizeof(e.type) ||
             strnlen(e.name, sizeof(e.name)) == sizeof(e.name) ||
+            strnlen(e.soundfont, sizeof(e.soundfont)) == sizeof(e.soundfont) ||
+            (e.soundfont[0] && (strcmp(e.type, "soundfont") || !effects::validSoundFontName(e.soundfont))) ||
             !textValid(e.effectId, 63) || !textValid(e.name, 63, true) || e.enabled > 1)
             return fail(error, "invalid scene effect");
         const bool isPlugin = plugin::validTypeName(e.type);
@@ -272,9 +284,12 @@ bool Store::save(const Scene &scene, std::string &error) const {
         encode(scene.name).c_str(), scene.channel, scene.note, scene.helper ? 1 : 0);
     for (const auto &route : scene.routes) fprintf(fp, "route %s\n", encode(route).c_str());
     for (const auto &v : scene.volumes) fprintf(fp, "volume %s %.9g\n", encode(v.thingId).c_str(), double(v.gain));
-    for (const auto &e : scene.effects)
+    for (const auto &e : scene.effects) {
         fprintf(fp, "effect %s %s %u %s\n", encode(e.effectId).c_str(), e.type, e.enabled,
             e.name[0] ? encode(e.name).c_str() : "-");
+        if (e.soundfont[0])
+            fprintf(fp, "soundfont %s %s\n", encode(e.effectId).c_str(), encode(e.soundfont).c_str());
+    }
     for (const auto &p : scene.params)
         fprintf(fp, "param %s %s %.9g\n", encode(p.effectId).c_str(), p.param, double(p.value));
     bool ok = fflush(fp) == 0 && fsync(fd) == 0;
@@ -325,6 +340,7 @@ bool capture(Audiox *app, Scene &scene, std::string &error) {
             MidiEffectState state{};
             copy(state.effectId, entry.first);
             copy(state.type, effects::effectTypeToString(params.type));
+            copy(state.soundfont, params.soundfont);
             state.enabled = params.enabled;
             state.gain = state.drive = state.clip = state.output = 1.0f;
             for (uint32_t i = 0; i < map.effectStateCount && i < MIDI_EFFECT_STATES_MAX; ++i)
@@ -354,6 +370,7 @@ bool recall(Audiox *app, const Scene &scene, std::string &error) {
         return fail(error, "previous scene transition is still pending");
     std::unordered_map<std::string, effects::SlotParams> states;
     std::unordered_map<std::string, std::unique_ptr<plugin::PluginHost>> hosts;
+    std::unordered_map<std::string, std::shared_ptr<effects::SoundFontState>> fonts;
     uint32_t nextId = 1;
     for (const auto &effect : scene.effects) {
         effects::SlotParams params{};
@@ -368,6 +385,16 @@ bool recall(Audiox *app, const Scene &scene, std::string &error) {
             if (!host) return fail(error, "scene plugin could not start; setup unchanged");
             params.pluginHost = host.get();
             hosts[effect.effectId] = std::move(host);
+        }
+        if (params.type == effects::EFFECT_SOUNDFONT && effect.soundfont[0]) {
+            auto font = effects::loadSoundFont(effect.soundfont, error);
+            if (!font) return false;
+            std::vector<effects::SoundFontPreset> presets;
+            if (!effects::soundFontPresets(effect.soundfont, presets, error)) return false;
+            if (params.values[1] >= presets.size()) return fail(error, "scene SoundFont preset unavailable");
+            copy(params.soundfont, effect.soundfont);
+            params.soundfontState = font.get();
+            fonts[effect.effectId] = std::move(font);
         }
         states[effect.effectId] = params;
         unsigned id = 0;
@@ -425,8 +452,10 @@ bool recall(Audiox *app, const Scene &scene, std::string &error) {
     {
         std::lock_guard<std::mutex> effectLock(audio.effectsMutex);
         while (!audio.pluginHosts.empty()) audio.retirePlugin(audio.pluginHosts.begin()->first.c_str());
+        while (!audio.soundfontHosts.empty()) audio.retirePlugin(audio.soundfontHosts.begin()->first.c_str());
         audio.effectStates.swap(states);
         audio.pluginHosts.swap(hosts);
+        audio.soundfontHosts.swap(fonts);
         audio.pluginFaultReported.clear();
         audio.nextEffectId = nextId;
         audio.effectStatesSeq.fetch_add(1, std::memory_order_release);

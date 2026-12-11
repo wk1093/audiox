@@ -21,6 +21,7 @@
 #include "audio/effects/piano.hpp"
 #include "audio/effects/primitive_synth.hpp"
 #include "audio/effects/fm_synth.hpp"
+#include "audio/effects/soundfont.hpp"
 #include "audio/plugin_registry.hpp"
 #include "audio/plugin_host.hpp"
 
@@ -213,6 +214,11 @@ constexpr EffectParamSpec kFmSynthParams[] = {
     {"release_ms", "Release ms", 5, 5000, 250},
 };
 
+constexpr EffectParamSpec kSoundFontParams[] = {
+    {"gain", "Output Gain", 0, 4, 0.7f},
+    {"preset", "Preset Index", 0, 4095, 0},
+};
+
 constexpr EffectTypeSpec kTypeSpecs[] = {
     {EFFECT_GAIN, kGainParams, kGainParamCount},
     {EFFECT_DISTORTION, kDistortionParams, kDistortionParamCount},
@@ -234,6 +240,7 @@ constexpr EffectTypeSpec kTypeSpecs[] = {
     {EFFECT_PIANO, kPianoParams, 8},
     {EFFECT_PRIMITIVE_SYNTH, kPrimitiveSynthParams, 9},
     {EFFECT_FM_SYNTH, kFmSynthParams, 9},
+    {EFFECT_SOUNDFONT, kSoundFontParams, 2},
 };
 
 inline float clampValue(float value, float minValue, float maxValue) {
@@ -308,11 +315,11 @@ StateBank<AdvancedEqState> advancedEqStates;
 StateBank<BassEnhancerState> bassEnhancerStates;
 StateBank<CrossfeedState> crossfeedStates;
 StateBank<MaximizerState> maximizerStates;
-StateBank<DelayState, 32> delayStates;
-StateBank<HarpState, 16> harpStates;
-StateBank<PianoState, 16> pianoStates;
-StateBank<PrimitiveSynthState, 16> primitiveSynthStates;
-StateBank<FmSynthState, 16> fmSynthStates;
+StateBank<DelayState, 64> delayStates;
+StateBank<HarpState, 32> harpStates;
+StateBank<PianoState, 32> pianoStates;
+StateBank<PrimitiveSynthState, 32> primitiveSynthStates;
+StateBank<FmSynthState, 32> fmSynthStates;
 struct ActiveSlot {
     uint8_t type{};
     bool enabled{};
@@ -380,6 +387,8 @@ uint8_t effectTypeFromString(const char *text) {
         return EFFECT_PRIMITIVE_SYNTH;
     if (!strcmp(text, "fm_synth"))
         return EFFECT_FM_SYNTH;
+    if (!strcmp(text, "soundfont"))
+        return EFFECT_SOUNDFONT;
     return EFFECT_GAIN;
 }
 
@@ -425,6 +434,8 @@ const char *effectTypeToString(uint8_t type) {
         return "primitive_synth";
     case EFFECT_FM_SYNTH:
         return "fm_synth";
+    case EFFECT_SOUNDFONT:
+        return "soundfont";
     case EFFECT_GAIN:
     default:
         return "gain";
@@ -445,6 +456,7 @@ bool isIntegerEffectParam(uint8_t type, uint8_t index) {
     case EFFECT_PITCH: return index == 6;
     case EFFECT_PIANO: return index == 6;
     case EFFECT_PRIMITIVE_SYNTH: return index == 1;
+    case EFFECT_SOUNDFONT: return index == 1;
     case EFFECT_ADVANCED_EQ:
         return index == 1 || (index >= kAdvancedEqFirstBandParam &&
                               (index - kAdvancedEqFirstBandParam) % kAdvancedEqParamsPerBand == 0);
@@ -495,6 +507,9 @@ int setSlotParamValue(SlotParams *params, const char *paramName, float value) {
     if (!spec || index >= EFFECT_PARAM_MAX) {
         return RET_ERR;
     }
+    if (params->type == EFFECT_SOUNDFONT && index == 1 && params->soundfontState &&
+        (value < 0 || roundf(value) >= params->soundfontState->presetCount))
+        return RET_ERR;
 
     params->values[index] = clampValue(value, spec->minValue, spec->maxValue);
     if (isIntegerEffectParam(params->type, index)) params->values[index] = roundf(params->values[index]);
@@ -513,7 +528,9 @@ int setSlotParamNormalized(SlotParams *params, const char *paramName, float norm
     }
 
     normalized = clampValue(normalized, 0.0f, 1.0f);
-    const float value = spec->minValue + (spec->maxValue - spec->minValue) * normalized;
+    const float maximum = params->type == EFFECT_SOUNDFONT && index == 1 && params->soundfontState ?
+        float(params->soundfontState->presetCount - 1) : spec->maxValue;
+    const float value = spec->minValue + (maximum - spec->minValue) * normalized;
     return setSlotParamValue(params, paramName, value);
 }
 
@@ -583,12 +600,14 @@ bool slotHasPendingAudio(const char *effectId, uint8_t channel, const SlotParams
     if (audiox::plugin::isPluginType(params.type))
         return params.pluginHost && params.pluginHost->hasPendingAudio(threshold);
     if (!isBuiltinEffectType(params.type)) return true;
-    return builtinHasPendingAudio(params.type, compiledStateFor(effectId, channel, params.type, false), threshold);
+    return builtinHasPendingAudio(params.type, params.type == EFFECT_SOUNDFONT ? params.soundfontState :
+        compiledStateFor(effectId, channel, params.type, false), threshold);
 }
 
 bool slotNeedsSilentProcessing(const char *effectId, uint8_t channel, const SlotParams &params) {
     if (slotHasPendingAudio(effectId, channel, params)) return true;
-    return builtinNeedsSilentProcessing(params, compiledStateFor(effectId, channel, params.type, false));
+    return builtinNeedsSilentProcessing(params, params.type == EFFECT_SOUNDFONT ? params.soundfontState :
+        compiledStateFor(effectId, channel, params.type, false));
 }
 
 void resetSlotAudio(const char *effectId, uint8_t channel) {
@@ -620,8 +639,11 @@ void prepareSlotAudio(const char *effectId, uint8_t channel, const SlotParams &p
     if (channel >= 2)
         return;
     auto *active = activeSlots.find(effectId, channel);
-    if (active->type != params.type || (active->enabled && !params.enabled))
+    if (active->type != params.type || (active->enabled && !params.enabled)) {
         resetSlotAudio(effectId, channel);
+        if (channel == 0 && active->type == EFFECT_SOUNDFONT && active->enabled && !params.enabled)
+            resetSoundFont(params.soundfontState);
+    }
     active->type = params.type;
     active->enabled = params.enabled;
 }
@@ -678,11 +700,15 @@ void processSlot(const char *effectId, uint8_t channel, const SlotParams &params
         memset(out, 0, sizeof(float) * frames);
         return;
     }
-    void *state = compiledStateFor(effectId, channel, clamped.type);
+    void *state = clamped.type == EFFECT_SOUNDFONT ? clamped.soundfontState :
+        compiledStateFor(effectId, channel, clamped.type);
     const void *plan = clamped.type == EFFECT_PITCH ? &getPitchPlan() : nullptr;
     compiledDsp->entries[clamped.type](in, out, frames, clamped.values, state, plan);
 #else
     switch (clamped.type) {
+    case EFFECT_SOUNDFONT:
+        processSoundFont(StereoIo{{in, in}, {out, out}}, frames, clamped.values, clamped.soundfontState);
+        return;
     case EFFECT_ADVANCED_EQ:
         processAdvancedEq(in, out, frames, clamped.values, advancedEqStates.find(effectId, channel));
         return;
@@ -797,6 +823,7 @@ void processStereoSlot(const char *effectId, const SlotParams &params, const flo
         return;
     }
     compiledDsp->entries[clamped.type](in[0], out[0], frames, clamped.values,
+                                       clamped.type == EFFECT_SOUNDFONT ? clamped.soundfontState :
                                        compiledStateFor(effectId, 0, clamped.type), &io);
 #else
     if (clamped.type == EFFECT_CROSSFEED)
@@ -809,6 +836,8 @@ void processStereoSlot(const char *effectId, const SlotParams &params, const flo
         processPiano(io, frames, clamped.values, pianoStates.find(effectId, 0));
     else if (clamped.type == EFFECT_PRIMITIVE_SYNTH)
         processPrimitiveSynth(io, frames, clamped.values, primitiveSynthStates.find(effectId, 0));
+    else if (clamped.type == EFFECT_SOUNDFONT)
+        processSoundFont(io, frames, clamped.values, clamped.soundfontState);
     else
         processFmSynth(io, frames, clamped.values, fmSynthStates.find(effectId, 0));
 #endif

@@ -2,6 +2,7 @@
 #include "config/file.hpp"
 #include "audio/midi_clip.hpp"
 #include "audio/plugin_registry.hpp"
+#include "audio/effects/soundfont.hpp"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -467,7 +468,8 @@ static int parseEffectStateLine(const char *value,
         strcmp(parts[1], "harp") != 0 &&
         strcmp(parts[1], "piano") != 0 &&
         strcmp(parts[1], "primitive_synth") != 0 &&
-        strcmp(parts[1], "fm_synth") != 0 && !audiox::plugin::validTypeName(parts[1])) {
+        strcmp(parts[1], "fm_synth") != 0 &&
+        strcmp(parts[1], "soundfont") != 0 && !audiox::plugin::validTypeName(parts[1])) {
         return RET_ERR;
     }
 
@@ -996,6 +998,25 @@ static int readMidiMapPath(const char *path, MidiMapData *out, bool scriptsOnly 
                 }
             }
             if (!valid) printf("[CONFIG] [WARN] invalid fx_name (must follow its fx_state)\n");
+        } else if (strcmp(key, "fx_soundfont") == 0) {
+            char *comma = strchr(value, ',');
+            bool valid = false;
+            if (comma) {
+                *comma = '\0';
+                char name[160]{};
+                if (scriptHexDecode(comma + 1, name, sizeof(name)) &&
+                    audiox::effects::validSoundFontName(name)) {
+                    for (uint32_t i = 0; i < data.effectStateCount; ++i) {
+                        auto &state = data.effectStates[i];
+                        if (!strcmp(state.effectId, value) && !strcmp(state.type, "soundfont")) {
+                            copyBounded(state.soundfont, sizeof(state.soundfont), name);
+                            valid = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!valid) printf("[CONFIG] [WARN] invalid fx_soundfont (must follow its fx_state)\n");
         } else if (strcmp(key, "fx_midi_hook") == 0) {
             char *comma = strchr(value, ',');
             bool valid = false;
@@ -1326,6 +1347,10 @@ static int writeMidiMapPath(const char *path, MidiMapData *data, bool scriptsOnl
                 fprintf(fd, "fx_name=%s,%s\n", data->effectStates[i].effectId,
                         scriptHexEncode(data->effectStates[i].name).c_str());
             }
+            if (data->effectStates[i].soundfont[0]) {
+                fprintf(fd, "fx_soundfont=%s,%s\n", data->effectStates[i].effectId,
+                        scriptHexEncode(data->effectStates[i].soundfont).c_str());
+            }
             if (data->effectStates[i].hasMidiHook || data->effectStates[i].midiHook != 0U) {
                 fprintf(fd, "fx_midi_hook=%s,%u\n", data->effectStates[i].effectId,
                         (unsigned)data->effectStates[i].midiHook);
@@ -1534,6 +1559,7 @@ void midiEffectDisplayName(const MidiMapData &map, const char *id, const char *t
                         !strcmp(type, "piano") ? "Piano Synth" :
                         !strcmp(type, "primitive_synth") ? "Primitive Synth" :
                         !strcmp(type, "fm_synth") ? "FM Synth" :
+                        !strcmp(type, "soundfont") ? "SoundFont Synth" :
                         !strcmp(type, "reverb") ? "Reverb" : "Gain";
     snprintf(out, capacity, "%s %s", label, !strncmp(id, "fx_", 3) ? id + 3 : id);
 }
@@ -1633,6 +1659,9 @@ int ConfigStore::writeMidiMapFile(MidiMapData *data) {
     for (uint32_t i = 0; i < std::min<uint32_t>(data->effectStateCount, MIDI_EFFECT_STATES_MAX); ++i) {
         const auto &state = data->effectStates[i];
         if (strnlen(state.name, sizeof(state.name)) == sizeof(state.name) ||
+            strnlen(state.soundfont, sizeof(state.soundfont)) == sizeof(state.soundfont) ||
+            (state.soundfont[0] && (strcmp(state.type, "soundfont") ||
+             !audiox::effects::validSoundFontName(state.soundfont))) ||
             !midiEffectNameValid(state.name) ||
             !std::isfinite(state.gain) || !std::isfinite(state.drive) ||
             !std::isfinite(state.clip) || !std::isfinite(state.output)) {

@@ -15,6 +15,7 @@
 #include <mutex>
 
 #include "audio/effects/slot.hpp"
+#include "audio/effects/soundfont.hpp"
 #include "audio/midi_clip.hpp"
 #include "audio/plugin_host.hpp"
 #include "audio/gadget_volume.hpp"
@@ -340,6 +341,12 @@ struct AudioContext {
         std::unique_ptr<audiox::plugin::PluginHost> host;
     };
     std::vector<RetiredPlugin> retiredPlugins;
+    std::unordered_map<std::string, std::shared_ptr<audiox::effects::SoundFontState>> soundfontHosts;
+    struct RetiredSoundFont {
+        uint32_t sequence;
+        std::shared_ptr<audiox::effects::SoundFontState> state;
+    };
+    std::vector<RetiredSoundFont> retiredSoundfonts;
     std::atomic<uint32_t> pluginObservedSeq{0};
 
     AudioContext(Audiox *context);
@@ -406,6 +413,7 @@ struct AudioContext {
     int listEffects(AudioEffectSlotState *out, size_t cap) const;
     int getEffectParams(const char *thingId, audiox::effects::SlotParams *out) const;
     int setEffectType(const char *thingId, uint8_t type);
+    int setEffectSoundFont(const char *thingId, const char *name, int preset, std::string &error);
     int setEffectEnabled(const char *thingId, uint8_t enabled);
 
     float getGraphThingChannelLevel(const char *thingId, int channelIndex) const;

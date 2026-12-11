@@ -32,6 +32,12 @@ function fixture() {
     fetch: async (url, options) => {
       calls.push({ url, ...options });
       if (failure) return { ok: false, status: 500, text: async () => 'disk failure' };
+      if (url === '/api/soundfonts') return { ok: true, text: async () => JSON.stringify({ soundfonts: ['Test.sf2'] }) };
+      if (url.startsWith('/api/soundfonts/presets?')) return { ok: true, text: async () => JSON.stringify({
+        presets: [{ index: 0, name: 'Grand <piano>', bank: 0, program: 0 },
+          { index: 1, name: 'Strings', bank: 0, program: 48 }],
+      }) };
+      if (url.startsWith('/api/soundfonts/upload?')) return { ok: true, text: async () => '{"ok":true}' };
       if (url === '/api/effect/name') {
         const fields = new URLSearchParams(options.body);
         const name = Buffer.from(fields.get('name_hex'), 'hex').toString('utf8');
@@ -42,6 +48,8 @@ function fixture() {
         const fields = new URLSearchParams(options.body);
         effects = effects.map(fx => fx.id !== fields.get('id') ? fx : {
           ...fx, enabled: fields.has('enabled') ? fields.get('enabled') === '1' : fx.enabled,
+          ...(fields.has('soundfont_hex') ? { soundfont: Buffer.from(fields.get('soundfont_hex'), 'hex').toString('utf8'),
+            soundfont_loaded: true } : {}),
           params: fields.has('param') ? { ...fx.params, [fields.get('param')]: Number(fields.get('value')) } : fx.params,
         });
       }
@@ -66,6 +74,50 @@ const gain = {
   id: 'fx_7', type: 'gain', name: 'Mic level', custom_name: 'Mic level', enabled: true,
   params: { level: 1 }, param_meta: [{ name: 'level', label: 'Level', min: 0, max: 4, default: 1 }],
 };
+
+test('SoundFont controls load named presets, upload SF2 bytes and report failures', async () => {
+  const f = fixture();
+  f.setEffects([{ ...gain, type: 'soundfont', name: 'SoundFont Synth', soundfont: '',
+    params: { gain: 0.7, preset: 0 }, param_meta: [
+      { name: 'gain', label: 'Output Gain', min: 0, max: 4, default: 0.7 },
+      { name: 'preset', label: 'Preset Index', min: 0, max: 4095, default: 0 },
+    ] }]);
+  await f.manager.loadEffects();
+  await new Promise(setImmediate);
+  let section = find(f.panel, el => el.className === 'fx-soundfont');
+  const font = find(section, el => el['aria-label'] === 'SoundFont for SoundFont Synth');
+  const preset = find(section, el => el['aria-label'] === 'SoundFont preset for SoundFont Synth');
+  assert.deepEqual(font.children.map(el => el.textContent), ['Choose a SoundFont', 'Test.sf2']);
+  font.value = 'Test.sf2';
+  await font.listeners.change();
+  assert.equal(preset.children[0].textContent, 'Grand <piano> (bank 0, program 0)');
+  preset.value = '1';
+  await find(section, el => el.textContent === 'Load SoundFont').listeners.click();
+  let fields = new URLSearchParams(f.calls.find(call => call.url === '/api/effect/set').body);
+  assert.equal(Buffer.from(fields.get('soundfont_hex'), 'hex').toString(), 'Test.sf2');
+  assert.equal(fields.get('value'), '1');
+  await new Promise(setImmediate);
+  section = find(f.panel, el => el.className === 'fx-soundfont');
+  const file = find(section, el => el.type === 'file');
+  const uploaded = { name: 'Test.sf2', size: 1024 };
+  file.files = [uploaded];
+  await file.listeners.change();
+  const upload = f.calls.find(call => call.url.startsWith('/api/soundfonts/upload?'));
+  assert.equal(upload.method, 'PUT');
+  assert.equal(upload.body, uploaded);
+  assert.equal(upload.headers['Content-Type'], 'application/octet-stream');
+  const count = f.calls.length;
+  file.files = [{ name: '../unsafe.sf2', size: 1024 }];
+  await file.listeners.change();
+  assert.equal(f.calls.length, count);
+  file.files = [{ name: 'Too Large.sf2', size: 64 * 1024 * 1024 + 1 }];
+  await file.listeners.change();
+  assert.equal(f.calls.length, count);
+  f.fail();
+  file.files = [uploaded];
+  await file.listeners.change();
+  assert.match(f.notices.at(-1)[0], /disk failure/);
+});
 
 test('pitch quality uses a named dropdown, supports reset and synchronizes MIDI changes', async () => {
   const f = fixture();

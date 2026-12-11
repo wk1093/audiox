@@ -67,7 +67,7 @@ BOOTLOADER_SRC := src/init/bootloader.cpp
 RUNTIME_MAIN_SRC := src/init/init.cpp
 WATCHDOG_SRC := src/init/watchdog.cpp
 AUDIO_WORKER_SRC := src/audio_worker/main.cpp
-DSP_BITCODE_SRCS := $(addprefix src/audio/effects/,gain.cpp distortion.cpp pitch.cpp reverb.cpp gate.cpp dynamics.cpp equalizer.cpp noise_reduction.cpp advanced_eq.cpp bass_enhancer.cpp stereo.cpp delay.cpp harp.cpp piano.cpp primitive_synth.cpp fm_synth.cpp native_kernels.cpp native_graph.cpp)
+DSP_BITCODE_SRCS := $(addprefix src/audio/effects/,gain.cpp distortion.cpp pitch.cpp reverb.cpp gate.cpp dynamics.cpp equalizer.cpp noise_reduction.cpp advanced_eq.cpp bass_enhancer.cpp stereo.cpp delay.cpp harp.cpp piano.cpp primitive_synth.cpp fm_synth.cpp soundfont.cpp native_kernels.cpp native_graph.cpp)
 DSP_STATELESS_SRCS := $(addprefix src/audio/effects/,gain.cpp distortion.cpp reverb.cpp gate.cpp native_kernels.cpp native_graph.cpp)
 RUNTIME_CPP_SRCS := $(filter-out $(BOOTLOADER_SRC) $(RUNTIME_MAIN_SRC) $(WATCHDOG_SRC) $(AUDIO_WORKER_SRC) $(DSP_STATELESS_SRCS),$(CPP_SRCS))
 RUNTIME_SRCS := $(RUNTIME_CPP_SRCS)
@@ -128,6 +128,8 @@ HOST_LUA_BUILD_ROOT ?= $(SHARED_OUT_DIR)/host/lua
 HOST_LUA_INCLUDE_DIR = $(HOST_LUA_BUILD_ROOT)/include
 HOST_LUA_STATIC_LIB = $(HOST_LUA_BUILD_ROOT)/lib/liblua.a
 HOST_LUA_HEADERS = $(addprefix $(HOST_LUA_INCLUDE_DIR)/,lua.h lauxlib.h luaconf.h)
+TSF_HEADER = $(SHARED_OUT_DIR)/tinysoundfont/tsf.h
+CXXFLAGS += -isystem $(dir $(TSF_HEADER))
 
 GRAPH_LLVM_ROOT = $(SHARED_OUT_DIR)/graph-llvm
 GRAPH_COMPILER_BIN = $(ROOTFS_DIR)/sbin/audiox-graph-compiler
@@ -177,6 +179,7 @@ AUDIOX_VERSION_STRING = $(AUDIOX_VERSION_BASE)$(if $(AUDIOX_VERSION_FULL_PRERELE
 AUDIOX_CONFIG_FILE ?= $(CURDIR)/.config
 HOSTCXX ?= g++
 HOST_CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -Werror
+HOST_CXXFLAGS += -isystem $(dir $(TSF_HEADER))
 HOST_NCURSES_CFLAGS ?= $(shell pkg-config --cflags ncursesw 2>/dev/null)
 HOST_NCURSES_LIBS ?= $(shell pkg-config --libs ncursesw 2>/dev/null)
 
@@ -548,6 +551,11 @@ dnsmasq: $(DNSMASQ_BIN)
 .PHONY: lua
 lua: $(LUA_STATIC_LIB) $(LUA_HEADERS) $(LUA_LICENSE)
 
+$(TSF_HEADER): tools/build/fetch_tsf.sh
+	$(Q)bash "$<" "$@"
+
+$(RUNTIME_OBJ_DIR)/audio/effects/soundfont.o $(DSP_BITCODE_DIR)/soundfont.bc $(HOST_DSP_BITCODE_DIR)/soundfont.bc: $(TSF_HEADER)
+
 $(LUA_STATIC_LIB) $(LUA_HEADERS) $(LUA_LICENSE) &: tools/build/build_lua.sh
 	+@bash "$(CURDIR)/tools/build/build_lua.sh" "$(LUA_VERSION)" "$(LUA_COMMIT)" "$(LUA_BUILD_ROOT)" "$(CC)" "$(LUA_AR)"
 
@@ -695,14 +703,14 @@ $(DSP_BITCODE_DIR)/%.bc: src/audio/effects/%.cpp $(wildcard include/audio/effect
 	$(Q)$(DSP_CLANGXX) --target=aarch64-linux-gnu --gcc-toolchain=/usr -std=c++17 -O1 \
 		-fPIC -fno-exceptions -fno-rtti -fno-stack-protector -ffp-contract=off -fno-unwind-tables -fno-asynchronous-unwind-tables \
 		-DAUDIOX_DSP_BITCODE -DAUDIOX_SAMPLE_RATE=$(AUDIOX_SAMPLE_RATE) -DAUDIOX_BUFFER_FRAMES=$(AUDIOX_BUFFER_FRAMES) \
-		-Iinclude -emit-llvm -c "$<" -o "$@"
+		-Iinclude -isystem $(dir $(TSF_HEADER)) -emit-llvm -c "$<" -o "$@"
 
 $(HOST_DSP_BITCODE_DIR)/%.bc: src/audio/effects/%.cpp $(wildcard include/audio/effects/*.hpp) include/audio/graph_block.hpp include/defs.hpp Makefile
 	@mkdir -p "$(dir $@)"
 	$(call step_count,$(OUT_DIR)/.progress-host-bitcode,$(words $(HOST_DSP_BITCODE_FILES)),BITCODE,$<)
 	$(Q)$(HOST_CLANGXX) -std=c++17 -O1 -fPIC -fno-exceptions -fno-rtti -fno-stack-protector -ffp-contract=off \
 		-fno-unwind-tables -fno-asynchronous-unwind-tables -DAUDIOX_DSP_BITCODE \
-		-DAUDIOX_SAMPLE_RATE=48000 -DAUDIOX_BUFFER_FRAMES=128 -Iinclude -emit-llvm -c "$<" -o "$@"
+		-DAUDIOX_SAMPLE_RATE=48000 -DAUDIOX_BUFFER_FRAMES=128 -Iinclude -isystem $(dir $(TSF_HEADER)) -emit-llvm -c "$<" -o "$@"
 
 .PHONY: axm-pack plugin-examples test-plugin-package test-plugin-host
 axm-pack: $(OUT_DIR)/host/axm-pack
@@ -779,6 +787,8 @@ rootfs: $(ROOTFS_DIR)/init $(ROOTFS_DIR)/sbin/audiox-main $(ROOTFS_DIR)/sbin/aud
 	$(Q)mkdir -p $(ROOTFS_DIR)/etc/www
 	$(Q)mkdir -p "$(ROOTFS_DIR)/usr/share/audiox/dsp"
 	$(Q)cp $(DSP_BITCODE_FILES) "$(ROOTFS_DIR)/usr/share/audiox/dsp/"
+	$(Q)mkdir -p "$(ROOTFS_DIR)/usr/share/licenses/audiox/tinysoundfont"
+	$(Q)sed -n '22,41p' "$(TSF_HEADER)" > "$(ROOTFS_DIR)/usr/share/licenses/audiox/tinysoundfont/LICENSE"
 	$(Q)mkdir -p $(ROOTFS_DIR)/lib/modules
 	$(Q)mkdir -p $(ROOTFS_DIR)/lib/firmware/brcm
 	$(Q)rm -f $(ROOTFS_DIR)/lib/firmware/brcm/*.hcd

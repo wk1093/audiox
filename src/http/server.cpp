@@ -1,4 +1,6 @@
 #include "http/context.hpp"
+#include "http/soundfonts.hpp"
+#include "audio/effects/soundfont.hpp"
 #include "http/websocket.hpp"
 #include "desktop/routing.hpp"
 #include "desktop/json.hpp"
@@ -2228,6 +2230,17 @@ static void handleClient(HttpServer *server, int cfd) {
         (void)server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
         return;
     }
+    if (!strcmp(path, "/api/soundfonts/upload")) {
+        if (strcmp(method, "PUT") || content_length <= 0 ||
+            size_t(content_length) > audiox::effects::kSoundFontMaxBytes) {
+            const char *error = "Use PUT with a nonempty SF2 file up to 64 MiB\n";
+            (void)server->sendResponse(cfd, strcmp(method, "PUT") ? "405 Method Not Allowed" :
+                "413 Payload Too Large", "text/plain", error, strlen(error));
+            return;
+        }
+        (void)handleSoundFontRequest(server, cfd, method, path, query, exchange ? exchange->upload : -1);
+        return;
+    }
     if (strcmp(path, "/api/plugins/install") == 0) {
         if (strcmp(method, "PUT") || content_length <= 0 || content_length > 12 * 1024 * 1024) {
             const char *status = strcmp(method, "PUT") ? "405 Method Not Allowed" : "413 Payload Too Large";
@@ -2691,6 +2704,7 @@ static size_t requestBodyLimit(const char *method, const char *path) {
         if (!strcmp(path, HTTP_INITRAM_PATH)) return HTTP_INITRAM_MAX;
         if (!strncmp(path, HTTP_ROOTFS_PREFIX, strlen(HTTP_ROOTFS_PREFIX))) return HTTP_ROOTFS_UPLOAD_MAX;
         if (!strcmp(path, "/api/plugins/install")) return 12 * 1024 * 1024;
+        if (!strcmp(path, "/api/soundfonts/upload")) return audiox::effects::kSoundFontMaxBytes;
     }
     return HTTP_BODY_MAX;
 }
@@ -2782,7 +2796,8 @@ static bool receiveHttp(HttpServer *server, HttpConnection &connection,
         constexpr size_t prefixSize = sizeof(HTTP_ROOTFS_PREFIX) - 1;
         request.soundImport = !strcmp(method, "PUT") && !strncmp(path, HTTP_ROOTFS_PREFIX, prefixSize) &&
             isSfxUploadSuffix(path + prefixSize) && headers.contentLength != 0;
-        if (headers.contentLength > HTTP_BODY_MAX || request.soundImport) {
+        if (headers.contentLength > HTTP_BODY_MAX || request.soundImport ||
+            (!strcmp(method, "PUT") && !strcmp(path, "/api/soundfonts/upload"))) {
             if (!largeUpload.expired()) {
                 connection.reject(server, "503 Service Unavailable", "another upload is in progress; try again shortly\n");
                 return true;

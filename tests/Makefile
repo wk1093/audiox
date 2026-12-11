@@ -149,7 +149,12 @@ AUDIO_EFFECT_SRCS = \
 	src/audio/effects/harp.cpp \
 	src/audio/effects/piano.cpp \
 	src/audio/effects/primitive_synth.cpp \
-	src/audio/effects/fm_synth.cpp
+	src/audio/effects/fm_synth.cpp \
+	src/audio/effects/soundfont.cpp
+
+$(addprefix $(OUT_DIR)/host/,audiox-scenes-test audiox-audio-graph-test audiox-soundboard-config-test \
+	audiox-audio-worker-plugin-test audiox-audio-runtime-test audiox-audio-runtime-native-test \
+	audiox-graph-native-test audiox-graph-native-tsan): $(TSF_HEADER)
 
 HOST_CXXFLAGS += -DAUDIOX_GRAPH_COMPILER_PATH='"$(HOST_GRAPH_COMPILER)"'
 HOST_CXXFLAGS += -DAUDIOX_ENABLE_STRESS_TEST=$(AUDIOX_ENABLE_STRESS_TEST)
@@ -353,7 +358,7 @@ test-soundboard-config: $(OUT_DIR)/host/audiox-soundboard-config-test
 	$(call run_test,test-soundboard-config,"$<")
 
 SOUNDBOARD_CONFIG_TEST_SRCS = tests/native/config/soundboard_config_test.cpp src/context.cpp \
-    src/config/scenes.cpp src/http/scenes.cpp src/system/hardware_telemetry.cpp \
+    src/config/scenes.cpp src/http/scenes.cpp src/http/soundfonts.cpp src/system/hardware_telemetry.cpp \
 	src/system/usage_telemetry_store.cpp src/system/usage_telemetry.cpp \
 	src/config/basic.cpp src/config/midi_map.cpp src/config/backup.cpp src/config/storage.cpp \
 	src/midi/midi.cpp src/scripting/runtime.cpp src/midi/usb.cpp src/scripting/keyboard.cpp src/scripting/script.cpp src/scripting/storage.cpp src/scripting/utilities.cpp src/audio/setup.cpp src/audio/worker.cpp src/audio/plugins.cpp src/audio/gadget_volume.cpp src/audio/processing_fx.cpp src/audio/midi_clip.cpp \
@@ -364,7 +369,7 @@ SOUNDBOARD_CONFIG_TEST_SRCS = tests/native/config/soundboard_config_test.cpp src
 test-scenes: $(OUT_DIR)/host/audiox-scenes-test
 	$(call run_test,test-scenes,"$<")
 
-$(OUT_DIR)/host/audiox-scenes-test: tests/native/config/scenes_test.cpp $(filter-out tests/native/config/soundboard_config_test.cpp,$(SOUNDBOARD_CONFIG_TEST_SRCS)) src/audio/graph.cpp src/audio/hotplug.cpp src/config/router.cpp include/http/scenes.hpp include/desktop/media.hpp include/usage_telemetry.hpp $(wildcard include/config/*.hpp include/audio/*.hpp include/audio/effects/*.hpp include/midi/*.hpp) $(HOST_LUA_STATIC_LIB) $(HOST_LUA_HEADERS)
+$(OUT_DIR)/host/audiox-scenes-test: tests/native/config/scenes_test.cpp tests/native/audio/soundfont_fixture.hpp $(filter-out tests/native/config/soundboard_config_test.cpp,$(SOUNDBOARD_CONFIG_TEST_SRCS)) src/audio/graph.cpp src/audio/hotplug.cpp src/config/router.cpp include/http/scenes.hpp include/desktop/media.hpp include/usage_telemetry.hpp $(wildcard include/config/*.hpp include/audio/*.hpp include/audio/effects/*.hpp include/midi/*.hpp) $(HOST_LUA_STATIC_LIB) $(HOST_LUA_HEADERS)
 	@mkdir -p "$(dir $@)"
 	$(call step_msg,TESTCC,$@)
 	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Wno-format-truncation -Wno-unused-parameter -Iinclude -I$(HOST_LUA_INCLUDE_DIR) \
@@ -388,7 +393,7 @@ $(OUT_DIR)/host/audiox-audio-graph-test: tests/native/audio/audio_graph_test.cpp
 		src/audio/graph.cpp src/audio/hotplug.cpp src/config/router.cpp $(HOST_LUA_STATIC_LIB) \
 		$(shell pkg-config --cflags --libs alsa) -pthread -lm
 
-$(OUT_DIR)/host/audiox-soundboard-config-test: $(SOUNDBOARD_CONFIG_TEST_SRCS) src/audio/graph.cpp src/audio/hotplug.cpp src/config/router.cpp tests/native/script_device_stubs.hpp src/http/api.cpp src/framebuffer/ui.cpp $(wildcard include/config/*.hpp include/midi/*.hpp include/scripting/*.hpp include/bluetooth/*.hpp include/audio/*.hpp include/audio/effects/*.hpp include/http/*.hpp include/touch/*.hpp include/framebuffer/*.hpp include/desktop/*.hpp) include/defs.hpp include/json.hpp include/watchdog_heartbeat.hpp include/usage_telemetry.hpp include/system_history.hpp $(HOST_LUA_STATIC_LIB) $(HOST_LUA_HEADERS)
+$(OUT_DIR)/host/audiox-soundboard-config-test: $(SOUNDBOARD_CONFIG_TEST_SRCS) tests/native/audio/soundfont_fixture.hpp src/audio/graph.cpp src/audio/hotplug.cpp src/config/router.cpp tests/native/script_device_stubs.hpp src/http/api.cpp src/framebuffer/ui.cpp $(wildcard include/config/*.hpp include/midi/*.hpp include/scripting/*.hpp include/bluetooth/*.hpp include/audio/*.hpp include/audio/effects/*.hpp include/http/*.hpp include/touch/*.hpp include/framebuffer/*.hpp include/desktop/*.hpp) include/defs.hpp include/json.hpp include/watchdog_heartbeat.hpp include/usage_telemetry.hpp include/system_history.hpp $(HOST_LUA_STATIC_LIB) $(HOST_LUA_HEADERS)
 	@mkdir -p "$(dir $@)"
 	$(call step_msg,TESTCC,$@)
 	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Wno-format-truncation -Wno-unused-parameter -Iinclude -I$(HOST_LUA_INCLUDE_DIR) \
@@ -424,12 +429,13 @@ $(OUT_DIR)/host/audiox-config-backup-test: tests/native/config/config_backup_tes
 	$(call step_msg,TESTCC,$@)
 	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Iinclude -Wl,--wrap=fsync -o "$@" tests/native/config/config_backup_test.cpp src/config/backup.cpp
 
-$(OUT_DIR)/host/audiox-config-backup-http-test: tests/native/config/config_backup_http_test.cpp src/config/backup.cpp src/http/server.cpp src/http/api.cpp src/audio/midi_clip.cpp $(wildcard include/config/*.hpp include/http/*.hpp include/desktop/*.hpp) include/json.hpp include/update_archive.hpp include/watchdog_heartbeat.hpp $(wildcard include/midi/*.hpp include/scripting/*.hpp)
+$(OUT_DIR)/host/audiox-config-backup-http-test: tests/native/config/config_backup_http_test.cpp tests/native/audio/soundfont_fixture.hpp src/config/backup.cpp src/http/server.cpp src/http/api.cpp src/http/soundfonts.cpp src/audio/effects/soundfont.cpp src/scripting/keyboard.cpp $(TSF_HEADER) src/audio/midi_clip.cpp $(wildcard include/config/*.hpp include/http/*.hpp include/desktop/*.hpp) include/json.hpp include/update_archive.hpp include/watchdog_heartbeat.hpp $(wildcard include/midi/*.hpp include/scripting/*.hpp)
 	@mkdir -p "$(dir $@)"
 	$(call step_msg,TESTCC,$@)
 	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Wno-format-truncation -Wno-unused-parameter -Iinclude \
 		-DROOT_MOUNT_POINT='"."' -ffunction-sections -fdata-sections -Wl,--gc-sections \
-		-o "$@" tests/native/config/config_backup_http_test.cpp src/config/backup.cpp src/audio/midi_clip.cpp -pthread
+		-o "$@" tests/native/config/config_backup_http_test.cpp src/config/backup.cpp src/audio/midi_clip.cpp \
+		src/http/soundfonts.cpp src/audio/effects/soundfont.cpp src/scripting/keyboard.cpp -pthread
 
 test-audio-pcm-recover: $(OUT_DIR)/host/audiox-audio-pcm-recover-test $(OUT_DIR)/host/audiox-audio-pcm-setup-test
 	$(call run_test,test-audio-pcm-recover,"$<")
@@ -518,7 +524,7 @@ test-native: test-audio-worker-plugins
 test-audio-worker-plugins: $(OUT_DIR)/host/audiox-audio-worker-plugin-test $(PLUGIN_FIXTURES) $(OUT_DIR)/host/plugins/synth.bc $(HOST_GRAPH_COMPILER) $(HOST_DSP_BITCODE_FILES)
 	$(call run_test,test-audio-worker-plugins,"$<" "$(OUT_DIR)/host/plugins")
 
-$(OUT_DIR)/host/audiox-audio-worker-plugin-test: tests/native/audio/audio_worker_plugin_test.cpp \
+$(OUT_DIR)/host/audiox-audio-worker-plugin-test: tests/native/audio/audio_worker_plugin_test.cpp tests/native/audio/soundfont_fixture.hpp \
 		$(filter-out tests/native/config/soundboard_config_test.cpp,$(SOUNDBOARD_CONFIG_TEST_SRCS)) \
 		src/audio/processing.cpp src/audio/graph_native.cpp src/audio/graph.cpp src/audio/hotplug.cpp src/config/router.cpp \
 		$(wildcard include/audio/*.hpp include/audio/*.h include/audio/effects/*.hpp) $(HOST_LUA_STATIC_LIB) $(HOST_LUA_HEADERS) tests/Makefile
@@ -559,10 +565,10 @@ DSP_REFERENCE_SRCS = $(DSP_BITCODE_SRCS)
 test-graph-native: $(OUT_DIR)/host/audiox-graph-native-test $(HOST_GRAPH_COMPILER) $(HOST_DSP_BITCODE_FILES)
 	$(call run_test,test-graph-native,"$<" "$(HOST_GRAPH_COMPILER)" "$(HOST_DSP_BITCODE_DIR)")
 
-$(OUT_DIR)/host/audiox-graph-native-test: tests/native/audio/graph_native_test.cpp src/audio/graph_native.cpp include/audio/graph_native.hpp $(DSP_REFERENCE_SRCS) $(wildcard include/audio/effects/*.hpp)
+$(OUT_DIR)/host/audiox-graph-native-test: tests/native/audio/graph_native_test.cpp tests/native/audio/soundfont_fixture.hpp src/audio/graph_native.cpp include/audio/graph_native.hpp $(DSP_REFERENCE_SRCS) $(wildcard include/audio/effects/*.hpp)
 	@mkdir -p "$(dir $@)"
 	$(call step_msg,TESTCC,$@)
-	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -ffp-contract=off -Iinclude -o "$@" tests/native/audio/graph_native_test.cpp src/audio/graph_native.cpp $(DSP_REFERENCE_SRCS) -pthread -lm
+	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -DROOT_MOUNT_POINT='"."' -ffp-contract=off -Iinclude -o "$@" tests/native/audio/graph_native_test.cpp src/audio/graph_native.cpp $(DSP_REFERENCE_SRCS) -pthread -lm
 
 test-graph-native-tsan: $(OUT_DIR)/host/audiox-graph-native-tsan $(HOST_GRAPH_COMPILER) $(HOST_DSP_BITCODE_FILES)
 	$(call run_test,test-graph-native-tsan,"$<" "$(HOST_GRAPH_COMPILER)" "$(HOST_DSP_BITCODE_DIR)")
@@ -570,7 +576,7 @@ test-graph-native-tsan: $(OUT_DIR)/host/audiox-graph-native-tsan $(HOST_GRAPH_CO
 $(OUT_DIR)/host/audiox-graph-native-tsan: tests/native/audio/graph_native_test.cpp src/audio/graph_native.cpp include/audio/graph_native.hpp $(DSP_REFERENCE_SRCS) $(wildcard include/audio/effects/*.hpp)
 	@mkdir -p "$(dir $@)"
 	$(call step_msg,TESTCC,$@)
-	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -ffp-contract=off -O1 -g -fsanitize=thread -Iinclude -o "$@" \
+	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -DROOT_MOUNT_POINT='"."' -ffp-contract=off -O1 -g -fsanitize=thread -Iinclude -o "$@" \
 		tests/native/audio/graph_native_test.cpp src/audio/graph_native.cpp $(DSP_REFERENCE_SRCS) -pthread -lm
 
 $(OUT_DIR)/host/audiox-gadget-volume-test: tests/native/audio/gadget_volume_test.cpp src/audio/processing.cpp src/audio/gadget_volume.cpp src/audio/processing_fx.cpp src/audio/plugin_host.cpp src/audio/graph_native.cpp $(wildcard include/audio/*.hpp include/audio/*.h) $(AUDIOX_CONFIG_FILE)

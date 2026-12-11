@@ -54,6 +54,35 @@ Deleting an effect from the Effects page removes its saved effect state and its
 node from Routing. Check the graph and save the route changes you intend to
 keep.
 
+## SoundFont synth
+
+Add **SoundFont Synth** from Routing's built-in effects menu, connect its stereo
+outputs, and open its card on **Effects**. Upload an `.sf2` file, select the
+SoundFont and named preset, then choose **Load SoundFont**. Filenames may contain
+ASCII letters, digits, spaces, dots, underscores and hyphens, with fewer than
+160 bytes; leading dots are not allowed. Uploads are limited to 64 MiB per file
+and never replace an existing filename.
+
+Fonts live in `/audiox/soundfonts/`. You can also copy files there manually
+and use **Refresh SoundFonts**. Use a new filename when replacing a loaded font.
+No bank is bundled; use SoundFonts you have permission to use. Compressed SF3
+files are not supported. Samples are loaded into RAM outside the audio thread,
+and instances using the same font share its sample data.
+
+Select the synth as the keyboard instrument, use **Always** MIDI hook mode, or
+link a MIDI soundboard clip as with the other built-in synths. It supports
+16 MIDI channels, velocity, sustain, pitch bend, bank/program changes,
+all-notes-off and non-12 EDO playback, with up to 64 sample voices per instance.
+The preset dropdown shows zero-based bank/program numbers. Incoming MIDI program
+changes can override the selected preset per channel until you select another
+preset or reload the font. **Output Gain** (0-4, default 0.7) scales synthesized
+audio without changing the dry input.
+
+The font filename and preset are saved with the effect and scenes. Missing or
+invalid fonts produce an error; scene recall leaves the previous setup intact.
+Configuration backups contain the selection, **not** the SoundFont files.
+Copy the banks separately when moving a setup.
+
 ## Custom native plugins
 
 The **Plugins** card installs `.axm` packages, lists their metadata, reloads

@@ -85,6 +85,7 @@ struct AudioWorkerSupervisor::State {
                          audiox::effects::effectTypeToString(entry.second.type));
                 effect.enabled = entry.second.enabled;
                 effect.midiHook = entry.second.midiHook;
+                snprintf(effect.soundfont, sizeof(effect.soundfont), "%s", entry.second.soundfont);
                 effect.revision = entry.second.pluginHost ? entry.second.pluginHost->revision() : 0;
                 std::copy_n(entry.second.values, audiox::effects::EFFECT_PARAM_MAX, effect.values);
             }
@@ -560,26 +561,39 @@ bool applyControl(AudioContext &ctx, const Control &control,
             const auto &effect = control.effects[i];
             const uint8_t type = audiox::effects::effectTypeFromString(effect.type);
             bool needsHost = false;
+            bool needsFont = false;
             {
                 std::lock_guard<std::mutex> effects(ctx.effectsMutex);
                 const auto found = ctx.effectStates.find(effect.id);
                 needsHost = !control.pluginsDisabled && audiox::plugin::isPluginType(type) &&
                     (found == ctx.effectStates.end() || found->second.type != type ||
                      pluginRevisions[effect.id] != effect.revision);
+                needsFont = type == audiox::effects::EFFECT_SOUNDFONT && effect.soundfont[0] &&
+                    (found == ctx.effectStates.end() || found->second.type != type ||
+                     !found->second.soundfontState || strcmp(found->second.soundfont, effect.soundfont));
             }
             std::string preparationError;
             auto host = needsHost ? ctx.preparePlugin(effect.id, type, &preparationError) : nullptr;
+            auto font = needsFont ? audiox::effects::loadSoundFont(effect.soundfont, preparationError) : nullptr;
+            if (needsFont && !font)
+                printf("[SOUNDFONT] [WARN] worker effect %s: %s\n", effect.id, preparationError.c_str());
             std::lock_guard<std::mutex> effects(ctx.effectsMutex);
             auto &params = ctx.effectStates[effect.id];
-            if (params.type != type || needsHost) {
+            if (params.type != type || needsHost || needsFont || strcmp(params.soundfont, effect.soundfont)) {
                 ctx.retirePlugin(effect.id);
                 params.pluginHost = nullptr;
+                params.soundfontState = nullptr;
             }
             params.type = type;
+            snprintf(params.soundfont, sizeof(params.soundfont), "%s", effect.soundfont);
             params.midiHook = effect.midiHook;
             params.enabled = control.pluginsDisabled && audiox::plugin::isPluginType(type) ? 0 : effect.enabled;
             std::copy_n(effect.values, audiox::effects::EFFECT_PARAM_MAX, params.values);
             if (host) ctx.attachPlugin(effect.id, params, std::move(host));
+            if (font) {
+                params.soundfontState = font.get();
+                ctx.soundfontHosts[effect.id] = std::move(font);
+            }
             pluginRevisions[effect.id] = effect.revision;
             if (audiox::plugin::isPluginType(type)) {
                 auto &runtime = ctx.pluginRuntimeStates[effect.id];

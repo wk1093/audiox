@@ -15,6 +15,7 @@
 #include "audio/effects/piano.hpp"
 #include "audio/effects/primitive_synth.hpp"
 #include "audio/effects/fm_synth.hpp"
+#include "audio/effects/soundfont.hpp"
 #include <cstring>
 #include "defs.hpp"
 
@@ -83,5 +84,9 @@ KERNEL(18) {
 KERNEL(19) {
     processFmSynth(plan ? *static_cast<const StereoIo *>(plan) : StereoIo{{in, in}, {out, out}},
                    frames, p, static_cast<FmSynthState *>(state));
+}
+KERNEL(20) {
+    processSoundFont(plan ? *static_cast<const StereoIo *>(plan) : StereoIo{{in, in}, {out, out}},
+                     frames, p, static_cast<SoundFontState *>(state));
 }
 #undef KERNEL

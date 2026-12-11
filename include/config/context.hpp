@@ -71,6 +71,7 @@ struct MidiEffectState {
     char name[64];
     uint8_t midiHook;
     uint8_t hasMidiHook;
+    char soundfont[160];
 };
 
 struct MidiEffectParam {

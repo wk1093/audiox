@@ -8,6 +8,7 @@ class PluginHost;
 
 namespace audiox::effects {
 
+struct SoundFontState;
 // Advanced EQ: preamp, band count, and four parameters for each of 32 bands.
 constexpr uint8_t EFFECT_PARAM_MAX = 130;
 
@@ -46,19 +47,20 @@ enum EffectType : uint8_t {
     EFFECT_PIANO = 17,
     EFFECT_PRIMITIVE_SYNTH = 18,
     EFFECT_FM_SYNTH = 19,
-    EFFECT_BUILTIN_LAST = EFFECT_FM_SYNTH,
+    EFFECT_SOUNDFONT = 20,
+    EFFECT_BUILTIN_LAST = EFFECT_SOUNDFONT,
 };
 bool isBuiltinEffectType(uint8_t type);
 inline bool isBuiltinMidiInstrument(uint8_t type) {
     return type == EFFECT_HARP || type == EFFECT_PIANO ||
-           type == EFFECT_PRIMITIVE_SYNTH || type == EFFECT_FM_SYNTH;
+           type == EFFECT_PRIMITIVE_SYNTH || type == EFFECT_FM_SYNTH || type == EFFECT_SOUNDFONT;
 }
 bool isMidiCapableSlot(const struct SlotParams &params);
-// Crossfeed, Maximizer, Harp, Piano, Primitive Synth, and FM Synth process channels 0 and 1 together with state on channel 0.
+// Linked effects process channels 0 and 1 together with state on channel 0.
 inline bool isStereoLinkedType(uint8_t type) {
     return type == EFFECT_CROSSFEED || type == EFFECT_MAXIMIZER ||
            type == EFFECT_HARP || type == EFFECT_PIANO ||
-           type == EFFECT_PRIMITIVE_SYNTH || type == EFFECT_FM_SYNTH;
+           type == EFFECT_PRIMITIVE_SYNTH || type == EFFECT_FM_SYNTH || type == EFFECT_SOUNDFONT;
 }
 bool isIntegerEffectParam(uint8_t type, uint8_t index);
 
@@ -74,6 +76,8 @@ struct SlotParams {
     uint8_t midiHook{0};
     float values[EFFECT_PARAM_MAX];
     audiox::plugin::PluginHost *pluginHost{nullptr};
+    SoundFontState *soundfontState{nullptr};
+    char soundfont[160]{};
 };
 uint8_t defaultMidiHookForType(uint8_t type);
 

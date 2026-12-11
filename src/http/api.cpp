@@ -3,6 +3,7 @@
 #include "http/logs.hpp"
 #include "http/diagnostic_summary.hpp"
 #include "http/scenes.hpp"
+#include "http/soundfonts.hpp"
 #include "desktop/routing.hpp"
 #include "desktop/rules.hpp"
 #include "hardware_telemetry.hpp"
@@ -2464,6 +2465,7 @@ static void upsertEffectStateFromRuntime(MidiMapData *map,
 	state.enabled = params.enabled ? 1U : 0U;
 	state.midiHook = params.midiHook;
 	state.hasMidiHook = 1U;
+	copy_bound(state.soundfont, sizeof(state.soundfont), params.soundfont);
 	if (audiox::plugin::isPluginType(params.type) && !audiox::plugin::metadataFor(params.type)) return;
 
 	float value = 0.0f;
@@ -3190,13 +3192,15 @@ static int handleEffects(HttpServer *server,
 			if (!strcmp(map.effectStates[s].effectId, slots[i].thingId)) customName = map.effectStates[s].name;
 		n = snprintf(out + off,
 					 sizeof(out) - off,
-					 "%s{\"id\":\"%s\",\"name\":\"%s\",\"custom_name\":\"%s\",\"type\":\"%s\",\"enabled\":%s,\"params\":{",
+					 "%s{\"id\":\"%s\",\"name\":\"%s\",\"custom_name\":\"%s\",\"type\":\"%s\",\"enabled\":%s,\"soundfont\":\"%s\",\"soundfont_loaded\":%s,\"params\":{",
 					 first ? "" : ",",
 					 slots[i].thingId,
 					 audiox::json::escape(displayName).c_str(),
 					 audiox::json::escape(customName).c_str(),
 					 audiox::effects::effectTypeToString(params.type),
-					 params.enabled ? "true" : "false");
+					 params.enabled ? "true" : "false",
+					 audiox::json::escape(params.soundfont).c_str(),
+					 params.soundfontState ? "true" : "false");
 		if (n <= 0 || (size_t)n >= sizeof(out) - off) {
 			break;
 		}
@@ -3492,6 +3496,19 @@ static int handleEffectSet(HttpServer *server,
 	}
 
 	char enabledBuf[16] = {};
+	char fontHex[320]{};
+	if (body_get_value(body, body_len, "soundfont_hex", fontHex, sizeof(fontHex))) {
+		char font[160]{};
+		if (!scriptHexDecode(fontHex, font, sizeof(font)) ||
+		    (hasParam && (strcmp(paramBuf, "preset") || value != roundf(value) || value < 0 || value > 4095))) {
+			static const char bad[] = "invalid SoundFont selection\n";
+			return server->sendResponse(cfd, "400 Bad Request", "text/plain", bad, sizeof(bad) - 1);
+		}
+		std::string error;
+		if (server->app->audio->setEffectSoundFont(idBuf, font, hasParam ? int(value) : 0, error) != RET_OK)
+			return server->sendResponse(cfd, "422 Unprocessable Entity", "text/plain", error.data(), error.size());
+		changed = 1;
+	}
 	if (body_get_value(body, body_len, "enabled", enabledBuf, sizeof(enabledBuf))) {
 		char *ep = NULL;
 		long enabled = strtol(enabledBuf, &ep, 10);
@@ -3512,6 +3529,9 @@ static int handleEffectSet(HttpServer *server,
 					routingShapeChanged = 1;
 				}
 			}
+		} else {
+			static const char bad[] = "invalid effect parameter value\n";
+			return server->sendResponse(cfd, "400 Bad Request", "text/plain", bad, sizeof(bad) - 1);
 		}
 	}
 
@@ -3677,7 +3697,12 @@ static int handleEffectCreate(HttpServer *server,
 	    (audiox::plugin::isPluginType(type) && !audiox::plugin::available(type)))
 	    return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8",
 	        "unknown or unavailable effect type\n", 35);
-	if (server->app->audio->createEffect(typeBuf, idBuf, sizeof(idBuf)) != RET_OK) {
+	const int createResult = server->app->audio->createEffect(typeBuf, idBuf, sizeof(idBuf));
+	if (createResult == RET_WARN) {
+		static const char full[] = "effect capacity reached\n";
+		return server->sendResponse(cfd, "409 Conflict", "text/plain", full, sizeof(full) - 1);
+	}
+	if (createResult != RET_OK) {
 		static const char err[] = "failed to create effect\n";
 		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8", err, sizeof(err) - 1);
 	}
@@ -7215,6 +7240,8 @@ int handleApiRequest(HttpServer *server,
 	if (strcmp(path, HTTP_EFFECTS_PATH) == 0) {
 		return handleEffects(server, cfd, method, path);
 	}
+	if (!strcmp(path, "/api/soundfonts") || !strncmp(path, "/api/soundfonts/", 16))
+		return handleSoundFontRequest(server, cfd, method, path, query);
 
 	if (strcmp(path, HTTP_EFFECT_SET_PATH) == 0) {
 		return handleEffectSet(server, cfd, method, path, body, body_len);

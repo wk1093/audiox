@@ -15,6 +15,7 @@
 #include "audio/effects/piano.hpp"
 #include "audio/effects/primitive_synth.hpp"
 #include "audio/effects/fm_synth.hpp"
+#include "audio/effects/soundfont.hpp"
 #include "defs.hpp"
 #include <cmath>
 
@@ -62,6 +63,8 @@ inline bool builtinHasPendingAudio(uint8_t type, const void *memory, float thres
         return primitiveSynthHasPendingAudio(*static_cast<const PrimitiveSynthState *>(memory), threshold);
     case EFFECT_FM_SYNTH:
         return fmSynthHasPendingAudio(*static_cast<const FmSynthState *>(memory), threshold);
+    case EFFECT_SOUNDFONT:
+        return soundFontHasPendingAudio(*static_cast<const SoundFontState *>(memory));
     default: return false;
     }
 }

@@ -146,13 +146,14 @@
     multiband: 'Multiband Compressor', noise_reduction: 'Noise Reduction',
     advanced_eq: 'Advanced EQ', bass_enhancer: 'Bass Enhancer', crossfeed: 'Crossfeed', maximizer: 'Maximizer',
     delay: 'Delay', harp: 'Harp Synth', piano: 'Piano Synth (WIP)',
-    primitive_synth: 'Primitive Synth', fm_synth: 'FM Synth',
+    primitive_synth: 'Primitive Synth', fm_synth: 'FM Synth', soundfont: 'SoundFont Synth',
   };
   const advancedEqFilters = ['Off', 'Peak', 'Low Shelf', 'High Shelf', 'Low Pass', 'High Pass', 'Band Pass', 'Notch', 'All Pass'];
 
   // Advanced EQ stores all 32 bands; only the first `bands` are processed or shown.
   function visibleParamList(fx) {
     const rows = dynamicParamList(fx);
+    if (fx?.type === 'soundfont') return rows.filter(row => row.name !== 'preset');
     if (fx?.type !== 'advanced_eq') return rows;
     const count = Math.round(toNumber(fx.params?.bands, 0));
     return rows.filter(row => {
@@ -246,7 +247,7 @@
       mod_decay_ms: ['Modulator decay', 'ms', 'How quickly the FM brightness envelope decays during a held note.'],
     }[name];
     const dynamics = type === 'compressor' || type === 'limiter' || type === 'multiband' || type === 'maximizer';
-    const synth = type === 'harp' || type === 'piano' || type === 'primitive_synth' || type === 'fm_synth';
+    const synth = type === 'harp' || type === 'piano' || type === 'primitive_synth' || type === 'fm_synth' || type === 'soundfont';
     const waveforms = ['Sine', 'Triangle', 'Saw', 'Supersaw', 'Square', 'Pulse'];
     if (type === 'maximizer' && name === 'threshold_db') {
       return { label: 'Threshold', unit: 'dB', step: 0.1, precision: 1,
@@ -305,10 +306,10 @@
       ...bandHelp,
       ...((type === 'pitch' || type === 'piano') && name === 'quality' ? { options: ['High', 'Balanced', 'Economy'] } : {}),
       ...(type === 'primitive_synth' && name === 'waveform' ? { options: waveforms } : {}),
-      step: ((type === 'pitch' || type === 'piano') && name === 'quality') || (type === 'primitive_synth' && name === 'waveform') || name === 'channels' || name.endsWith('_hz') ? 1 :
+      step: name === 'preset' || ((type === 'pitch' || type === 'piano') && name === 'quality') || (type === 'primitive_synth' && name === 'waveform') || name === 'channels' || name.endsWith('_hz') ? 1 :
         name === 'noise_floor' ? 0.0001 : (type === 'harp' && name === 'decay') ? 0.001 :
         name.endsWith('_ms') || name.endsWith('_db') ? 0.1 : 0.01,
-      precision: ((type === 'pitch' || type === 'piano') && name === 'quality') || (type === 'primitive_synth' && name === 'waveform') || name === 'channels' || name.endsWith('_hz') ? 0 :
+      precision: name === 'preset' || ((type === 'pitch' || type === 'piano') && name === 'quality') || (type === 'primitive_synth' && name === 'waveform') || name === 'channels' || name.endsWith('_hz') ? 0 :
         name === 'noise_floor' ? 4 : (type === 'harp' && name === 'decay') ? 3 :
         name.endsWith('_ms') || name.endsWith('_db') ? 1 : 2,
     };
@@ -343,6 +344,7 @@
       this.customUiViews = new Map();
       this.frames = new Map();
       this.messageListener = null;
+      this.soundFontPresets = new Map();
     }
 
     setPluginCatalog(plugins) {
@@ -771,6 +773,129 @@
       });
     }
 
+    async soundFontRequest(url, options = {}) {
+      const response = await apiFetch(url, options);
+      const text = await response.text();
+      if (!response.ok) throw new Error(`SoundFont request failed: ${response.status} ${text}`);
+      const result = parseJson(text);
+      if (!result) throw new Error('Invalid SoundFont response');
+      return result;
+    }
+
+    soundFontNameHex(name) {
+      return [...new TextEncoder().encode(name)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+    }
+
+    async appendSoundFontSection(card, fx) {
+      const section = document.createElement('div');
+      section.className = 'fx-soundfont';
+      const status = document.createElement('p');
+      status.className = 'small';
+      status.textContent = fx.soundfont && !fx.soundfont_loaded
+        ? `SoundFont unavailable: ${fx.soundfont}. Upload the missing file or choose another.`
+        : 'Upload an SF2 file (up to 64 MiB), then choose a font and preset. No bank is bundled.';
+      const font = document.createElement('select');
+      font.setAttribute('aria-label', `SoundFont for ${effectName(fx)}`);
+      const preset = document.createElement('select');
+      preset.setAttribute('aria-label', `SoundFont preset for ${effectName(fx)}`);
+      const apply = document.createElement('button');
+      apply.textContent = 'Load SoundFont';
+      apply.disabled = true;
+      const file = document.createElement('input');
+      file.type = 'file';
+      file.accept = '.sf2';
+      file.setAttribute('aria-label', 'Upload SoundFont');
+      const refresh = document.createElement('button');
+      refresh.textContent = 'Refresh SoundFonts';
+      section.append(status, font, preset, apply, file, refresh);
+      card.appendChild(section);
+
+      let presetEpoch = 0;
+      const loadPresets = async () => {
+        const epoch = ++presetEpoch;
+        const name = font.value;
+        apply.disabled = true;
+        preset.innerHTML = '';
+        if (!name) return;
+        let request = this.soundFontPresets.get(name);
+        if (!request) {
+          request = this.soundFontRequest(`/api/soundfonts/presets?name_hex=${this.soundFontNameHex(name)}`);
+          this.soundFontPresets.set(name, request);
+        }
+        let data;
+        try { data = await request; }
+        catch (error) { this.soundFontPresets.delete(name); throw error; }
+        if (epoch !== presetEpoch) return;
+        if (!Array.isArray(data.presets)) throw new Error('Invalid SoundFont preset list');
+        for (const row of data.presets) {
+          const option = document.createElement('option');
+          option.value = String(row.index);
+          option.textContent = `${row.name} (bank ${row.bank}, program ${row.program})`;
+          preset.appendChild(option);
+        }
+        preset.value = String(name === fx.soundfont ? toNumber(fx.params?.preset) : 0);
+        apply.disabled = !preset.children.length;
+      };
+      const loadFonts = async (selected = fx.soundfont) => {
+        const data = await this.soundFontRequest('/api/soundfonts');
+        if (!Array.isArray(data.soundfonts)) throw new Error('Invalid SoundFont list');
+        font.innerHTML = '';
+        const placeholder = document.createElement('option');
+        placeholder.value = '';
+        placeholder.textContent = 'Choose a SoundFont';
+        font.appendChild(placeholder);
+        for (const name of data.soundfonts) {
+          const option = document.createElement('option');
+          option.value = name;
+          option.textContent = name;
+          font.appendChild(option);
+        }
+        font.value = selected || '';
+        await loadPresets();
+      };
+      const report = error => {
+        status.textContent = String(error);
+        this.setPanelStatus(String(error), 'warn');
+      };
+      font.addEventListener('change', () => loadPresets().catch(report));
+      refresh.addEventListener('click', () => {
+        this.soundFontPresets.clear();
+        return loadFonts(font.value).catch(report);
+      });
+      apply.addEventListener('click', async () => {
+        apply.disabled = true;
+        this.loadEpoch++;
+        this.mutationInFlight++;
+        try {
+          await this.postSet({ id: fx.id, soundfont_hex: this.soundFontNameHex(font.value),
+            param: 'preset', value: preset.value });
+          await this.loadEffects();
+          this.setPanelStatus('SoundFont loaded', 'ok');
+        } catch (error) { report(error); }
+        finally { this.mutationInFlight--; apply.disabled = false; }
+      });
+      file.addEventListener('change', async () => {
+        const selected = file.files?.[0];
+        if (!selected) return;
+        file.disabled = true;
+        try {
+          if (!/^[A-Za-z0-9 _.-]+\.sf2$/i.test(selected.name) || selected.name.startsWith('.') ||
+              new TextEncoder().encode(selected.name).length >= 160)
+            throw new Error('Use an .sf2 filename with letters, numbers, spaces, dots, underscores or hyphens (under 160 bytes).');
+          if (!selected.size || selected.size > 64 * 1024 * 1024)
+            throw new Error('SoundFont must be nonempty and no larger than 64 MiB.');
+          status.textContent = 'Uploading SoundFont...';
+          await this.soundFontRequest(`/api/soundfonts/upload?name_hex=${this.soundFontNameHex(selected.name)}`,
+            { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: selected });
+          this.soundFontPresets.delete(selected.name);
+          await loadFonts(selected.name);
+          status.textContent = 'Uploaded. Choose a preset and click Load SoundFont.';
+        } catch (error) { report(error); }
+        finally { file.disabled = false; file.value = ''; }
+      });
+      try { await loadFonts(); } catch (error) { report(error); }
+    }
+
     renderPanel() {
       if (!this.panelEl) {
         return;
@@ -813,6 +938,7 @@
         typeLabel.textContent = this.typeLabel(fx);
         card.appendChild(typeLabel);
         if (this.isPluginEffect(fx)) this.appendPluginSection(card, fx);
+        if (fx.type === 'soundfont') this.appendSoundFontSection(card, fx);
 
         const renameRow = document.createElement('div');
         renameRow.className = 'fx-name-row';
@@ -1344,6 +1470,8 @@
           id,
           fx.name || '',
           fx.custom_name || '',
+          fx.soundfont || '',
+          fx.soundfont_loaded ? 1 : 0,
           type,
           enabled,
           paramSig,
@@ -1619,7 +1747,7 @@
       // 130 Advanced EQ sliders do not fit on a routing node; bands are edited on the Effects page.
       const paramList = type === 'advanced_eq'
         ? dynamicParamList(fx).filter(row => row.name === 'preamp_db' || row.name === 'bands')
-        : dynamicParamList(fx);
+        : type === 'soundfont' ? visibleParamList(fx) : dynamicParamList(fx);
 
       node.widgets = [];
       node.size = [340, hasFx ? Math.max(210, 150 + (paramList.length * 36)) : 130];

@@ -47,6 +47,12 @@ void AudioContext::attachPlugin(
 }
 
 void AudioContext::retirePlugin(const char *id) {
+    auto font = soundfontHosts.find(id);
+    if (font != soundfontHosts.end()) {
+        retiredSoundfonts.push_back({effectStatesSeq.load(std::memory_order_relaxed) + 1,
+                                    std::move(font->second)});
+        soundfontHosts.erase(font);
+    }
     pluginRuntimeStates.erase(id);
     auto found = pluginHosts.find(id);
     if (found == pluginHosts.end())
@@ -60,6 +66,7 @@ void AudioContext::retirePlugin(const char *id) {
 
 void AudioContext::pollPlugins() {
     std::vector<std::unique_ptr<audiox::plugin::PluginHost>> expired;
+    std::vector<std::shared_ptr<audiox::effects::SoundFontState>> expiredFonts;
     std::vector<std::pair<std::string, std::string>> faults;
     {
         std::lock_guard<std::mutex> lock(effectsMutex);
@@ -74,6 +81,14 @@ void AudioContext::pollPlugins() {
         }
         const uint32_t observed =
             pluginObservedSeq.load(std::memory_order_acquire);
+        retiredSoundfonts.erase(
+            std::remove_if(retiredSoundfonts.begin(), retiredSoundfonts.end(),
+                [&](RetiredSoundFont &font) {
+                    if (processingThreadStarted && static_cast<int32_t>(observed - font.sequence) < 0)
+                        return false;
+                    expiredFonts.push_back(std::move(font.state));
+                    return true;
+                }), retiredSoundfonts.end());
         retiredPlugins.erase(
             std::remove_if(retiredPlugins.begin(), retiredPlugins.end(),
                            [&](RetiredPlugin &plugin) {

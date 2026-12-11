@@ -62,6 +62,7 @@
       ['decay_ms', 'Decay ms', 5, 4000, 220], ['sustain', 'Sustain', 0, 1, 0.65],
       ['release_ms', 'Release ms', 5, 5000, 180], ['cutoff_hz', 'Filter Cutoff Hz', 120, 18000, 8500],
       ['resonance', 'Resonance', 0, 0.90, 0.15]],
+    soundfont: [['gain', 'Output Gain', 0, 4, 0.7], ['preset', 'Preset Index', 0, 4095, 0]],
     fm_synth: [['gain', 'Output Gain', 0, 4, 0.7], ['ratio', 'Modulator Ratio', 0.5, 12, 2.0],
       ['fm_depth', 'FM Index', 0, 8, 2.4], ['feedback', 'Mod Feedback', 0, 1, 0.15],
       ['mod_decay_ms', 'Mod Decay ms', 10, 4000, 420], ['attack_ms', 'Attack ms', 1, 2000, 4],

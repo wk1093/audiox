@@ -3,6 +3,10 @@
 #include "http/scenes.hpp"
 #include "config/backup.hpp"
 #include "update_archive.hpp"
+#include "http/soundfonts.hpp"
+#include "../audio/soundfont_fixture.hpp"
+#include "audio/effects/native.hpp"
+#include <set>
 #include "../script_device_stubs.hpp"
 #include <cassert>
 #include <cmath>
@@ -247,6 +251,83 @@ int main() {
         assert(!store.read("clean", loaded, error));
         std::vector<Scene> scenes;
         assert(store.list(scenes, error) && scenes.size() == 1);
+        for (unsigned i = 1; i < 32; ++i) {
+            char id[64]{};
+            assert(audio.createEffect("gain", id, sizeof(id)) == RET_OK);
+        }
+        Scene full;
+        full.id = "full";
+        full.name = "32 effects";
+        assert(capture(&app, full, error) && full.effects.size() == 32);
+        assert(store.save(full, error) && store.read(full.id, loaded, error));
+        assert(loaded.effects.size() == 32 && recall(&app, loaded, error));
+        assert(config.readMidiMapFile().effectStateCount == 32);
+        char overflowId[64]{};
+        assert(audio.createEffect("gain", overflowId, sizeof(overflowId)) == RET_WARN);
+        full.effects.push_back(full.effects.front());
+        assert(!validate(full, error));
+        for (uint8_t type : {audiox::effects::EFFECT_HARP, audiox::effects::EFFECT_PIANO,
+                            audiox::effects::EFFECT_PRIMITIVE_SYNTH, audiox::effects::EFFECT_FM_SYNTH,
+                            audiox::effects::EFFECT_DELAY}) {
+            std::set<void *> states;
+            const unsigned channels = type == audiox::effects::EFFECT_DELAY ? 2 : 1;
+            for (unsigned i = 0; i < 32; ++i) for (unsigned channel = 0; channel < channels; ++channel) {
+                const std::string id = "fx_capacity_" + std::to_string(i);
+                states.insert(audiox::effects::compiledStateFor(id.c_str(), channel, type));
+            }
+            assert(states.size() == 32 * channels);
+        }
+        assert(recall(&app, clean, error));
+        const auto fontBytes = soundfont_test::font();
+        const int fontFd = open("font-upload", O_RDWR | O_CREAT | O_TRUNC, 0600);
+        assert(fontFd >= 0);
+        assert(::write(fontFd, fontBytes.data(), fontBytes.size()) == ssize_t(fontBytes.size()));
+        error.clear();
+        assert(audiox::effects::installSoundFont(fontFd, "Test Font.sf2", error));
+        assert(!audiox::effects::installSoundFont(fontFd, "../escape.sf2", error));
+        assert(!audiox::effects::installSoundFont(fontFd, "Test Font.sf2", error));
+        close(fontFd);
+        char fontId[64]{};
+        assert(audio.createEffect("soundfont", fontId, sizeof(fontId)) == RET_OK);
+        assert(audio.setEffectSoundFont(fontId, "Test Font.sf2", 1, error) == RET_OK);
+        assert(audio.setEffectSoundFont(fontId, "Test Font.sf2", 2, error) == RET_ERR);
+        Scene fontScene;
+        fontScene.id = "soundfont";
+        fontScene.name = "SoundFont scene";
+        assert(capture(&app, fontScene, error));
+        assert(store.save(fontScene, error) && store.read(fontScene.id, loaded, error));
+        assert(recall(&app, loaded, error));
+        assert(audio.getEffectParams(fontId, &params) == RET_OK);
+        assert(!strcmp(params.soundfont, "Test Font.sf2") && params.values[1] == 1 && params.soundfontState);
+        const auto savedFontMap = config.readMidiMapFile();
+        bool fontSaved = false;
+        for (unsigned i = 0; i < savedFontMap.effectStateCount; ++i)
+            fontSaved |= !strcmp(savedFontMap.effectStates[i].soundfont, "Test Font.sf2");
+        assert(fontSaved);
+        audio.loadEffectsFromConfig();
+        assert(audio.getEffectParams(fontId, &params) == RET_OK && params.soundfontState && params.values[1] == 1);
+        assert(audio.setEffectParamNormalized(fontId, "preset", 0) == RET_OK);
+        assert(audio.getEffectParams(fontId, &params) == RET_OK && params.values[1] == 0);
+        assert(audio.setEffectParamNormalized(fontId, "preset", 1) == RET_OK);
+        assert(audio.getEffectParams(fontId, &params) == RET_OK && params.values[1] == 1);
+        float silence[128]{}, left[128]{}, right[128]{};
+        audiox::effects::soundFontMidiEvent(params.soundfontState, params.values, 12, 0x90, 69, 100);
+        audiox::effects::processSoundFont({{silence, silence}, {left, right}}, 128, params.values, params.soundfontState);
+        float energy = 0;
+        for (float sample : left) { assert(std::isfinite(sample)); energy += sample * sample; }
+        assert(energy > 0.001f);
+        audiox::effects::soundFontMidiEvent(params.soundfontState, params.values, 12, 0xB0, 64, 127);
+        audiox::effects::soundFontMidiEvent(params.soundfontState, params.values, 12, 0x80, 69, 0);
+        for (unsigned i = 0; i < 100; ++i)
+            audiox::effects::processSoundFont({{silence, silence}, {left, right}}, 128, params.values, params.soundfontState);
+        assert(audiox::effects::soundFontHasPendingAudio(*params.soundfontState));
+        audiox::effects::soundFontMidiEvent(params.soundfontState, params.values, 12, 0xB0, 64, 0);
+        for (unsigned i = 0; i < 100; ++i)
+            audiox::effects::processSoundFont({{silence, silence}, {left, right}}, 128, params.values, params.soundfontState);
+        assert(!audiox::effects::soundFontHasPendingAudio(*params.soundfontState));
+        assert(fs::remove("soundfonts/Test Font.sf2"));
+        assert(!recall(&app, loaded, error));
+        assert(audio.getEffectParams(fontId, &params) == RET_OK && params.soundfontState);
         // Per-sample transitions are bounded, reach exact silence and unity.
         Fade fade;
         float previous = 1;

@@ -60,6 +60,8 @@
 #define BT_A2DP_TARGET_BITPOOL 20U
 #define BT_RTP_SBC_HEADER_SIZE 13U
 #define BT_MAX_SBC_FRAMES_PER_PACKET 8U
+#define BT_OUTPUT_LONG_PACKET_GAP_MS 60ULL
+#define BT_OUTPUT_BLOCKED_WARNING_MS 10ULL
 
 #define BT_EVT_AUTH_COMPLETE 0x06
 #define BT_EVT_CONN_REQUEST 0x04
@@ -166,6 +168,13 @@ uint16_t readBe16(const uint8_t *data) {
 void writeBe16(uint8_t *data, uint16_t value) {
     data[0] = (uint8_t)(value >> 8);
     data[1] = (uint8_t)value;
+}
+
+void resetOutputDiagnostics(BluetoothLink &link) {
+    link.outLastPacketMs = 0;
+    link.outMaxPacketGapMs = 0;
+    link.outMaxBlockedMs = 0;
+    link.outLongPacketGaps = 0;
 }
 
 } // namespace
@@ -1841,6 +1850,7 @@ void BluetoothContext::handleAvdtpCommand(int index, const uint8_t *packet, size
             link.outRetryAtMs = 0;
             link.outBlockedSinceMs = 0;
             link.statsNextMs = 0;
+            resetOutputDiagnostics(link);
             link.outStartRequested = false;
             link.outSuspendRequested = false;
             link.outStreaming = true;
@@ -2151,6 +2161,7 @@ void BluetoothContext::handleOutputResponse(int index, uint8_t messageType, uint
         link.outRetryAtMs = 0;
         link.outBlockedSinceMs = 0;
         link.statsNextMs = 0;
+        resetOutputDiagnostics(link);
         if (slot) {
             link.droppedAtStats = slot->dropped.load(std::memory_order_acquire);
         }
@@ -2364,9 +2375,6 @@ bool BluetoothContext::readMediaMtu(int index) {
         return false;
     }
     uint16_t mtu = options.omtu;
-    if (mtu < BT_A2DP_DEFAULT_MEDIA_MTU) {
-        mtu = BT_A2DP_DEFAULT_MEDIA_MTU;
-    }
     if (mtu > BT_A2DP_MAX_MEDIA_MTU) {
         mtu = BT_A2DP_MAX_MEDIA_MTU;
     }
@@ -2544,6 +2552,22 @@ void BluetoothContext::flushOutputPacket(int index) {
     }
     const ssize_t sent = send(link.outMediaFd, link.packet, link.packetLength, MSG_NOSIGNAL);
     if (sent == (ssize_t)link.packetLength) {
+        const uint64_t nowMs = bt::monotonicMs();
+        if (link.outBlockedSinceMs != 0 && nowMs >= link.outBlockedSinceMs) {
+            const uint64_t blockedMs = nowMs - link.outBlockedSinceMs;
+            if (blockedMs > link.outMaxBlockedMs) link.outMaxBlockedMs = blockedMs;
+        }
+        if (link.outStreaming && app && app->audio &&
+            app->audio->bluetoothOutputs[index].signalActive.load(std::memory_order_acquire)) {
+            if (link.outLastPacketMs != 0 && nowMs >= link.outLastPacketMs) {
+                const uint64_t gapMs = nowMs - link.outLastPacketMs;
+                if (gapMs > link.outMaxPacketGapMs) link.outMaxPacketGapMs = gapMs;
+                if (gapMs >= BT_OUTPUT_LONG_PACKET_GAP_MS) ++link.outLongPacketGaps;
+            }
+            link.outLastPacketMs = nowMs;
+        } else {
+            link.outLastPacketMs = 0;
+        }
         link.packetLength = 0;
         link.outBlockedSinceMs = 0;
         return;
@@ -2567,6 +2591,7 @@ void BluetoothContext::waitForOutput(int index, const char *reason) {
     link.packetLength = 0;
     link.outBlockedSinceMs = 0;
     link.statsNextMs = 0;
+    resetOutputDiagnostics(link);
     if (app && app->audio) {
         BluetoothOutputStream &slot = app->audio->bluetoothOutputs[index];
         slot.setActive(false);
@@ -2643,6 +2668,19 @@ void BluetoothContext::pumpOutputAudio(int index) {
         link.droppedAtStats = dropped;
         const bool firstSample = link.statsNextMs == 0;
         link.statsNextMs = nowMs + 1000ULL;
+        if (!firstSample && (droppedThisSecond || link.outLongPacketGaps ||
+                             link.outMaxBlockedMs >= BT_OUTPUT_BLOCKED_WARNING_MS)) {
+            char addressText[BT_ADDRESS_TEXT] = {};
+            bt::formatAddress(link.address, addressText, sizeof(addressText));
+            printf("[BT] [WARN] A2DP output to %s: dropped_frames=%u long_packet_gaps=%u "
+                   "max_packet_gap=%llums max_socket_blocked=%llums buffered=%u rate_ratio=%.6f\n",
+                   addressText, droppedThisSecond, link.outLongPacketGaps,
+                   (unsigned long long)link.outMaxPacketGapMs,
+                   (unsigned long long)link.outMaxBlockedMs, slot.available(), (double)slot.rateRatio);
+        }
+        link.outMaxPacketGapMs = 0;
+        link.outMaxBlockedMs = 0;
+        link.outLongPacketGaps = 0;
         if (!firstSample && droppedThisSecond > SAMPLE_RATE / 20U) {
             if (link.packetLength != 0 && link.outBlockedSinceMs != 0) {
                 waitForOutput(index, "PCM queue overrun while media transport is backpressured");
@@ -2663,7 +2701,8 @@ void BluetoothContext::pumpOutputAudio(int index) {
     }
     const uint32_t samplesPerFrame = (uint32_t)(codeSize / 4);
     const size_t sbcFrameLength = sbc_get_frame_length(&link.encoder);
-    if (sbcFrameLength == 0 || sbcFrameLength >= link.mediaMtu - BT_RTP_SBC_HEADER_SIZE) {
+    if (link.mediaMtu <= BT_RTP_SBC_HEADER_SIZE || sbcFrameLength == 0 ||
+        sbcFrameLength >= link.mediaMtu - BT_RTP_SBC_HEADER_SIZE) {
         closeOutputStream(index, "SBC frame does not fit media MTU");
         return;
     }

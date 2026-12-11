@@ -138,6 +138,10 @@ struct BluetoothLink {
     uint64_t outRetryAtMs;
     uint64_t statsNextMs;
     uint32_t droppedAtStats;
+    uint64_t outLastPacketMs;
+    uint64_t outMaxPacketGapMs;
+    uint64_t outMaxBlockedMs;
+    uint32_t outLongPacketGaps;
 };
 
 // Snapshot of a link for the web/framebuffer threads.

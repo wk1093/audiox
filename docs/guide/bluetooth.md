@@ -180,7 +180,12 @@ Bluetooth logs retain connection events and errors, but do not print periodic
 healthy-stream statistics or scheduler/tuning diagnostics. Input statistics
 are reported as warnings only when packets or audio frames are lost, decoding
 fails, or the input buffer underruns or overflows. Packet gaps alone do not
-produce a warning.
+produce an input warning. Output warnings report dropped PCM frames, media
+socket backpressure of at least 10 ms, or gaps of at least 60 ms between
+successful packet writes while audio is active. The warning also includes the
+queue fill and resampling ratio. These are measurements on AudioX, not proof
+that a packet reached the headphones; radio or headphone problems can occur
+without a warning. Bluetooth buffering is separate from the System xrun count.
 
 - **Adapter not ready:** check that the AudioX Bluetooth adapter is available
   and enabled, then reopen Bluetooth. See [System](./system.md) for device

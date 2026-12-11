@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -14,6 +15,9 @@ namespace {
 int mediaFd = -1;
 int mediaError = 0;
 unsigned mediaPackets = 0;
+size_t lastMediaLength = 0;
+bool mockMediaMtu = false;
+uint16_t mediaMtu = 0;
 
 struct Fixture {
     Audiox app;
@@ -51,6 +55,8 @@ struct Fixture {
         link.statsNextMs = bt::monotonicMs() + 1000;
         mediaError = 0;
         mediaPackets = 0;
+        lastMediaLength = 0;
+        mockMediaMtu = false;
     }
 
     ~Fixture() {
@@ -156,6 +162,83 @@ void checkTransientBackpressure() {
     assert(link.outRetryAtMs == 0 && mediaPackets == 1);
 }
 
+void checkOutputDiagnostics() {
+    Fixture f;
+    auto &link = f.context.links[0];
+    auto &slot = f.audio->bluetoothOutputs[0];
+    FILE *output = tmpfile();
+    assert(output);
+    fflush(stdout);
+    const int saved = dup(STDOUT_FILENO);
+    assert(saved >= 0 && dup2(fileno(output), STDOUT_FILENO) >= 0);
+
+    link.packetLength = 13;
+    link.outLastPacketMs = bt::monotonicMs() - 80;
+    f.context.flushOutputPacket(0);
+    assert(link.outLongPacketGaps == 1);
+    link.statsNextMs = bt::monotonicMs();
+    f.context.pumpOutputAudio(0);
+    assert(link.outLongPacketGaps == 0);
+
+    link.packetLength = 13;
+    link.outLastPacketMs = 0;
+    link.outBlockedSinceMs = bt::monotonicMs() - 15;
+    f.context.flushOutputPacket(0);
+    assert(link.outMaxBlockedMs >= 15);
+    link.statsNextMs = bt::monotonicMs();
+    f.context.pumpOutputAudio(0);
+    assert(link.outMaxBlockedMs == 0);
+
+    slot.dropped.store(8);
+    link.statsNextMs = bt::monotonicMs();
+    f.context.pumpOutputAudio(0);
+    assert(link.used && slot.active.load());
+
+    // A normal interval must not repeat a warning.
+    link.statsNextMs = bt::monotonicMs();
+    f.context.pumpOutputAudio(0);
+    fflush(stdout);
+    assert(dup2(saved, STDOUT_FILENO) >= 0);
+    close(saved);
+    rewind(output);
+    std::string text;
+    char buffer[256];
+    while (fgets(buffer, sizeof(buffer), output)) text += buffer;
+    fclose(output);
+    size_t warning = text.find("[BT] [WARN] A2DP output");
+    for (int i = 0; i < 3; ++i) {
+        assert(warning != std::string::npos);
+        warning = text.find("[BT] [WARN] A2DP output", warning + 1);
+    }
+    assert(warning == std::string::npos);
+    assert(text.find("dropped_frames=0 long_packet_gaps=1") != std::string::npos);
+    assert(text.find("dropped_frames=0 long_packet_gaps=0") != std::string::npos);
+    assert(text.find("dropped_frames=8 long_packet_gaps=0") != std::string::npos);
+    assert(text.find("rate_ratio=") != std::string::npos);
+}
+
+void checkNegotiatedMediaMtu() {
+    {
+        Fixture f;
+        mockMediaMtu = true;
+        mediaMtu = 400;
+        assert(f.context.readMediaMtu(0));
+        assert(f.context.links[0].mediaMtu == 400);
+        f.queueAudio();
+        f.context.pumpOutputAudio(0);
+        assert(mediaPackets == 1 && lastMediaLength <= mediaMtu);
+    }
+    for (const uint16_t mtu : {0, 13, 200}) {
+        Fixture f;
+        mockMediaMtu = true;
+        mediaMtu = mtu;
+        assert(f.context.readMediaMtu(0));
+        f.queueAudio();
+        f.context.pumpOutputAudio(0);
+        assert(!f.context.links[0].used && mediaPackets == 0);
+    }
+}
+
 void checkHandoffDuringCommands() {
     Fixture f;
     auto &link = f.context.links[0];
@@ -174,10 +257,13 @@ void checkHandoffDuringCommands() {
     link.pendingSignal = 9;
     link.pendingTransaction = 6;
     link.outSuspendRequested = true;
+    link.outLastPacketMs = bt::monotonicMs() - 100;
+    link.outLongPacketGaps = 1;
     const uint8_t start[] = {0x20, 7, 2 << 2};
     f.context.handleAvdtpCommand(0, start, sizeof(start));
     assert(link.pendingSignal == 0 && !link.outSuspendRequested);
     assert(link.outStreaming && slot.active.load());
+    assert(link.outLastPacketMs == 0 && link.outLongPacketGaps == 0);
     const uint8_t staleSuspendResponse[] = {0x62, 9};
     assert(send(f.remoteSignal, staleSuspendResponse, sizeof(staleSuspendResponse), 0) == 2);
     f.context.handleSignalingReadable(0);
@@ -309,8 +395,28 @@ extern "C" ssize_t __wrap_send(int fd, const void *data, size_t length, int flag
             return -1;
         }
         ++mediaPackets;
+        lastMediaLength = length;
     }
     return __real_send(fd, data, length, flags);
+}
+
+extern "C" int __real_getsockopt(int, int, int, void *, socklen_t *);
+extern "C" int __wrap_getsockopt(int fd, int level, int option, void *value, socklen_t *length) {
+    if (fd == mediaFd && level == 6 && option == 1 && mockMediaMtu) {
+        struct L2capOptions {
+            uint16_t omtu, imtu, flushTo;
+            uint8_t mode, fcs, maxTx;
+            uint16_t txWindowSize;
+        };
+        assert(*length >= sizeof(L2capOptions));
+        L2capOptions options{};
+        options.omtu = mediaMtu;
+        options.imtu = mediaMtu;
+        memcpy(value, &options, sizeof(options));
+        *length = sizeof(options);
+        return 0;
+    }
+    return __real_getsockopt(fd, level, option, value, length);
 }
 
 Audiox::Audiox() : audio(nullptr), midi(nullptr), touch(nullptr), fb(nullptr),
@@ -322,6 +428,8 @@ int AudioContext::reloadRoutingGraph() { return RET_OK; }
 int main() {
     checkBackpressure();
     checkTransientBackpressure();
+    checkOutputDiagnostics();
+    checkNegotiatedMediaMtu();
     checkHandoffDuringCommands();
     checkOverrunWithBackpressure();
     checkIdlePauseResume();

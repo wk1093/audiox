@@ -277,7 +277,7 @@ $(OUT_DIR)/host/audiox-bluetooth-multipoint-test: tests/native/bluetooth/bluetoo
 	@mkdir -p "$(dir $@)"
 	$(call step_msg,TESTCC,$@)
 	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Wno-error=format-truncation -Iinclude -fno-access-control -ffunction-sections -fdata-sections \
-		-Wl,--gc-sections -Wl,--wrap=send \
+		-Wl,--gc-sections -Wl,--wrap=send -Wl,--wrap=getsockopt \
 		-o "$@" tests/native/bluetooth/bluetooth_multipoint_test.cpp src/bluetooth/context.cpp src/bluetooth/hci.cpp src/bluetooth/a2dp.cpp src/audio/plugin_host.cpp -lsbc -pthread
 
 $(OUT_DIR)/host/audiox-bluetooth-connect-log-test: tests/native/bluetooth/bluetooth_connect_log_test.cpp src/bluetooth/context.cpp src/bluetooth/hci.cpp src/bluetooth/a2dp.cpp include/bluetooth/context.hpp include/bluetooth/avrcp.hpp tests/Makefile

@@ -18,13 +18,15 @@
 #include "audio/effects/delay.hpp"
 #include "audio/effects/harp.hpp"
 #include "audio/effects/piano.hpp"
+#include "audio/effects/primitive_synth.hpp"
+#include "audio/effects/fm_synth.hpp"
 #include "audio/effects/slot.hpp"
 
 #define DECLARE(n) extern "C" void audiox_dsp_##n(const float *, float *, uint32_t, const float *, void *, const void *)
 DECLARE(0); DECLARE(1); DECLARE(2); DECLARE(3); DECLARE(4); DECLARE(5);
 DECLARE(6); DECLARE(7); DECLARE(8); DECLARE(9); DECLARE(10);
 DECLARE(11); DECLARE(12); DECLARE(13); DECLARE(14);
-DECLARE(15); DECLARE(16); DECLARE(17);
+DECLARE(15); DECLARE(16); DECLARE(17); DECLARE(18); DECLARE(19);
 #undef DECLARE
 
 using namespace audiox::graph;
@@ -156,6 +158,8 @@ static void testDsp(NativeGraph &graph, Schedule &schedule) {
             DelayState delay{};
             HarpState harp{};
             PianoState piano{};
+            PrimitiveSynthState primitiveSynth{};
+            FmSynthState fmSynth{};
             void *get(unsigned type) {
                 switch (type) {
                 case 2:
@@ -188,6 +192,10 @@ static void testDsp(NativeGraph &graph, Schedule &schedule) {
                     return &harp;
                 case 17:
                     return &piano;
+                case 18:
+                    return &primitiveSynth;
+                case 19:
+                    return &fmSynth;
                 default:
                     return nullptr;
                 }
@@ -197,9 +205,10 @@ static void testDsp(NativeGraph &graph, Schedule &schedule) {
                                    audiox_dsp_4, audiox_dsp_5, audiox_dsp_6, audiox_dsp_7,
                                    audiox_dsp_8, audiox_dsp_9, audiox_dsp_10, audiox_dsp_11,
                                    audiox_dsp_12, audiox_dsp_13, audiox_dsp_14,
-                                   audiox_dsp_15, audiox_dsp_16, audiox_dsp_17};
+                                   audiox_dsp_15, audiox_dsp_16, audiox_dsp_17,
+                                   audiox_dsp_18, audiox_dsp_19};
         static_assert(sizeof(reference) / sizeof(reference[0]) == kBuiltinDspCount);
-        const float parameters[kBuiltinDspCount][8]{{3},
+        const float parameters[kBuiltinDspCount][9]{{3},
                                       {1, 4, .35f, 1},
                                       {1, 5, 1, 1, .001f, 12000, 0},
                                       {1, .64f, .48f, .26f},
@@ -216,13 +225,15 @@ static void testDsp(NativeGraph &graph, Schedule &schedule) {
                                       {-12, -1, 25},
                                       {120, 0.35f, 0.5f, 1},
                                       {0.8f, 0.994f, 0.65f, 0.15f, 0.5f, 0.25f},
-                                      {0.7f, 0.6f, 1.5f, 220, 0.25f, 0.35f, 1, 1.0f}};
+                                      {0.7f, 0.6f, 1.5f, 220, 0.25f, 0.35f, 1, 1.0f},
+                                      {0.7f, 3, 0.35f, 8, 220, 0.65f, 180, 8500, 0.15f},
+                                      {0.7f, 2.0f, 2.4f, 0.15f, 420, 4, 650, 0.35f, 250}};
         PitchPlan plan;
         for (unsigned type = 0; type < kBuiltinDspCount; ++type) {
             auto original = std::make_unique<States>();
             auto compiled = std::make_unique<States>();
             float params[EFFECT_PARAM_MAX]{};
-            std::copy_n(parameters[type], 8, params);
+            std::copy_n(parameters[type], 9, params);
             if (type == EFFECT_ADVANCED_EQ) {
                 for (unsigned band = 0; band < kAdvancedEqMaxBands; ++band) {
                     float *values = params + kAdvancedEqFirstBandParam + band * kAdvancedEqParamsPerBand;

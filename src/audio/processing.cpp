@@ -4,6 +4,8 @@
 #include "audio/effects/pitch.hpp"
 #include "audio/effects/harp.hpp"
 #include "audio/effects/piano.hpp"
+#include "audio/effects/primitive_synth.hpp"
+#include "audio/effects/fm_synth.hpp"
 #include "audio/effects/native.hpp"
 #include "audio/plugin_registry.hpp"
 #include "audio/alsa_pcm.h"
@@ -1351,6 +1353,18 @@ static bool dispatchMidiToGraph(RuntimeGraph *rt,
             auto *state = static_cast<audiox::effects::PianoState *>(
                 audiox::effects::compiledStateFor(id, 0, params.type, true));
             audiox::effects::pianoMidiEvent(state, status, data0, data1);
+            rt->silentEffectChannels[node] = 0;
+            delivered = true;
+        } else if (params.type == audiox::effects::EFFECT_PRIMITIVE_SYNTH) {
+            auto *state = static_cast<audiox::effects::PrimitiveSynthState *>(
+                audiox::effects::compiledStateFor(id, 0, params.type, true));
+            audiox::effects::primitiveSynthMidiEvent(state, status, data0, data1);
+            rt->silentEffectChannels[node] = 0;
+            delivered = true;
+        } else if (params.type == audiox::effects::EFFECT_FM_SYNTH) {
+            auto *state = static_cast<audiox::effects::FmSynthState *>(
+                audiox::effects::compiledStateFor(id, 0, params.type, true));
+            audiox::effects::fmSynthMidiEvent(state, status, data0, data1);
             rt->silentEffectChannels[node] = 0;
             delivered = true;
         }

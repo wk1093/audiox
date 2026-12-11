@@ -168,6 +168,51 @@ int main(int argc, char **argv) {
             ctx->effectStatesSeq.fetch_add(1, std::memory_order_release);
         }
         until([&] { return levelIs(0.125f); }, service);
+
+        // Install a real MIDI instrument synth .axm (midi=1) and trigger notes in the worker.
+        {
+            using namespace audiox::plugin;
+            const std::string synthMeta =
+                "id=plugin_synth\nname=Example Plucked Synth\nversion=1.0.0\napi=1\nmidi=1\n"
+                "param=gain|Output Gain|0|2|0.7\n"
+                "param=decay|Decay|0.9|0.999|0.992\n"
+                "param=brightness|Brightness|0|1|0.6\n";
+            std::ifstream input(fixtures + "/synth.bc", std::ios::binary);
+            assert(input);
+            const std::vector<uint8_t> module{std::istreambuf_iterator<char>(input), {}};
+            std::vector<Entry> entries{
+                {Metadata, "axm.txt", {synthMeta.begin(), synthMeta.end()}},
+                {Module, "module.bc", module}};
+            std::vector<uint8_t> package;
+            std::string error;
+            assert(buildPackage(entries, package, error));
+            assert(installPackage(package.data(), package.size(), ROOT, error));
+            assert(loadCatalog(error));
+        }
+        const auto synthType = audiox::effects::effectTypeFromString("plugin_synth");
+        auto synthHost = ctx->preparePlugin("worker_plugin", synthType);
+        assert(synthHost && audiox::plugin::supportsMidi(synthType));
+        {
+            std::lock_guard<std::mutex> lock(ctx->effectsMutex);
+            ctx->retirePlugin("worker_plugin");
+            effect = {};
+            effect.type = synthType;
+            effect.enabled = 1;
+            effect.midiHook = audiox::effects::MIDI_HOOK_INSTRUMENT;
+            audiox::effects::setSlotDefaultsForType(&effect, synthType);
+            ctx->attachPlugin("worker_plugin", effect, std::move(synthHost));
+            ctx->effectStatesSeq.fetch_add(1, std::memory_order_release);
+        }
+        assert(audiox::effects::isMidiCapableSlot(effect));
+        until([&] {
+            return runtimeIs(audiox::plugin::PluginHost::Status::Ready, "") &&
+                   std::fabs(ctx->nodeChannelLevels[1][0].load() - 0.125f) < 0.01f;
+        }, service);
+        assert(ctx->sendMidiToEffect("worker_plugin", 0x90, 64, 110) == RET_OK);
+        until([&] {
+            return ctx->nodeChannelLevels[1][0].load() > 0.16f &&
+                   ctx->nodeChannelLevels[2][0].load() > 0.08f;
+        }, service);
     }
     assert(chdir(previous.c_str()) == 0);
     std::filesystem::remove_all(temporary);

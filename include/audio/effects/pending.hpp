@@ -13,6 +13,8 @@
 #include "audio/effects/delay.hpp"
 #include "audio/effects/harp.hpp"
 #include "audio/effects/piano.hpp"
+#include "audio/effects/primitive_synth.hpp"
+#include "audio/effects/fm_synth.hpp"
 #include "defs.hpp"
 #include <cmath>
 
@@ -56,6 +58,10 @@ inline bool builtinHasPendingAudio(uint8_t type, const void *memory, float thres
     case EFFECT_DELAY: return delayHasPendingAudio(*static_cast<const DelayState *>(memory), threshold);
     case EFFECT_HARP: return harpHasPendingAudio(*static_cast<const HarpState *>(memory), threshold);
     case EFFECT_PIANO: return pianoHasPendingAudio(*static_cast<const PianoState *>(memory), threshold);
+    case EFFECT_PRIMITIVE_SYNTH:
+        return primitiveSynthHasPendingAudio(*static_cast<const PrimitiveSynthState *>(memory), threshold);
+    case EFFECT_FM_SYNTH:
+        return fmSynthHasPendingAudio(*static_cast<const FmSynthState *>(memory), threshold);
     default: return false;
     }
 }

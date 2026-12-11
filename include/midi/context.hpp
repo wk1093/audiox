@@ -35,6 +35,7 @@ struct MidiContext {
     uint8_t heldNote;
     int holdActive;
     uint8_t samplerModeActive;
+    uint8_t sustainActive{0};
     uint8_t samplerSelectedValid;
     char samplerSelectedSfx[MIDI_SFX_PATH_MAX];
     char activeInstrumentId[64]{};
@@ -63,6 +64,9 @@ struct MidiContext {
     void setLightsDimmed(bool dimmed);
     void refreshLightingFromState();
     void toggleSamplerMode();
+    void dispatchKeyboardMidi(uint8_t status, uint8_t data0, uint8_t data1);
+    void setSustain(bool enabled);
+    void toggleSustain();
     void setActiveInstrument(const char *effectId);
     void toggleInstrument(const char *effectId);
     bool isInstrumentHooked(const char *effectId) const;

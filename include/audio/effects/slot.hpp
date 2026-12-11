@@ -44,17 +44,21 @@ enum EffectType : uint8_t {
     EFFECT_DELAY = 15,
     EFFECT_HARP = 16,
     EFFECT_PIANO = 17,
-    EFFECT_BUILTIN_LAST = EFFECT_PIANO,
+    EFFECT_PRIMITIVE_SYNTH = 18,
+    EFFECT_FM_SYNTH = 19,
+    EFFECT_BUILTIN_LAST = EFFECT_FM_SYNTH,
 };
 bool isBuiltinEffectType(uint8_t type);
 inline bool isBuiltinMidiInstrument(uint8_t type) {
-    return type == EFFECT_HARP || type == EFFECT_PIANO;
+    return type == EFFECT_HARP || type == EFFECT_PIANO ||
+           type == EFFECT_PRIMITIVE_SYNTH || type == EFFECT_FM_SYNTH;
 }
 bool isMidiCapableSlot(const struct SlotParams &params);
-// Crossfeed, Maximizer, Harp, and Piano process channels 0 and 1 together with state on channel 0.
+// Crossfeed, Maximizer, Harp, Piano, Primitive Synth, and FM Synth process channels 0 and 1 together with state on channel 0.
 inline bool isStereoLinkedType(uint8_t type) {
     return type == EFFECT_CROSSFEED || type == EFFECT_MAXIMIZER ||
-           type == EFFECT_HARP || type == EFFECT_PIANO;
+           type == EFFECT_HARP || type == EFFECT_PIANO ||
+           type == EFFECT_PRIMITIVE_SYNTH || type == EFFECT_FM_SYNTH;
 }
 bool isIntegerEffectParam(uint8_t type, uint8_t index);
 

@@ -4,6 +4,8 @@
 #include "audio/effects/delay.hpp"
 #include "audio/effects/harp.hpp"
 #include "audio/effects/piano.hpp"
+#include "audio/effects/primitive_synth.hpp"
+#include "audio/effects/fm_synth.hpp"
 #include "audio/effects/state_bank.hpp"
 #include "audio/effects/stereo.hpp"
 #include "defs.hpp"
@@ -431,6 +433,94 @@ void testPiano() {
     assert(defaultSoftPeak > softNotePeak(1.8f));
 }
 
+void testPrimitiveSynth() {
+    auto state = std::make_unique<PrimitiveSynthState>();
+    resetPrimitiveSynth(state.get());
+    assert(!primitiveSynthHasPendingAudio(*state));
+
+    std::vector<float> zero(256, 0.0f);
+    std::vector<float> outL(256, 0.0f);
+    std::vector<float> outR(256, 0.0f);
+    float params[9] = {0.8f, 2.0f, 0.5f, 4.0f, 120.0f, 0.6f, 40.0f, 9000.0f, 0.2f};
+
+    for (int wave = PRIM_WAVE_SINE; wave <= PRIM_WAVE_PULSE; ++wave) {
+        resetPrimitiveSynth(state.get());
+        params[1] = static_cast<float>(wave);
+        primitiveSynthMidiEvent(state.get(), 0x90, 60, 110);
+        assert(primitiveSynthHasPendingAudio(*state));
+        float peakL = 0.0f, peakR = 0.0f, diffSum = 0.0f;
+        for (int block = 0; block < 4; ++block) {
+            processPrimitiveSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
+                                  uint32_t(outL.size()), params, state.get());
+            for (size_t i = 0; i < outL.size(); ++i) {
+                assert(std::isfinite(outL[i]) && std::isfinite(outR[i]));
+                peakL = std::max(peakL, std::fabs(outL[i]));
+                peakR = std::max(peakR, std::fabs(outR[i]));
+                diffSum += std::fabs(outL[i] - outR[i]);
+            }
+        }
+        assert(peakL > 0.05f && peakR > 0.05f);
+        if (wave == PRIM_WAVE_SUPERSAW) assert(diffSum > 0.1f);
+        // ADSR release tail finishes cleanly.
+        primitiveSynthMidiEvent(state.get(), 0x80, 60, 0);
+        for (int block = 0; block < 80 && primitiveSynthHasPendingAudio(*state); ++block) {
+            processPrimitiveSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
+                                  uint32_t(outL.size()), params, state.get());
+        }
+        assert(!primitiveSynthHasPendingAudio(*state));
+    }
+
+    // Sustain pedal holds note until released.
+    resetPrimitiveSynth(state.get());
+    primitiveSynthMidiEvent(state.get(), 0xB0, 64, 127);
+    primitiveSynthMidiEvent(state.get(), 0x90, 64, 100);
+    processPrimitiveSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
+                          uint32_t(outL.size()), params, state.get());
+    primitiveSynthMidiEvent(state.get(), 0x80, 64, 0);
+    for (int block = 0; block < 20; ++block) {
+        processPrimitiveSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
+                              uint32_t(outL.size()), params, state.get());
+    }
+    assert(primitiveSynthHasPendingAudio(*state));
+    primitiveSynthMidiEvent(state.get(), 0xB0, 64, 0);
+    for (int block = 0; block < 80 && primitiveSynthHasPendingAudio(*state); ++block) {
+        processPrimitiveSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
+                              uint32_t(outL.size()), params, state.get());
+    }
+    assert(!primitiveSynthHasPendingAudio(*state));
+}
+
+void testFmSynth() {
+    auto state = std::make_unique<FmSynthState>();
+    resetFmSynth(state.get());
+    assert(!fmSynthHasPendingAudio(*state));
+
+    std::vector<float> zero(256, 0.0f);
+    std::vector<float> outL(256, 0.0f);
+    std::vector<float> outR(256, 0.0f);
+    float params[9] = {0.8f, 2.0f, 3.0f, 0.2f, 200.0f, 4.0f, 240.0f, 0.4f, 40.0f};
+
+    fmSynthMidiEvent(state.get(), 0x90, 62, 115);
+    assert(fmSynthHasPendingAudio(*state));
+    float peak = 0.0f;
+    for (int block = 0; block < 6; ++block) {
+        processFmSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
+                       uint32_t(outL.size()), params, state.get());
+        for (size_t i = 0; i < outL.size(); ++i) {
+            assert(std::isfinite(outL[i]) && std::isfinite(outR[i]));
+            peak = std::max(peak, std::fabs(outL[i]));
+        }
+    }
+    assert(peak > 0.05f);
+
+    fmSynthMidiEvent(state.get(), 0x80, 62, 0);
+    for (int block = 0; block < 80 && fmSynthHasPendingAudio(*state); ++block) {
+        processFmSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
+                       uint32_t(outL.size()), params, state.get());
+    }
+    assert(!fmSynthHasPendingAudio(*state));
+}
+
 } // namespace
 
 int main() {
@@ -443,6 +533,8 @@ int main() {
     testDelay();
     testHarp();
     testPiano();
-    std::puts("advanced EQ, APO, bass enhancer, crossfeed, maximizer, delay, harp and piano tests passed");
+    testPrimitiveSynth();
+    testFmSynth();
+    std::puts("advanced EQ, APO, bass enhancer, crossfeed, maximizer, delay, harp, piano, primitive_synth and fm_synth tests passed");
     return 0;
 }

@@ -100,6 +100,7 @@
 #define HTTP_MIDI_SAMPLER_CONFIG_PATH HTTP_API_PREFIX "midi/sampler_config"
 #define HTTP_MIDI_SAMPLER_MODE_PATH HTTP_API_PREFIX "midi/sampler_mode"
 #define HTTP_MIDI_PASSTHROUGH_ONLY_PATH HTTP_API_PREFIX "midi/passthrough_only"
+#define HTTP_MIDI_SUSTAIN_PATH HTTP_API_PREFIX "midi/sustain"
 #define HTTP_MIDI_LAST_CC_PATH HTTP_API_PREFIX "midi/last_cc"
 #define HTTP_MIDI_CC_VOLUMES_PATH HTTP_API_PREFIX "midi/cc_volumes"
 #define HTTP_MIDI_CC_VOLUME_SET_PATH HTTP_API_PREFIX "midi/cc_volume/set"
@@ -2236,6 +2237,9 @@ static uint8_t midi_action_from_string(const char *value) {
 	if (strcmp(value, "passthrough_toggle") == 0) {
 		return MIDI_ACTION_PASSTHROUGH_TOGGLE;
 	}
+	if (strcmp(value, "sustain_toggle") == 0) {
+		return MIDI_ACTION_SUSTAIN_TOGGLE;
+	}
 	return MIDI_ACTION_NONE;
 }
 
@@ -2247,6 +2251,8 @@ static const char *midi_action_to_string(uint8_t action) {
 			return "sampler_toggle";
 		case MIDI_ACTION_PASSTHROUGH_TOGGLE:
 			return "passthrough_toggle";
+		case MIDI_ACTION_SUSTAIN_TOGGLE:
+			return "sustain_toggle";
 		default:
 			return NULL;
 	}
@@ -2451,6 +2457,30 @@ static int handleMidiPassthroughOnly(HttpServer *server, int cfd, const char *me
 	}
 	const char *out = midi->passthroughOnly ? "{\"active\":true}\n" : "{\"active\":false}\n";
 	return server->sendResponse(cfd, "200 OK", "application/json", out, strlen(out));
+}
+
+static int handleMidiSustain(HttpServer *server,
+							 int cfd,
+							 const char *method,
+							 const char *body,
+							 size_t body_len) {
+	if (strcmp(method, "GET") != 0 && strcmp(method, "POST") != 0 && strcmp(method, "PUT") != 0)
+		return sendMethodNotAllowed(server, cfd);
+	auto *midi = server->app->midi;
+	if (!midi) {
+		static const char err[] = "MIDI is unavailable\n";
+		return server->sendResponse(cfd, "503 Service Unavailable", "text/plain; charset=utf-8", err, sizeof(err) - 1);
+	}
+	if (strcmp(method, "GET") != 0) {
+		char activeBuf[16]{};
+		if (body && body_get_value(body, body_len, "active", activeBuf, sizeof(activeBuf))) {
+			midi->setSustain(strcmp(activeBuf, "1") == 0 || strcmp(activeBuf, "true") == 0);
+		} else {
+			midi->toggleSustain();
+		}
+	}
+	const char *out = midi->sustainActive ? "{\"active\":true}\n" : "{\"active\":false}\n";
+	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out, strlen(out));
 }
 
 static int handleMidiSamplerConfig(HttpServer *server,
@@ -7018,6 +7048,9 @@ int handleApiRequest(HttpServer *server,
 	}
 	if (strcmp(path, HTTP_MIDI_PASSTHROUGH_ONLY_PATH) == 0) {
 		return handleMidiPassthroughOnly(server, cfd, method);
+	}
+	if (strcmp(path, HTTP_MIDI_SUSTAIN_PATH) == 0) {
+		return handleMidiSustain(server, cfd, method, body, body_len);
 	}
 
 	if (strcmp(path, HTTP_MIDI_LAST_CC_PATH) == 0) {

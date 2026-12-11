@@ -2,7 +2,7 @@
   const MAX_PLUGIN_BYTES = 12 * 1024 * 1024;
   const BUILTIN_TYPES = new Set(['gain', 'distortion', 'pitch', 'reverb', 'gate', 'cut',
     'compressor', 'limiter', 'eq', 'multiband', 'noise_reduction',
-    'advanced_eq', 'bass_enhancer', 'crossfeed', 'maximizer', 'delay', 'harp', 'piano']);
+    'advanced_eq', 'bass_enhancer', 'crossfeed', 'maximizer', 'delay', 'harp', 'piano', 'primitive_synth', 'fm_synth']);
 
   function normalizePluginId(value) {
     const id = String(value ?? '').trim();
@@ -47,6 +47,7 @@
         params: normalizeParams(raw.params),
         text_controls: Array.isArray(raw.text_controls) ? raw.text_controls.map(text => ({ ...text })) : [],
         ui: raw.ui === true,
+        midi: raw.midi === true,
       });
     }
     return plugins.sort((a, b) => a.id.localeCompare(b.id));
@@ -229,7 +230,8 @@
         const detail = document.createElement('div');
         detail.className = 'small';
         detail.textContent = `${plugin.id}${plugin.version ? ` · version ${plugin.version}` : ''} · ` +
-          (plugin.ui ? 'custom UI included' : 'no custom UI');
+          (plugin.ui ? 'custom UI included' : 'no custom UI') +
+          (plugin.midi ? ' · MIDI synth' : '');
         const params = document.createElement('div');
         params.className = 'small';
         params.textContent = plugin.params.length

@@ -19,6 +19,8 @@
 #include "audio/effects/delay.hpp"
 #include "audio/effects/harp.hpp"
 #include "audio/effects/piano.hpp"
+#include "audio/effects/primitive_synth.hpp"
+#include "audio/effects/fm_synth.hpp"
 #include "audio/plugin_registry.hpp"
 #include "audio/plugin_host.hpp"
 
@@ -188,6 +190,28 @@ constexpr EffectParamSpec kPianoParams[] = {
     {"quality", "Quality", 0, 2, 1},
     {"velocity_curve", "Velocity Curve", 0.25f, 2.0f, 1.0f},
 };
+constexpr EffectParamSpec kPrimitiveSynthParams[] = {
+    {"gain", "Output Gain", 0, 4, 0.7f},
+    {"waveform", "Waveform", 0, 5, 2},
+    {"detune", "Detune", 0, 1, 0.35f},
+    {"attack_ms", "Attack ms", 1, 2000, 8},
+    {"decay_ms", "Decay ms", 5, 4000, 220},
+    {"sustain", "Sustain", 0, 1, 0.65f},
+    {"release_ms", "Release ms", 5, 5000, 180},
+    {"cutoff_hz", "Filter Cutoff Hz", 120, 18000, 8500},
+    {"resonance", "Resonance", 0, 0.90f, 0.15f},
+};
+constexpr EffectParamSpec kFmSynthParams[] = {
+    {"gain", "Output Gain", 0, 4, 0.7f},
+    {"ratio", "Modulator Ratio", 0.5f, 12, 2.0f},
+    {"fm_depth", "FM Index", 0, 8, 2.4f},
+    {"feedback", "Mod Feedback", 0, 1, 0.15f},
+    {"mod_decay_ms", "Mod Decay ms", 10, 4000, 420},
+    {"attack_ms", "Attack ms", 1, 2000, 4},
+    {"decay_ms", "Decay ms", 5, 4000, 650},
+    {"sustain", "Sustain", 0, 1, 0.35f},
+    {"release_ms", "Release ms", 5, 5000, 250},
+};
 
 constexpr EffectTypeSpec kTypeSpecs[] = {
     {EFFECT_GAIN, kGainParams, kGainParamCount},
@@ -208,6 +232,8 @@ constexpr EffectTypeSpec kTypeSpecs[] = {
     {EFFECT_DELAY, kDelayParams, 4},
     {EFFECT_HARP, kHarpParams, 6},
     {EFFECT_PIANO, kPianoParams, 8},
+    {EFFECT_PRIMITIVE_SYNTH, kPrimitiveSynthParams, 9},
+    {EFFECT_FM_SYNTH, kFmSynthParams, 9},
 };
 
 inline float clampValue(float value, float minValue, float maxValue) {
@@ -285,6 +311,8 @@ StateBank<MaximizerState> maximizerStates;
 StateBank<DelayState, 32> delayStates;
 StateBank<HarpState, 16> harpStates;
 StateBank<PianoState, 16> pianoStates;
+StateBank<PrimitiveSynthState, 16> primitiveSynthStates;
+StateBank<FmSynthState, 16> fmSynthStates;
 struct ActiveSlot {
     uint8_t type{};
     bool enabled{};
@@ -348,6 +376,10 @@ uint8_t effectTypeFromString(const char *text) {
         return EFFECT_HARP;
     if (!strcmp(text, "piano"))
         return EFFECT_PIANO;
+    if (!strcmp(text, "primitive_synth"))
+        return EFFECT_PRIMITIVE_SYNTH;
+    if (!strcmp(text, "fm_synth"))
+        return EFFECT_FM_SYNTH;
     return EFFECT_GAIN;
 }
 
@@ -389,6 +421,10 @@ const char *effectTypeToString(uint8_t type) {
         return "harp";
     case EFFECT_PIANO:
         return "piano";
+    case EFFECT_PRIMITIVE_SYNTH:
+        return "primitive_synth";
+    case EFFECT_FM_SYNTH:
+        return "fm_synth";
     case EFFECT_GAIN:
     default:
         return "gain";
@@ -408,6 +444,7 @@ bool isIntegerEffectParam(uint8_t type, uint8_t index) {
     case EFFECT_CUT: return index == 0;
     case EFFECT_PITCH: return index == 6;
     case EFFECT_PIANO: return index == 6;
+    case EFFECT_PRIMITIVE_SYNTH: return index == 1;
     case EFFECT_ADVANCED_EQ:
         return index == 1 || (index >= kAdvancedEqFirstBandParam &&
                               (index - kAdvancedEqFirstBandParam) % kAdvancedEqParamsPerBand == 0);
@@ -574,6 +611,8 @@ void resetSlotAudio(const char *effectId, uint8_t channel) {
     resetDelay(delayStates.find(effectId, channel, false));
     resetHarp(harpStates.find(effectId, channel, false));
     resetPiano(pianoStates.find(effectId, channel, false));
+    resetPrimitiveSynth(primitiveSynthStates.find(effectId, channel, false));
+    resetFmSynth(fmSynthStates.find(effectId, channel, false));
 }
 
 void prepareSlotAudio(const char *effectId, uint8_t channel, const SlotParams &params) {
@@ -605,6 +644,8 @@ void *compiledStateFor(const char *effectId, uint8_t channel, uint8_t type, bool
     case EFFECT_DELAY: return delayStates.find(effectId, channel, create);
     case EFFECT_HARP: return harpStates.find(effectId, 0, create);
     case EFFECT_PIANO: return pianoStates.find(effectId, 0, create);
+    case EFFECT_PRIMITIVE_SYNTH: return primitiveSynthStates.find(effectId, 0, create);
+    case EFFECT_FM_SYNTH: return fmSynthStates.find(effectId, 0, create);
     default: return nullptr;
     }
 }
@@ -668,6 +709,14 @@ void processSlot(const char *effectId, uint8_t channel, const SlotParams &params
     case EFFECT_PIANO:
         processPiano(StereoIo{{in, in}, {out, out}}, frames, clamped.values,
                      pianoStates.find(effectId, 0));
+        return;
+    case EFFECT_PRIMITIVE_SYNTH:
+        processPrimitiveSynth(StereoIo{{in, in}, {out, out}}, frames, clamped.values,
+                              primitiveSynthStates.find(effectId, 0));
+        return;
+    case EFFECT_FM_SYNTH:
+        processFmSynth(StereoIo{{in, in}, {out, out}}, frames, clamped.values,
+                       fmSynthStates.find(effectId, 0));
         return;
     case EFFECT_EQ:
         processEqualizer(in, out, frames, clamped.values[0], clamped.values[1], clamped.values[2],
@@ -756,8 +805,12 @@ void processStereoSlot(const char *effectId, const SlotParams &params, const flo
         processMaximizer(io, frames, clamped.values, maximizerStates.find(effectId, 0));
     else if (clamped.type == EFFECT_HARP)
         processHarp(io, frames, clamped.values, harpStates.find(effectId, 0));
-    else
+    else if (clamped.type == EFFECT_PIANO)
         processPiano(io, frames, clamped.values, pianoStates.find(effectId, 0));
+    else if (clamped.type == EFFECT_PRIMITIVE_SYNTH)
+        processPrimitiveSynth(io, frames, clamped.values, primitiveSynthStates.find(effectId, 0));
+    else
+        processFmSynth(io, frames, clamped.values, fmSynthStates.find(effectId, 0));
 #endif
 }
 

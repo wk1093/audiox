@@ -411,7 +411,10 @@ function startRoutingThingsPolling() {
   state.thingsPollTimer = setInterval(() => {
     pollRoutingThingsIfNeeded();
     pollEffectsIfNeeded();
-    if (state.activeTab === 'midi' && !document.hidden) loadPassthroughOnly();
+    if (state.activeTab === 'midi' && !document.hidden) {
+      loadPassthroughOnly();
+      loadSustainState();
+    }
   }, 1000);
 }
 

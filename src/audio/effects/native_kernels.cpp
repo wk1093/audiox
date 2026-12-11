@@ -13,6 +13,8 @@
 #include "audio/effects/delay.hpp"
 #include "audio/effects/harp.hpp"
 #include "audio/effects/piano.hpp"
+#include "audio/effects/primitive_synth.hpp"
+#include "audio/effects/fm_synth.hpp"
 #include <cstring>
 #include "defs.hpp"
 
@@ -73,5 +75,13 @@ KERNEL(16) {
 KERNEL(17) {
     processPiano(plan ? *static_cast<const StereoIo *>(plan) : StereoIo{{in, in}, {out, out}},
                  frames, p, static_cast<PianoState *>(state));
+}
+KERNEL(18) {
+    processPrimitiveSynth(plan ? *static_cast<const StereoIo *>(plan) : StereoIo{{in, in}, {out, out}},
+                          frames, p, static_cast<PrimitiveSynthState *>(state));
+}
+KERNEL(19) {
+    processFmSynth(plan ? *static_cast<const StereoIo *>(plan) : StereoIo{{in, in}, {out, out}},
+                   frames, p, static_cast<FmSynthState *>(state));
 }
 #undef KERNEL

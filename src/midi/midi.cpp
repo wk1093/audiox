@@ -572,12 +572,17 @@ void MidiContext::setActiveInstrument(const char *effectId) {
     }
     if (app && app->audio) {
         if (activeInstrumentId[0]) {
+            if (sustainActive) (void)app->audio->sendMidiToEffect(activeInstrumentId, 0xB0u, 64u, 0u);
             (void)app->audio->sendMidiToEffect(activeInstrumentId, 0xB0u, 123u, 0u);
         } else if (!next[0]) {
+            if (sustainActive) (void)app->audio->sendMidiToEffect("", 0xB0u, 64u, 0u);
             (void)app->audio->sendMidiToEffect("", 0xB0u, 123u, 0u);
         }
         if (next[0]) {
             (void)app->audio->setEffectEnabled(next, 1U);
+            if (sustainActive) {
+                (void)app->audio->sendMidiToEffect(next, 0xB0u, 64u, 127u);
+            }
         }
     }
     copyBounded(activeInstrumentId, sizeof(activeInstrumentId), next);
@@ -611,6 +616,39 @@ void MidiContext::toggleSamplerMode() {
     }
     samplerModeActive = samplerModeActive ? 0U : 1U;
     refreshLightingFromState();
+}
+
+void MidiContext::dispatchKeyboardMidi(uint8_t msgStatus, uint8_t msgD0, uint8_t msgD1) {
+    if (!app || !app->audio) return;
+    const uint8_t msgCh = (uint8_t)(msgStatus & 0x0Fu);
+    if (activeInstrumentId[0]) {
+        (void)app->audio->sendMidiToEffect(activeInstrumentId, msgStatus, msgD0, msgD1, msgCh);
+    }
+    AudioEffectSlotState fxList[AUDIO_GRAPH_MAX_THINGS] = {};
+    const int fxCount = app->audio->listEffects(fxList, AUDIO_GRAPH_MAX_THINGS);
+    for (int fi = 0; fi < fxCount; ++fi) {
+        if (strcmp(fxList[fi].thingId, activeInstrumentId) == 0) continue;
+        audiox::effects::SlotParams p = {};
+        if (app->audio->getEffectParams(fxList[fi].thingId, &p) == RET_OK &&
+            p.enabled &&
+            p.midiHook == audiox::effects::MIDI_HOOK_ALWAYS) {
+            (void)app->audio->sendMidiToEffect(fxList[fi].thingId, msgStatus, msgD0, msgD1, msgCh);
+        }
+    }
+}
+
+void MidiContext::setSustain(bool enabled) {
+    sustainActive = enabled ? 1U : 0U;
+    const uint8_t kbCh = cachedMidiMap.samplerKeyboardEnabled
+        ? (uint8_t)(cachedMidiMap.samplerKeyboardChannel & 0x0Fu)
+        : 0U;
+    dispatchKeyboardMidi((uint8_t)(0xB0u | kbCh), 64u, enabled ? 127u : 0u);
+    refreshLightingFromState();
+    printf("[MIDI] sustain %s\n", sustainActive ? "on" : "off");
+}
+
+void MidiContext::toggleSustain() {
+    setSustain(!sustainActive);
 }
 
 int MidiContext::setPassthroughOnly(bool enabled) {
@@ -679,7 +717,7 @@ void MidiContext::refreshLightingFromState() {
     for (uint32_t i = 0; i < actionCount; ++i) {
         const MidiActionMapping &a = cachedMidiMap.actionMappings[i];
         if (a.action != MIDI_ACTION_STOP_ALL && a.action != MIDI_ACTION_SAMPLER_TOGGLE &&
-            a.action != MIDI_ACTION_PASSTHROUGH_TOGGLE) {
+            a.action != MIDI_ACTION_PASSTHROUGH_TOGGLE && a.action != MIDI_ACTION_SUSTAIN_TOGGLE) {
             continue;
         }
         uint8_t note = a.note & 0x7Fu;
@@ -689,6 +727,12 @@ void MidiContext::refreshLightingFromState() {
             if (activeInstrumentId[0]) {
                 desired[note] = gl.mappedVel;
             } else if (samplerModeActive) {
+                desired[note] = gl.playingVel ? gl.playingVel : gl.stopAllVel;
+            } else {
+                desired[note] = resolveLightVelocity(cachedMidiMap, NULL, LIGHT_STATE_ACTION);
+            }
+        } else if (a.action == MIDI_ACTION_SUSTAIN_TOGGLE) {
+            if (sustainActive) {
                 desired[note] = gl.playingVel ? gl.playingVel : gl.stopAllVel;
             } else {
                 desired[note] = resolveLightVelocity(cachedMidiMap, NULL, LIGHT_STATE_ACTION);
@@ -968,20 +1012,7 @@ void MidiContext::poll() {
                         channel != (cachedMidiMap.samplerKeyboardChannel & 0x0Fu)) {
                         return;
                     }
-                    if (activeInstrumentId[0]) {
-                        (void)app->audio->sendMidiToEffect(activeInstrumentId, msgStatus, msgD0, msgD1, channel);
-                    }
-                    AudioEffectSlotState fxList[AUDIO_GRAPH_MAX_THINGS] = {};
-                    const int fxCount = app->audio->listEffects(fxList, AUDIO_GRAPH_MAX_THINGS);
-                    for (int fi = 0; fi < fxCount; ++fi) {
-                        if (strcmp(fxList[fi].thingId, activeInstrumentId) == 0) continue;
-                        audiox::effects::SlotParams p = {};
-                        if (app->audio->getEffectParams(fxList[fi].thingId, &p) == RET_OK &&
-                            p.enabled &&
-                            p.midiHook == audiox::effects::MIDI_HOOK_ALWAYS) {
-                            (void)app->audio->sendMidiToEffect(fxList[fi].thingId, msgStatus, msgD0, msgD1, channel);
-                        }
-                    }
+                    dispatchKeyboardMidi(msgStatus, msgD0, msgD1);
                 };
 
                 if (isPitchBend) {
@@ -990,6 +1021,11 @@ void MidiContext::poll() {
                 }
 
                 if (isCc) {
+                    if (d0 == 64u && cachedMidiMap.samplerKeyboardEnabled &&
+                        channel == (cachedMidiMap.samplerKeyboardChannel & 0x0Fu)) {
+                        sustainActive = (d1 >= 64u) ? 1U : 0U;
+                        refreshLightingFromState();
+                    }
                     dispatchKeyboardChannelMidi(status, d0, d1);
                     ScriptEvent event{channel, d0, d1, false};
                     event.kind = ScriptEventKind::ControlChange;
@@ -1173,6 +1209,14 @@ void MidiContext::poll() {
                            (unsigned)d0,
                            (unsigned)d1,
                            samplerModeActive ? "on" : "off");
+                    continue;
+                }
+                if (mappedAction == MIDI_ACTION_SUSTAIN_TOGGLE) {
+                    toggleSustain();
+                    printf("[MIDI] NOTE ON n=%u v=%u -> action sustain_toggle (%s)\n",
+                           (unsigned)d0,
+                           (unsigned)d1,
+                           sustainActive ? "on" : "off");
                     continue;
                 }
 

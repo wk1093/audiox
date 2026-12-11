@@ -146,6 +146,7 @@
     multiband: 'Multiband Compressor', noise_reduction: 'Noise Reduction',
     advanced_eq: 'Advanced EQ', bass_enhancer: 'Bass Enhancer', crossfeed: 'Crossfeed', maximizer: 'Maximizer',
     delay: 'Delay', harp: 'Harp Synth', piano: 'Piano Synth (WIP)',
+    primitive_synth: 'Primitive Synth', fm_synth: 'FM Synth',
   };
   const advancedEqFilters = ['Off', 'Peak', 'Low Shelf', 'High Shelf', 'Low Pass', 'High Pass', 'Band Pass', 'Notch', 'All Pass'];
 
@@ -231,10 +232,22 @@
       damping: ['Release damping', '', 'How quickly strings damp when you release a key. 0 lets notes ring freely.'],
       stereo_width: ['Stereo width', '', 'Spreads low and high notes across the stereo field.'],
       body: ['Body resonance', '', 'Adds subtle acoustic body warmth to the plucked strings.'],
-      detune: ['Unison detune', '', 'Detunes the coupled unison string pair for natural acoustic warmth.'],
+      detune: ['Unison detune', '', type === 'primitive_synth'
+        ? 'Spreads Supersaw voices apart in pitch and stereo width.'
+        : 'Detunes the coupled unison string pair for natural acoustic warmth.'],
       hammer: ['Hammer thump', '', 'Level of the short percussive key-strike transient.'],
+      waveform: ['Waveform', '', 'Oscillator waveform shape for the Primitive Synth.'],
+      decay_ms: ['Decay', 'ms', 'How long the ADSR envelope takes to fall from peak to the sustain level.'],
+      sustain: ['Sustain', '', 'Held amplitude level while a key remains pressed after the decay stage.'],
+      cutoff_hz: ['Filter cutoff', 'Hz', 'Low-pass filter corner frequency. Lower values sound warmer and darker.'],
+      resonance: ['Resonance', '', 'Emphasizes frequencies near the low-pass filter cutoff.'],
+      ratio: ['Modulator ratio', 'x', 'Frequency ratio of the FM modulator relative to the note pitch.'],
+      fm_depth: ['FM index', '', 'Amount of phase modulation applied by the modulator for brighter, richer harmonics.'],
+      mod_decay_ms: ['Modulator decay', 'ms', 'How quickly the FM brightness envelope decays during a held note.'],
     }[name];
     const dynamics = type === 'compressor' || type === 'limiter' || type === 'multiband' || type === 'maximizer';
+    const synth = type === 'harp' || type === 'piano' || type === 'primitive_synth' || type === 'fm_synth';
+    const waveforms = ['Sine', 'Triangle', 'Saw', 'Supersaw', 'Square', 'Pulse'];
     if (type === 'maximizer' && name === 'threshold_db') {
       return { label: 'Threshold', unit: 'dB', step: 0.1, precision: 1,
         description: 'Input is boosted by the distance between this threshold and the ceiling, then peaks are limited.' };
@@ -271,9 +284,15 @@
     if (type === 'advanced_eq' && name === 'bands') {
       return { label: help[0], unit: '', description: help[2], type: 'integer', step: 1, precision: 0 };
     }
+    if (type === 'fm_synth' && name === 'feedback') {
+      return { label: 'Mod feedback', unit: '', step: 0.01, precision: 2,
+        description: 'Modulator self-feedback for grittier or more complex harmonic spectra.' };
+    }
     if (dynamics && name === 'threshold_db') help[2] = 'Signals above this dBFS level are compressed.';
     if (dynamics && name === 'attack_ms') help[2] = 'How quickly gain reduction responds to a rising signal.';
     if (dynamics && name === 'release_ms') help[2] = 'How gradually gain recovers after a peak.';
+    if (synth && name === 'attack_ms') help[2] = 'How quickly each note rises from silence to peak level after key press.';
+    if (synth && name === 'release_ms') help[2] = 'How gradually each note fades out after key release or pedal lift.';
     const band = name.match(/^(low|mid|high)_(hz|gain_db|threshold_db)$/);
     const bandHelp = band ? {
       unit: band[2] === 'hz' ? 'Hz' : 'dB',
@@ -285,10 +304,11 @@
       ...(help ? { label: help[0], unit: help[1], description: help[2] } : { unit: '', description: '' }),
       ...bandHelp,
       ...((type === 'pitch' || type === 'piano') && name === 'quality' ? { options: ['High', 'Balanced', 'Economy'] } : {}),
-      step: ((type === 'pitch' || type === 'piano') && name === 'quality') || name === 'channels' || name.endsWith('_hz') ? 1 :
+      ...(type === 'primitive_synth' && name === 'waveform' ? { options: waveforms } : {}),
+      step: ((type === 'pitch' || type === 'piano') && name === 'quality') || (type === 'primitive_synth' && name === 'waveform') || name === 'channels' || name.endsWith('_hz') ? 1 :
         name === 'noise_floor' ? 0.0001 : (type === 'harp' && name === 'decay') ? 0.001 :
         name.endsWith('_ms') || name.endsWith('_db') ? 0.1 : 0.01,
-      precision: ((type === 'pitch' || type === 'piano') && name === 'quality') || name === 'channels' || name.endsWith('_hz') ? 0 :
+      precision: ((type === 'pitch' || type === 'piano') && name === 'quality') || (type === 'primitive_synth' && name === 'waveform') || name === 'channels' || name.endsWith('_hz') ? 0 :
         name === 'noise_floor' ? 4 : (type === 'harp' && name === 'decay') ? 3 :
         name.endsWith('_ms') || name.endsWith('_db') ? 1 : 2,
     };

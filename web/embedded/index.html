@@ -462,6 +462,17 @@ end)
               <option value="">Soundboard Sampler</option>
             </select>
           </div>
+          <div class="midi-action-row">
+            <div class="midi-action-meta">
+              <span class="midi-action-label">Sustain (CC 64)</span>
+              <span class="small" id="sustain-toggle-midi">unassigned</span>
+            </div>
+            <div class="grid-2">
+              <button id="btn-assign-sustain-toggle">Assign MIDI</button>
+              <button id="btn-clear-sustain-toggle" class="flat">Clear</button>
+            </div>
+          </div>
+          <button id="btn-sustain-toggle" aria-pressed="false">Sustain: Off</button>
         </section>
 
         <section class="card stack">

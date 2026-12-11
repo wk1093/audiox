@@ -88,6 +88,7 @@ const state = {
   framebufferView: 'meters',
   stopAllMidiNote: null,
   samplerToggleMidiNote: null,
+  sustainToggleMidiNote: null,
   passthroughToggleMidiNote: null,
   passthroughToggleMidiChannel: null,
   samplerKeyboardEnabled: true,

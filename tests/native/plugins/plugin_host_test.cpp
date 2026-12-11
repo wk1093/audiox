@@ -231,6 +231,20 @@ int main(int argc, char **argv) {
         assert(peak > 0.05f);
         synthHost.enqueueMidi(0xB0, 123, 0);
         synthHost.process(sIn, sOut, 128, sp);
+        // Wakeup MIDI events queued after sleep reset must survive reset() when process() runs.
+        synthHost.reset();
+        assert(!synthHost.hasPendingAudio(1e-6f));
+        synthHost.enqueueMidi(0x90, 67, 115);
+        assert(synthHost.hasPendingAudio(1e-6f));
+        float wakeupPeak = 0.0f;
+        for (int b = 0; b < 4; ++b) {
+            synthHost.process(sIn, sOut, 128, sp);
+            for (float s : sOutL) {
+                const float a = std::fabs(s);
+                if (a > wakeupPeak) wakeupPeak = a;
+            }
+        }
+        assert(wakeupPeak > 0.05f);
     }
     // Plugin faults kill only the process that opted into execution.
     const pid_t child = fork();

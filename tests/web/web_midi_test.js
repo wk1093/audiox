@@ -88,6 +88,55 @@ test('passthrough toggle learns the next note as an action and reports capture f
   assert.equal(f.state.mappingAssignTarget, null);
 });
 
+test('sustain toggle status, HTTP toggle, and MIDI learn binding work through MIDI API', async () => {
+  const elements = new Map(), calls = [], notices = [];
+  let sustainActive = false;
+  const context = apiContext({
+    state: {},
+    document: { getElementById(id) {
+      if (!elements.has(id)) elements.set(id, { setAttribute(key, value) { this[key] = value; } });
+      return elements.get(id);
+    } },
+    renderStopAllMidiStatus() {}, renderSamplerToggleMidiStatus() {}, renderSoundboardGrid() {},
+    setStatus: (...args) => notices.push(args),
+    fetch: async (url, options) => {
+      calls.push({ url, ...options });
+      if (url === '/api/midi/actions') return { ok: true, text: async () =>
+        JSON.stringify({ actions: [{ note: 53, action: 'sustain_toggle' }] }) };
+      if (url === '/api/midi/sustain') {
+        if (options.method === 'POST') sustainActive = !sustainActive;
+        return { ok: true, text: async () => JSON.stringify({ active: sustainActive }) };
+      }
+      throw new Error(`Unexpected URL ${url}`);
+    },
+  });
+  vm.runInContext(source.slice(source.indexOf('async function loadMidiActions('),
+    source.indexOf('async function saveActionMapping(')), context);
+  vm.runInContext(source.slice(source.indexOf('let sustainRequestPending = false;'),
+    source.indexOf('async function loadSamplerConfig(')), context);
+  await context.loadMidiActions();
+  assert.equal(context.state.sustainToggleMidiNote, 53);
+  assert.equal(elements.get('sustain-toggle-midi').textContent, 'note 53');
+  await context.loadSustainState();
+  assert.equal(elements.get('btn-sustain-toggle')['aria-pressed'], 'false');
+  assert.equal(elements.get('btn-sustain-toggle').textContent, 'Sustain: Off');
+  await context.loadSustainState(true);
+  assert.equal(elements.get('btn-sustain-toggle')['aria-pressed'], 'true');
+  assert.equal(elements.get('btn-sustain-toggle').textContent, 'Sustain: On');
+  assert.equal(calls.at(-1).url, '/api/midi/sustain');
+  assert.equal(calls.at(-1).method, 'POST');
+
+  const f = fixture(), bindings = [];
+  f.context.midiActionCaptureStatusEl = f.get('midi-action-capture-status');
+  f.context.saveActionMapping = async (...args) => { bindings.push(args); return true; };
+  f.state.mappingAssignTarget = '__action_sustain_toggle__';
+  f.state.mappingLastSeq = 20;
+  f.note({ connected: true, last_seq: 21, last_note: 53, last_channel: 0 });
+  await f.context.pollMappingCapture();
+  assert.deepEqual(bindings, [[53, 'sustain_toggle']]);
+  assert.match(f.get('midi-action-capture-status').textContent, /Assigned note 53 to sustain toggle/);
+});
+
 function fixture() {
   const elements = new Map(), confirmations = [], calls = [], reads = [], notices = [];
   let confirmResult = true, fail = false, learnFailure = false, scripts = [], unsaved = false;

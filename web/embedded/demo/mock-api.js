@@ -12,6 +12,7 @@
     multiband: 'Multiband Compressor', noise_reduction: 'Noise Reduction',
     advanced_eq: 'Advanced EQ', bass_enhancer: 'Bass Enhancer', crossfeed: 'Crossfeed', maximizer: 'Maximizer',
     delay: 'Delay', harp: 'Harp Synth', piano: 'Piano Synth (WIP)',
+    primitive_synth: 'Primitive Synth', fm_synth: 'FM Synth',
   };
 
   // ---------------------------------------------------------------- helpers
@@ -380,7 +381,8 @@
   }
 
   // ---------------------------------------------------------------- JSON views
-  const isMidiCapable = (fx) => fx.type === 'harp' || fx.type === 'piano' || !!plugin(fx.type)?.midi;
+  const isMidiCapable = (fx) => fx.type === 'harp' || fx.type === 'piano' ||
+    fx.type === 'primitive_synth' || fx.type === 'fm_synth' || !!plugin(fx.type)?.midi;
   function effectJson(fx) {
     const spec = specFor(fx.type);
     const meta = plugin(fx.type);
@@ -758,6 +760,12 @@
   on('POST', '/api/midi/passthrough_only', () => {
     S.passthroughOnly = !S.passthroughOnly;
     return reply({ active: S.passthroughOnly });
+  });
+  on('GET', '/api/midi/sustain', () => reply({ active: !!S.sustainActive }));
+  on('POST', '/api/midi/sustain', ({ body }) => {
+    const f = form(body);
+    S.sustainActive = (f.active !== undefined) ? (f.active === '1' || f.active === 'true') : !S.sustainActive;
+    return reply({ active: !!S.sustainActive });
   });
   on('POST', '/api/midi/sampler_mode', () => {
     if (S.activeInstrument) { S.activeInstrument = ''; S.samplerActive = false; }

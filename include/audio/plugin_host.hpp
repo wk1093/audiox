@@ -57,6 +57,7 @@ private:
     MidiMsg midiQueue_[kMidiQueueCap]{};
     std::atomic<uint32_t> midiWrite_{0};
     std::atomic<uint32_t> midiRead_{0};
+    std::atomic<uint32_t> resetMidiCursor_{0};
     std::atomic<bool> resetRequested_{false};
     std::atomic<Status> status_{Status::Stopped};
     char error_[256]{};

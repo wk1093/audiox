@@ -7,7 +7,7 @@
 DECLARE(0); DECLARE(1); DECLARE(2); DECLARE(3); DECLARE(4); DECLARE(5);
 DECLARE(6); DECLARE(7); DECLARE(8); DECLARE(9); DECLARE(10);
 DECLARE(11); DECLARE(12); DECLARE(13); DECLARE(14);
-DECLARE(15); DECLARE(16); DECLARE(17);
+DECLARE(15); DECLARE(16); DECLARE(17); DECLARE(18); DECLARE(19);
 #undef DECLARE
 
 using namespace audiox::graph;
@@ -79,8 +79,14 @@ static void processStereoNode(Block *block, BlockNode &node) {
             audiox_dsp_16(node.inputs[0], node.outputStorage[0], BUFFER_FRAMES, p, node.states[0], &io);
             break;
         case EFFECT_PIANO:
-        default:
             audiox_dsp_17(node.inputs[0], node.outputStorage[0], BUFFER_FRAMES, p, node.states[0], &io);
+            break;
+        case EFFECT_PRIMITIVE_SYNTH:
+            audiox_dsp_18(node.inputs[0], node.outputStorage[0], BUFFER_FRAMES, p, node.states[0], &io);
+            break;
+        case EFFECT_FM_SYNTH:
+        default:
+            audiox_dsp_19(node.inputs[0], node.outputStorage[0], BUFFER_FRAMES, p, node.states[0], &io);
             break;
         }
         *block->processedChannels += linked;

@@ -140,6 +140,7 @@ enum MidiActionType : uint8_t {
     MIDI_ACTION_STOP_ALL = 1,
     MIDI_ACTION_SAMPLER_TOGGLE = 2,
     MIDI_ACTION_PASSTHROUGH_TOGGLE = 3,
+    MIDI_ACTION_SUSTAIN_TOGGLE = 4,
 };
 
 const char *soundboardModeToString(uint8_t mode);

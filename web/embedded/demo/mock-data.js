@@ -55,7 +55,18 @@
       ['stereo_width', 'Stereo Width', 0, 1, 0.5], ['body', 'Body Resonance', 0, 1, 0.25]],
     piano: [['gain', 'Output Gain', 0, 4, 0.7], ['brightness', 'Brightness', 0, 1, 0.6],
       ['decay', 'Decay', 0.2, 4, 1.5], ['release_ms', 'Release ms', 20, 1500, 220],
-      ['detune', 'Detune', 0, 1, 0.25], ['hammer', 'Hammer Thump', 0, 1, 0.35]],
+      ['detune', 'Detune', 0, 1, 0.25], ['hammer', 'Hammer Thump', 0, 1, 0.35],
+      ['quality', 'Quality', 0, 2, 1], ['velocity_curve', 'Velocity Curve', 0.25, 2.0, 1.0]],
+    primitive_synth: [['gain', 'Output Gain', 0, 4, 0.7], ['waveform', 'Waveform', 0, 5, 2],
+      ['detune', 'Detune', 0, 1, 0.35], ['attack_ms', 'Attack ms', 1, 2000, 8],
+      ['decay_ms', 'Decay ms', 5, 4000, 220], ['sustain', 'Sustain', 0, 1, 0.65],
+      ['release_ms', 'Release ms', 5, 5000, 180], ['cutoff_hz', 'Filter Cutoff Hz', 120, 18000, 8500],
+      ['resonance', 'Resonance', 0, 0.90, 0.15]],
+    fm_synth: [['gain', 'Output Gain', 0, 4, 0.7], ['ratio', 'Modulator Ratio', 0.5, 12, 2.0],
+      ['fm_depth', 'FM Index', 0, 8, 2.4], ['feedback', 'Mod Feedback', 0, 1, 0.15],
+      ['mod_decay_ms', 'Mod Decay ms', 10, 4000, 420], ['attack_ms', 'Attack ms', 1, 2000, 4],
+      ['decay_ms', 'Decay ms', 5, 4000, 650], ['sustain', 'Sustain', 0, 1, 0.35],
+      ['release_ms', 'Release ms', 5, 5000, 250]],
   };
 
   const plugins = [{

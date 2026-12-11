@@ -147,7 +147,9 @@ AUDIO_EFFECT_SRCS = \
 	src/audio/effects/reverb.cpp \
 	src/audio/effects/delay.cpp \
 	src/audio/effects/harp.cpp \
-	src/audio/effects/piano.cpp
+	src/audio/effects/piano.cpp \
+	src/audio/effects/primitive_synth.cpp \
+	src/audio/effects/fm_synth.cpp
 
 HOST_CXXFLAGS += -DAUDIOX_GRAPH_COMPILER_PATH='"$(HOST_GRAPH_COMPILER)"'
 HOST_CXXFLAGS += -DAUDIOX_ENABLE_STRESS_TEST=$(AUDIOX_ENABLE_STRESS_TEST)
@@ -161,8 +163,9 @@ test-builtin-effects: $(OUT_DIR)/host/audiox-dynamics-test $(OUT_DIR)/host/audio
 
 ADVANCED_EFFECTS_TEST_SRCS = src/audio/effects/advanced_eq.cpp src/audio/effects/apo.cpp \
 	src/audio/effects/bass_enhancer.cpp src/audio/effects/delay.cpp src/audio/effects/harp.cpp \
-	src/audio/effects/piano.cpp src/audio/effects/stereo.cpp
-$(OUT_DIR)/host/audiox-advanced-effects-test: tests/native/audio/audio_advanced_effects_test.cpp $(ADVANCED_EFFECTS_TEST_SRCS) include/audio/effects/advanced_eq.hpp include/audio/effects/apo.hpp include/audio/effects/bass_enhancer.hpp include/audio/effects/delay.hpp include/audio/effects/harp.hpp include/audio/effects/piano.hpp include/audio/effects/state_bank.hpp include/audio/effects/stereo.hpp include/defs.hpp
+	src/audio/effects/piano.cpp src/audio/effects/primitive_synth.cpp src/audio/effects/fm_synth.cpp \
+	src/audio/effects/stereo.cpp
+$(OUT_DIR)/host/audiox-advanced-effects-test: tests/native/audio/audio_advanced_effects_test.cpp $(ADVANCED_EFFECTS_TEST_SRCS) include/audio/effects/advanced_eq.hpp include/audio/effects/apo.hpp include/audio/effects/bass_enhancer.hpp include/audio/effects/delay.hpp include/audio/effects/harp.hpp include/audio/effects/piano.hpp include/audio/effects/primitive_synth.hpp include/audio/effects/fm_synth.hpp include/audio/effects/state_bank.hpp include/audio/effects/stereo.hpp include/defs.hpp
 	@mkdir -p "$(dir $@)"
 	$(call step_msg,TESTCC,$@)
 	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Iinclude -o "$@" tests/native/audio/audio_advanced_effects_test.cpp $(ADVANCED_EFFECTS_TEST_SRCS)
@@ -512,7 +515,7 @@ $(OUT_DIR)/host/audiox-audio-worker-api-test: tests/native/audio/audio_worker_ap
 
 .PHONY: test-audio-worker-plugins
 test-native: test-audio-worker-plugins
-test-audio-worker-plugins: $(OUT_DIR)/host/audiox-audio-worker-plugin-test $(PLUGIN_FIXTURES) $(HOST_GRAPH_COMPILER) $(HOST_DSP_BITCODE_FILES)
+test-audio-worker-plugins: $(OUT_DIR)/host/audiox-audio-worker-plugin-test $(PLUGIN_FIXTURES) $(OUT_DIR)/host/plugins/synth.bc $(HOST_GRAPH_COMPILER) $(HOST_DSP_BITCODE_FILES)
 	$(call run_test,test-audio-worker-plugins,"$<" "$(OUT_DIR)/host/plugins")
 
 $(OUT_DIR)/host/audiox-audio-worker-plugin-test: tests/native/audio/audio_worker_plugin_test.cpp \

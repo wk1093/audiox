@@ -1529,6 +1529,14 @@ int main() {
                         r = handleMidiSamplerInstrument(&http, sockets[0], method, body.data(), body.size());
                     else if (!strcmp(path, "/api/midi/sampler_mode"))
                         r = handleMidiSamplerMode(&http, sockets[0], method);
+                    else if (!strcmp(path, "/api/midi/actions"))
+                        r = handleMidiActions(&http, sockets[0], method, path);
+                    else if (!strcmp(path, "/api/midi/action/set"))
+                        r = handleMidiActionSet(&http, sockets[0], method, path, body.data(), body.size());
+                    else if (!strcmp(path, "/api/midi/action/delete"))
+                        r = handleMidiActionDelete(&http, sockets[0], method, path, body.data(), body.size());
+                    else if (!strcmp(path, "/api/midi/sustain"))
+                        r = handleMidiSustain(&http, sockets[0], method, body.data(), body.size());
                     else
                         r = handleEffects(&http, sockets[0], method, path);
                     assert(r == 0);
@@ -1676,6 +1684,38 @@ int main() {
             assert(!midi.activeInstrumentId[0] && midi.samplerModeActive == 1);
             midi.toggleSamplerMode();
             assert(midi.samplerModeActive == 0);
+
+            // Verify sustain_toggle MIDI mapping + HTTP /api/midi/sustain + CC64 dispatch.
+            assert(apiReq("POST", "/api/midi/action/set", "note=53&action=sustain_toggle").find("200 OK") != std::string::npos);
+            assert(apiReq("GET", "/api/midi/actions", "").find("\"sustain_toggle\"") != std::string::npos);
+            assert(midi.reloadSoundboardMappings() == RET_OK);
+            assert(apiReq("POST", "/api/midi/sampler_instrument", "id=" + harpId).find("200 OK") != std::string::npos);
+            audio.midiQueueRead.store(audio.midiQueueWrite.load(std::memory_order_acquire), std::memory_order_release);
+            assert(apiReq("POST", "/api/midi/sustain", "").find("\"active\":true") != std::string::npos);
+            assert(midi.sustainActive == 1U);
+            r = audio.midiQueueRead.load(std::memory_order_relaxed);
+            w = audio.midiQueueWrite.load(std::memory_order_acquire);
+            assert(r != w);
+            assert(!strcmp(audio.midiQueue[r % AudioContext::kMidiQueueCap].targetId, harpId.c_str()));
+            assert((audio.midiQueue[r % AudioContext::kMidiQueueCap].status & 0xF0) == 0xB0 &&
+                   audio.midiQueue[r % AudioContext::kMidiQueueCap].data0 == 64 &&
+                   audio.midiQueue[r % AudioContext::kMidiQueueCap].data1 == 127);
+            audio.midiQueueRead.store(w, std::memory_order_release);
+
+            const unsigned char sustainPad[3] = {0x90, 53, 100};
+            assert(write(midiInput[1], sustainPad, sizeof(sustainPad)) == 3);
+            testNowMs = 1152;
+            midi.poll();
+            assert(midi.sustainActive == 0U);
+            assert(apiReq("GET", "/api/midi/sustain", "").find("\"active\":false") != std::string::npos);
+            r = audio.midiQueueRead.load(std::memory_order_relaxed);
+            w = audio.midiQueueWrite.load(std::memory_order_acquire);
+            assert(r != w);
+            assert((audio.midiQueue[r % AudioContext::kMidiQueueCap].status & 0xF0) == 0xB0 &&
+                   audio.midiQueue[r % AudioContext::kMidiQueueCap].data0 == 64 &&
+                   audio.midiQueue[r % AudioContext::kMidiQueueCap].data1 == 0);
+            audio.midiQueueRead.store(w, std::memory_order_release);
+            assert(apiReq("POST", "/api/midi/action/delete", "note=53").find("200 OK") != std::string::npos);
 
             assert(apiReq("POST", "/api/effect/delete", "id=" + pianoId).find("200 OK") != std::string::npos);
             assert(apiReq("POST", "/api/effect/delete", "id=" + harpId).find("200 OK") != std::string::npos);

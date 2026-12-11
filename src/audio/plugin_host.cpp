@@ -311,7 +311,13 @@ void PluginHost::process(const float *const *ins, float *const *outs, uint32_t f
         return;
     }
     if (resetRequested_.exchange(false, std::memory_order_acq_rel)) {
-        midiRead_.store(midiWrite_.load(std::memory_order_acquire), std::memory_order_release);
+        const uint32_t dropTo = resetMidiCursor_.load(std::memory_order_acquire);
+        const uint32_t currentWrite = midiWrite_.load(std::memory_order_acquire);
+        const uint32_t currentRead = midiRead_.load(std::memory_order_relaxed);
+        if (static_cast<int32_t>(dropTo - currentRead) > 0) {
+            const uint32_t clamped = static_cast<int32_t>(currentWrite - dropTo) >= 0 ? dropTo : currentWrite;
+            midiRead_.store(clamped, std::memory_order_release);
+        }
         for (unsigned c = 0; c < channels_; ++c) api_->reset(instances_[c]);
     }
     uint32_t read = midiRead_.load(std::memory_order_relaxed);
@@ -336,13 +342,16 @@ void PluginHost::process(const float *const *ins, float *const *outs, uint32_t f
     }
 }
 void PluginHost::reset() noexcept {
+    resetMidiCursor_.store(midiWrite_.load(std::memory_order_acquire), std::memory_order_release);
     resetRequested_.store(true, std::memory_order_release);
 }
 bool PluginHost::hasPendingAudio(float threshold) const noexcept {
-    if (!api_ || !api_->tail || !pluginExecutionEnabled() ||
-        resetRequested_.load(std::memory_order_acquire) || status() != Status::Ready)
+    if (!api_ || !api_->tail || !pluginExecutionEnabled() || status() != Status::Ready)
         return false;
-    if (midiRead_.load(std::memory_order_acquire) != midiWrite_.load(std::memory_order_acquire))
+    const uint32_t write = midiWrite_.load(std::memory_order_acquire);
+    if (resetRequested_.load(std::memory_order_acquire))
+        return write != resetMidiCursor_.load(std::memory_order_acquire);
+    if (midiRead_.load(std::memory_order_acquire) != write)
         return true;
     for (unsigned c = 0; c < channels_; ++c)
         if (api_->tail(instances_[c], threshold)) return true;
@@ -360,6 +369,7 @@ void PluginHost::stop() {
     flags_ = 0;
     midiRead_.store(0, std::memory_order_relaxed);
     midiWrite_.store(0, std::memory_order_relaxed);
+    resetMidiCursor_.store(0, std::memory_order_relaxed);
     if (memory_) munmap(memory_, audiox::graph::kMaxNativeBytes);
     memory_ = nullptr;
     channels_ = frames_ = 0;

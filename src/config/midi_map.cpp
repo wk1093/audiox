@@ -280,6 +280,9 @@ static uint8_t midiActionFromString(const char *value) {
     if (strcmp(value, "passthrough_toggle") == 0) {
         return MIDI_ACTION_PASSTHROUGH_TOGGLE;
     }
+    if (strcmp(value, "sustain_toggle") == 0) {
+        return MIDI_ACTION_SUSTAIN_TOGGLE;
+    }
     return MIDI_ACTION_NONE;
 }
 
@@ -291,6 +294,8 @@ static const char *midiActionToString(uint8_t action) {
             return "sampler_toggle";
         case MIDI_ACTION_PASSTHROUGH_TOGGLE:
             return "passthrough_toggle";
+        case MIDI_ACTION_SUSTAIN_TOGGLE:
+            return "sustain_toggle";
         default:
             return NULL;
     }
@@ -414,7 +419,9 @@ static int parseEffectStateLine(const char *value,
         strcmp(parts[1], "maximizer") != 0 &&
         strcmp(parts[1], "delay") != 0 &&
         strcmp(parts[1], "harp") != 0 &&
-        strcmp(parts[1], "piano") != 0 && !audiox::plugin::validTypeName(parts[1])) {
+        strcmp(parts[1], "piano") != 0 &&
+        strcmp(parts[1], "primitive_synth") != 0 &&
+        strcmp(parts[1], "fm_synth") != 0 && !audiox::plugin::validTypeName(parts[1])) {
         return RET_ERR;
     }
 
@@ -1453,6 +1460,8 @@ void midiEffectDisplayName(const MidiMapData &map, const char *id, const char *t
                         !strcmp(type, "delay") ? "Delay" :
                         !strcmp(type, "harp") ? "Harp Synth" :
                         !strcmp(type, "piano") ? "Piano Synth" :
+                        !strcmp(type, "primitive_synth") ? "Primitive Synth" :
+                        !strcmp(type, "fm_synth") ? "FM Synth" :
                         !strcmp(type, "reverb") ? "Reverb" : "Gain";
     snprintf(out, capacity, "%s %s", label, !strncmp(id, "fx_", 3) ? id + 3 : id);
 }

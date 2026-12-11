@@ -41,12 +41,14 @@ async function loadMidiActions() {
     const data = JSON.parse(txt);
     state.stopAllMidiNote = null;
     state.samplerToggleMidiNote = null;
+    state.sustainToggleMidiNote = null;
     state.passthroughToggleMidiNote = null;
     state.passthroughToggleMidiChannel = null;
     const actions = Array.isArray(data?.actions) ? data.actions : [];
     for (const item of actions) {
       const action = String(item?.action || '');
-      if (action !== 'stop_all' && action !== 'sampler_toggle' && action !== 'passthrough_toggle') {
+      if (action !== 'stop_all' && action !== 'sampler_toggle' &&
+          action !== 'passthrough_toggle' && action !== 'sustain_toggle') {
         continue;
       }
       const note = Number(item?.note);
@@ -57,6 +59,9 @@ async function loadMidiActions() {
         if (action === 'sampler_toggle' && state.samplerToggleMidiNote === null) {
           state.samplerToggleMidiNote = note;
         }
+        if (action === 'sustain_toggle' && state.sustainToggleMidiNote === null) {
+          state.sustainToggleMidiNote = note;
+        }
         if (action === 'passthrough_toggle' && state.passthroughToggleMidiNote === null) {
           state.passthroughToggleMidiNote = note;
           state.passthroughToggleMidiChannel = item.channel;
@@ -65,6 +70,11 @@ async function loadMidiActions() {
     }
     renderStopAllMidiStatus();
     renderSamplerToggleMidiStatus();
+    const sustainMidiEl = document.getElementById('sustain-toggle-midi');
+    if (sustainMidiEl) {
+      sustainMidiEl.textContent = state.sustainToggleMidiNote === null ? 'unassigned' :
+        `note ${state.sustainToggleMidiNote}`;
+    }
     document.getElementById('passthrough-toggle-midi').textContent =
       state.passthroughToggleMidiNote === null ? 'unassigned' :
         `channel ${state.passthroughToggleMidiChannel}, note ${state.passthroughToggleMidiNote}`;
@@ -299,6 +309,7 @@ async function pollMappingCapture(pushedData) {
     const isGridTarget = state.mappingAssignTarget.startsWith('__grid_');
     const isSbTarget = !isMacroTarget && state.mappingAssignTarget !== '__action_stop_all__' &&
                        state.mappingAssignTarget !== '__action_sampler_toggle__' &&
+                       state.mappingAssignTarget !== '__action_sustain_toggle__' &&
                        state.mappingAssignTarget !== '__action_passthrough_toggle__' && !isGridTarget;
     const statusEl2 = isMacroTarget ? document.getElementById('chord-learn-status') :
       (isGridTarget ? document.getElementById('sb-grid-learn-status') :
@@ -329,6 +340,9 @@ async function pollMappingCapture(pushedData) {
       } else if (target === '__action_sampler_toggle__') {
         await saveSamplerToggleActionMapping(note);
         if (midiActionCaptureStatusEl) midiActionCaptureStatusEl.textContent = `Assigned note ${note} to sampler toggle.`;
+      } else if (target === '__action_sustain_toggle__') {
+        await saveActionMapping(note, 'sustain_toggle');
+        if (midiActionCaptureStatusEl) midiActionCaptureStatusEl.textContent = `Assigned note ${note} to sustain toggle.`;
       } else if (target === '__action_passthrough_toggle__') {
         if (!Number.isInteger(data.last_channel) || data.last_channel < 0 || data.last_channel > 15)
           throw new Error('device did not report a valid MIDI channel');
@@ -412,6 +426,27 @@ document.getElementById('sampler-instrument-select')?.addEventListener('change',
     setStatus(`instrument switch error: ${err}`, 'warn');
   }
 });
+
+let sustainRequestPending = false;
+async function loadSustainState(toggle = false) {
+  const button = document.getElementById('btn-sustain-toggle');
+  if (!button || sustainRequestPending) return;
+  sustainRequestPending = true;
+  if (toggle) button.disabled = true;
+  try {
+    const response = await apiFetch('/api/midi/sustain', { method: toggle ? 'POST' : 'GET' });
+    const text = await response.text();
+    if (!response.ok) throw new Error(`${response.status} ${text.trim()}`);
+    const { active } = JSON.parse(text);
+    button.setAttribute('aria-pressed', String(!!active));
+    button.textContent = active ? 'Sustain: On' : 'Sustain: Off';
+  } catch (error) {
+    if (toggle) setStatus(`Sustain toggle failed: ${error}`, 'warn');
+  } finally {
+    button.disabled = false;
+    sustainRequestPending = false;
+  }
+}
 
 async function loadSamplerConfig() {
   try {

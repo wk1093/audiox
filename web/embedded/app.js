@@ -85,7 +85,7 @@ if (effectsManager) {
 
 const builtinEffectTypes = ['gain', 'distortion', 'pitch', 'reverb', 'gate', 'cut',
   'compressor', 'limiter', 'eq', 'multiband', 'noise_reduction',
-  'advanced_eq', 'bass_enhancer', 'crossfeed', 'maximizer', 'delay', 'harp', 'piano'];
+  'advanced_eq', 'bass_enhancer', 'crossfeed', 'maximizer', 'delay', 'harp', 'piano', 'primitive_synth', 'fm_synth'];
 const pluginTemplateIds = new Set();
 
 function pluginTemplateNodeType(id) {
@@ -285,6 +285,7 @@ async function initializeGraphFromConfig() {
   await loadMappings();
   await loadMidiActions();
   await loadPassthroughOnly();
+  await loadSustainState();
   await loadSamplerConfig();
   await loadRoutingThings();
   await loadPluginCatalog();
@@ -678,6 +679,41 @@ document.getElementById('btn-clear-passthrough-toggle').addEventListener('click'
     await loadMidiActions();
   } catch (error) {
     setStatus(`Could not clear passthrough toggle: ${error}`, 'warn');
+  }
+});
+
+document.getElementById('btn-sustain-toggle')?.addEventListener('click', () => loadSustainState(true));
+document.getElementById('btn-assign-sustain-toggle')?.addEventListener('click', async () => {
+  cancelChordLearn();
+  const target = '__action_sustain_toggle__';
+  if (state.mappingAssignTarget === target) {
+    state.mappingAssignTarget = null;
+    stopMappingCapture();
+    if (midiActionCaptureStatusEl) midiActionCaptureStatusEl.textContent = 'Cancelled.';
+    return;
+  }
+  try {
+    const response = await apiFetch('/api/midi/last_note', { method: 'GET' });
+    if (!response.ok) throw new Error(await response.text());
+    state.mappingLastSeq = Number(JSON.parse(await response.text()).last_seq || 0);
+    state.mappingAssignTarget = target;
+    startMappingCapture();
+    if (midiActionCaptureStatusEl) midiActionCaptureStatusEl.textContent = 'Press a MIDI button to map sustain toggle.';
+  } catch (error) {
+    setStatus(`MIDI learn failed: ${error}`, 'warn');
+  }
+});
+document.getElementById('btn-clear-sustain-toggle')?.addEventListener('click', async () => {
+  if (!Number.isInteger(state.sustainToggleMidiNote)) return;
+  try {
+    const response = await apiFetch('/api/midi/action/delete', {
+      method: 'POST', headers: { 'Content-Type': 'text/plain' },
+      body: `note=${state.sustainToggleMidiNote}`,
+    });
+    if (!response.ok) throw new Error(await response.text());
+    await loadMidiActions();
+  } catch (error) {
+    setStatus(`Could not clear sustain toggle: ${error}`, 'warn');
   }
 });
 

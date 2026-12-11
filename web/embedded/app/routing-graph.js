@@ -155,6 +155,7 @@ function ensureRoutingGraph() {
     multiband: 'Multiband Compressor', noise_reduction: 'Noise Reduction',
     advanced_eq: 'Advanced EQ', bass_enhancer: 'Bass Enhancer', crossfeed: 'Crossfeed', maximizer: 'Maximizer',
     delay: 'Delay', harp: 'Harp Synth', piano: 'Piano Synth',
+    primitive_synth: 'Primitive Synth', fm_synth: 'FM Synth',
   };
   for (const [type, label] of Object.entries(advancedEffects)) {
     if (window.LiteGraph.registered_node_types[`effects/${type}`]) continue;

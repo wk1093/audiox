@@ -167,7 +167,8 @@ struct BluetoothInputStream {
 
 // PCM rendered for one Bluetooth headphone/speaker. The audio thread pushes
 // fixed blocks; the Bluetooth worker pulls packet-sized chunks and resamples
-// slightly to follow the radio's pacing.
+// slightly according to the local queue fill. This does not measure the
+// remote device's playback clock.
 struct BluetoothOutputStream {
     std::atomic<uint64_t> peer{0};
     std::atomic<uint32_t> write{0};

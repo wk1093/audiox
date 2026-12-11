@@ -117,7 +117,8 @@ private.
 
 Bluetooth audio uses the SBC codec. AudioX does not offer a codec selector or
 AAC/aptX/LDAC support. For outgoing audio, the remote sink must support
-48 kHz stereo SBC; AudioX selects a low SBC bitpool for its output stream.
+48 kHz stereo SBC; AudioX targets an SBC bitpool of 20 for its output stream,
+adjusting it when the device requires a different supported range.
 When receiving audio, AudioX accepts SBC at 48 kHz or 44.1 kHz (most phones
 send 44.1 kHz) and converts 44.1 kHz streams to the 48 kHz AudioX clock. It
 prefers 48 kHz joint stereo when the source offers it. Received audio passes
@@ -185,7 +186,9 @@ socket backpressure of at least 10 ms, or gaps of at least 60 ms between
 successful packet writes while audio is active. The warning also includes the
 queue fill and resampling ratio. These are measurements on AudioX, not proof
 that a packet reached the headphones; radio or headphone problems can occur
-without a warning. Bluetooth buffering is separate from the System xrun count.
+without a warning. The output resampling ratio tracks the local PCM queue, not
+the headphones' playback clock. Bluetooth buffering is separate from the System
+xrun count.
 
 - **Adapter not ready:** check that the AudioX Bluetooth adapter is available
   and enabled, then reopen Bluetooth. See [System](./system.md) for device

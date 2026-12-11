@@ -18,6 +18,9 @@ unsigned mediaPackets = 0;
 size_t lastMediaLength = 0;
 bool mockMediaMtu = false;
 uint16_t mediaMtu = 0;
+int replyFd = -1;
+int replyError = 0;
+bool replyShort = false;
 
 struct Fixture {
     Audiox app;
@@ -57,6 +60,9 @@ struct Fixture {
         mediaPackets = 0;
         lastMediaLength = 0;
         mockMediaMtu = false;
+        replyFd = -1;
+        replyError = 0;
+        replyShort = false;
     }
 
     ~Fixture() {
@@ -64,6 +70,7 @@ struct Fixture {
         close(remoteSignal);
         close(remoteMedia);
         mediaFd = -1;
+        replyFd = -1;
     }
 
     void queueAudio() {
@@ -239,6 +246,135 @@ void checkNegotiatedMediaMtu() {
     }
 }
 
+void checkSbcOutputNegotiation() {
+    struct Case { uint8_t min, max, expected; };
+    for (const Case test : {Case{2, 53, 20}, Case{2, 12, 12}, Case{35, 53, 35}}) {
+        Fixture f;
+        auto &link = f.context.links[0];
+        const uint8_t caps[] = {0x01, 0x00, 0x07, 0x06, 0, 0, 0x11, 0x15, test.min, test.max};
+        f.context.handleOutputResponse(0, 2, 2, caps, sizeof(caps));
+        assert(link.used && link.encoderReady && link.encoder.bitpool == test.expected);
+        uint8_t command[64]{};
+        assert(recv(f.remoteSignal, command, sizeof(command), 0) == 14);
+        assert(command[1] == 3 && command[12] == test.min && command[13] == test.expected);
+        link.pendingSignal = 0;
+        f.queueAudio();
+        f.context.pumpOutputAudio(0);
+        uint8_t packet[1024]{};
+        const ssize_t length = recv(f.remoteMedia, packet, sizeof(packet), 0);
+        assert(length > 15 && packet[15] == test.expected);
+    }
+    for (const Case test : {Case{30, 25, 0}, Case{251, 255, 0}}) {
+        Fixture f;
+        const uint8_t caps[] = {0x01, 0x00, 0x07, 0x06, 0, 0, 0x11, 0x15, test.min, test.max};
+        f.context.handleOutputResponse(0, 2, 2, caps, sizeof(caps));
+        assert(!f.context.links[0].used);
+    }
+    for (const uint8_t framing : {uint8_t{0x05}, uint8_t{0x11}}) {
+        Fixture f;
+        const uint8_t caps[] = {0x01, 0x00, 0x07, 0x06, 0, 0, 0x11, framing, 2, 53};
+        f.context.handleOutputResponse(0, 2, 2, caps, sizeof(caps));
+        assert(!f.context.links[0].used);
+    }
+    {
+        Fixture f;
+        const uint8_t caps[] = {0x01, 0x00, 0x07, 0x06, 0, 0, 0x14, 0x19, 65, 100};
+        f.context.handleOutputResponse(0, 2, 2, caps, sizeof(caps));
+        assert(!f.context.links[0].used);
+    }
+}
+
+void checkAvdtpResponseBackpressure() {
+    for (const int transient : {EAGAIN, EINTR}) {
+        Fixture f;
+        auto &link = f.context.links[0];
+        replyFd = link.signalingFd;
+        replyError = transient;
+        const uint8_t discover[] = {0x10, 1};
+        f.context.handleAvdtpCommand(0, discover, sizeof(discover));
+        assert(link.used && link.responseLength > 0);
+        assert(!f.context.sendCommand(0, 1, nullptr, 0, false));
+        replyError = 0;
+        f.context.flushAvdtpResponse(0);
+        assert(link.used && link.responseLength == 0);
+        uint8_t response[64]{};
+        assert(recv(f.remoteSignal, response, sizeof(response), 0) > 2);
+        assert(response[0] == 0x12 && response[1] == 1);
+    }
+    {
+        Fixture f;
+        auto &link = f.context.links[0];
+        replyFd = link.signalingFd;
+        replyError = EAGAIN;
+        const uint8_t closeCommand[] = {0x20, 8, 2 << 2};
+        f.context.handleAvdtpCommand(0, closeCommand, sizeof(closeCommand));
+        assert(link.used && link.outUp && link.responseLength);
+        replyError = 0;
+        f.context.flushAvdtpResponse(0);
+        assert(!link.used);
+        uint8_t response[8]{};
+        assert(recv(f.remoteSignal, response, sizeof(response), 0) == 2);
+        assert(response[0] == 0x22 && response[1] == 8);
+    }
+    {
+        Fixture f;
+        auto &link = f.context.links[0];
+        replyFd = link.signalingFd;
+        replyError = EAGAIN;
+        const uint8_t discover[] = {0x10, 1};
+        f.context.handleAvdtpCommand(0, discover, sizeof(discover));
+        f.context.serviceLinkTimers(0, link.responseDeadlineMs);
+        assert(!link.used);
+    }
+    {
+        Fixture f;
+        replyFd = f.context.links[0].signalingFd;
+        replyError = EPIPE;
+        const uint8_t discover[] = {0x10, 1};
+        f.context.handleAvdtpCommand(0, discover, sizeof(discover));
+        assert(!f.context.links[0].used);
+    }
+    {
+        Fixture f;
+        replyFd = f.context.links[0].signalingFd;
+        replyShort = true;
+        const uint8_t discover[] = {0x10, 1};
+        f.context.handleAvdtpCommand(0, discover, sizeof(discover));
+        assert(!f.context.links[0].used);
+    }
+}
+
+void checkSdpResponseBackpressure() {
+    Fixture f;
+    int pair[2];
+    assert(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, pair) == 0);
+    f.context.sdpClients[0].fd = pair[0];
+    replyFd = pair[0];
+    const uint8_t request[] = {2, 0x12, 0x34, 0, 8, 0x35, 3, 0x19, 0x11, 0x0b, 0, 1, 0};
+    assert(send(pair[1], request, sizeof(request), 0) == (ssize_t)sizeof(request));
+    replyError = EAGAIN;
+    assert(f.context.handleSdpRequest(0));
+    assert(f.context.sdpClients[0].responseLength > 0);
+    replyError = EINTR;
+    assert(f.context.flushSdpResponse(0));
+    assert(f.context.sdpClients[0].responseLength > 0);
+    replyError = 0;
+    assert(f.context.flushSdpResponse(0));
+    assert(f.context.sdpClients[0].responseLength == 0);
+    uint8_t response[64]{};
+    assert(recv(pair[1], response, sizeof(response), 0) > 5);
+    assert(response[0] == 3 && response[1] == 0x12 && response[2] == 0x34);
+    assert(send(pair[1], request, sizeof(request), 0) == (ssize_t)sizeof(request));
+    replyError = EPIPE;
+    assert(!f.context.handleSdpRequest(0));
+    replyError = 0;
+    replyShort = true;
+    assert(!f.context.flushSdpResponse(0));
+    close(pair[0]);
+    f.context.sdpClients[0] = {};
+    close(pair[1]);
+}
+
 void checkHandoffDuringCommands() {
     Fixture f;
     auto &link = f.context.links[0];
@@ -389,6 +525,11 @@ void checkSafetyFallbacks() {
 
 extern "C" ssize_t __real_send(int, const void *, size_t, int);
 extern "C" ssize_t __wrap_send(int fd, const void *data, size_t length, int flags) {
+    if (fd == replyFd && replyError) {
+        errno = replyError;
+        return -1;
+    }
+    if (fd == replyFd && replyShort) return (ssize_t)(length - 1);
     if (fd == mediaFd) {
         if (mediaError) {
             errno = mediaError;
@@ -430,6 +571,9 @@ int main() {
     checkTransientBackpressure();
     checkOutputDiagnostics();
     checkNegotiatedMediaMtu();
+    checkSbcOutputNegotiation();
+    checkAvdtpResponseBackpressure();
+    checkSdpResponseBackpressure();
     checkHandoffDuringCommands();
     checkOverrunWithBackpressure();
     checkIdlePauseResume();

@@ -41,6 +41,7 @@
 // Minimum gap between auto-connect pages while any Bluetooth stream is running.
 #define BT_AUTOCONNECT_STREAMING_GAP_MS 30000ULL
 #define BT_AVDTP_RESPONSE_TIMEOUT_MS 10000ULL
+#define BT_REPLY_WRITE_TIMEOUT_MS 2000ULL
 #define BT_INPUT_STATS_INTERVAL_MS 5000ULL
 
 #define BT_AF_BLUETOOTH 31
@@ -188,7 +189,7 @@ BluetoothContext::BluetoothContext(Audiox *context)
       agentFd(-1),
       sdpListenFd(-1),
       avdtpListenFd(-1),
-      sdpClientFds{-1, -1, -1, -1},
+      sdpClients(),
       adapterReady(false),
       scanning(false),
       pairing(false),
@@ -842,7 +843,7 @@ void BluetoothContext::threadMain() {
             POLL_AVRCP_LISTEN,
             POLL_SDP_CLIENTS,
         };
-        constexpr size_t sdpClientCount = sizeof(sdpClientFds) / sizeof(sdpClientFds[0]);
+        constexpr size_t sdpClientCount = sizeof(sdpClients) / sizeof(sdpClients[0]);
         constexpr size_t mediaBase = POLL_SDP_CLIENTS + sdpClientCount;
         constexpr size_t linkBase = mediaBase + BT_MAX_LINKS;
         struct pollfd pollFds[linkBase + BT_MAX_LINKS * 3U] = {};
@@ -851,7 +852,14 @@ void BluetoothContext::threadMain() {
         pollFds[POLL_AVDTP_LISTEN] = {avdtpListenFd, POLLIN, 0};
         pollFds[POLL_AVRCP_LISTEN] = {avrcpListenFd, POLLIN, 0};
         for (size_t i = 0; i < sdpClientCount; ++i) {
-            pollFds[POLL_SDP_CLIENTS + i] = {sdpClientFds[i], POLLIN, 0};
+            auto &client = sdpClients[i];
+            if (client.responseLength && nowMs >= client.deadlineMs) {
+                printf("[BT] [WARN] SDP response timed out\n");
+                closeFd(client.fd);
+                client = {};
+            }
+            pollFds[POLL_SDP_CLIENTS + i] = {client.fd,
+                (short)(client.responseLength ? POLLOUT : POLLIN), 0};
         }
         for (int i = 0; i < BT_MAX_LINKS; ++i) {
             auto &media = mediaSessions[i];
@@ -884,11 +892,13 @@ void BluetoothContext::threadMain() {
             }
             slot[0] = {link.signalingFd,
                        (short)(link.signalingConnecting ? POLLOUT
-                                                        : (POLLIN | (link.commandWritePending ? POLLOUT : 0))),
+                           : (link.responseLength ? POLLOUT
+                              : (POLLIN | (link.commandWritePending ? POLLOUT : 0)))),
                        0};
             slot[1] = {link.inMediaFd, (short)(link.inMediaConnecting ? POLLOUT : POLLIN), 0};
             slot[2] = {link.outMediaFd,
-                       (short)((link.outMediaConnecting || link.packetLength > 0) ? POLLOUT : 0), 0};
+                       (short)((link.outMediaConnecting ||
+                                (link.packetLength > 0 && !link.responseLength)) ? POLLOUT : 0), 0};
         }
         const int pollTimeout = anyOutputUp ? 2 : 200;
         if (poll(pollFds, sizeof(pollFds) / sizeof(pollFds[0]), pollTimeout) > 0) {
@@ -911,11 +921,17 @@ void BluetoothContext::threadMain() {
                 acceptMediaChannel();
             for (size_t i = 0; i < sdpClientCount; ++i) {
                 const struct pollfd &client = pollFds[POLL_SDP_CLIENTS + i];
-                if (client.fd >= 0 && client.fd == sdpClientFds[i] &&
-                    (client.revents & (POLLIN | POLLERR | POLLHUP)) &&
-                    !handleSdpRequest(sdpClientFds[i])) {
-                    close(sdpClientFds[i]);
-                    sdpClientFds[i] = -1;
+                auto &state = sdpClients[i];
+                if (client.fd >= 0 && client.fd == state.fd) {
+                    bool ok = true;
+                    if (client.revents & (POLLERR | POLLHUP | POLLNVAL)) ok = false;
+                    else if (state.responseLength && (client.revents & POLLOUT))
+                        ok = flushSdpResponse((unsigned)i);
+                    else if (client.revents & POLLIN) ok = handleSdpRequest((unsigned)i);
+                    if (!ok) {
+                        closeFd(state.fd);
+                        state = {};
+                    }
                 }
             }
             for (int i = 0; i < BT_MAX_LINKS; ++i) {
@@ -927,10 +943,17 @@ void BluetoothContext::threadMain() {
                             handleSignalingConnected(i);
                         }
                     } else {
-                        if (slot[0].revents & (POLLIN | POLLERR | POLLHUP)) {
+                        if ((slot[0].revents & POLLNVAL) ||
+                            (link.responseLength && (slot[0].revents & (POLLERR | POLLHUP)))) {
+                            closeLink(i, "AVDTP signaling channel closed",
+                                      (slot[0].revents & POLLHUP) != 0);
+                        } else if (link.responseLength && (slot[0].revents & POLLOUT)) {
+                            flushAvdtpResponse(i);
+                        } else if (slot[0].revents & (POLLIN | POLLERR | POLLHUP)) {
                             handleSignalingReadable(i);
                         }
-                        if (link.used && slot[0].fd == link.signalingFd && link.commandWritePending &&
+                        if (link.used && slot[0].fd == link.signalingFd && !link.responseLength &&
+                            link.commandWritePending &&
                             (slot[0].revents & POLLOUT)) {
                             flushCommand(i);
                         }
@@ -963,7 +986,7 @@ void BluetoothContext::threadMain() {
                                 handleMediaConnected(i, false);
                             }
                         }
-                    } else if (link.packetLength > 0 && (slot[2].revents & POLLOUT)) {
+                    } else if (!link.responseLength && link.packetLength > 0 && (slot[2].revents & POLLOUT)) {
                         flushOutputPacket(i);
                     } else if (slot[2].revents & (POLLERR | POLLHUP)) {
                         closeOutputStream(i, "A2DP media channel closed");
@@ -1091,11 +1114,9 @@ void BluetoothContext::closeA2dpSockets() {
             *fd = -1;
         }
     }
-    for (int &fd : sdpClientFds) {
-        if (fd >= 0) {
-            close(fd);
-            fd = -1;
-        }
+    for (auto &client : sdpClients) {
+        closeFd(client.fd);
+        client = {};
     }
 }
 
@@ -1106,17 +1127,20 @@ void BluetoothContext::acceptSdpRequest() {
     }
     // Requests arrive after the channel opens and may repeat, so the channel
     // stays open until the client hangs up.
-    for (int &slot : sdpClientFds) {
-        if (slot < 0) {
-            slot = fd;
+    for (auto &client : sdpClients) {
+        if (client.fd < 0) {
+            client = {};
+            client.fd = fd;
             return;
         }
     }
-    close(sdpClientFds[0]);
-    for (size_t i = 1; i < sizeof(sdpClientFds) / sizeof(sdpClientFds[0]); ++i) {
-        sdpClientFds[i - 1] = sdpClientFds[i];
+    closeFd(sdpClients[0].fd);
+    for (size_t i = 1; i < sizeof(sdpClients) / sizeof(sdpClients[0]); ++i) {
+        sdpClients[i - 1] = sdpClients[i];
     }
-    sdpClientFds[sizeof(sdpClientFds) / sizeof(sdpClientFds[0]) - 1] = fd;
+    auto &client = sdpClients[sizeof(sdpClients) / sizeof(sdpClients[0]) - 1];
+    client = {};
+    client.fd = fd;
 }
 
 void BluetoothContext::closeMediaSession(unsigned index) {
@@ -1337,21 +1361,38 @@ void BluetoothContext::pollMediaSession(unsigned index, short events) {
     }
 }
 
-bool BluetoothContext::handleSdpRequest(int fd) {
+bool BluetoothContext::handleSdpRequest(unsigned index) {
+    BluetoothSdpClient &client = sdpClients[index];
     uint8_t request[1024] = {};
-    ssize_t length = read(fd, request, sizeof(request));
+    ssize_t length = read(client.fd, request, sizeof(request));
     if (length < 0) {
         return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
     }
     if (length == 0) {
         return false;
     }
-    uint8_t response[512] = {};
-    const size_t responseLength = bt::buildSdpResponse(request, (size_t)length, response, sizeof(response));
-    if (responseLength > 0) {
-        (void)send(fd, response, responseLength, MSG_NOSIGNAL);
+    client.responseLength = bt::buildSdpResponse(request, (size_t)length,
+                                                  client.response, sizeof(client.response));
+    if (client.responseLength == 0) {
+        printf("[BT] [WARN] could not build SDP response\n");
+        return false;
     }
-    return true;
+    client.deadlineMs = bt::monotonicMs() + BT_REPLY_WRITE_TIMEOUT_MS;
+    return flushSdpResponse(index);
+}
+
+bool BluetoothContext::flushSdpResponse(unsigned index) {
+    BluetoothSdpClient &client = sdpClients[index];
+    if (!client.responseLength) return true;
+    const ssize_t sent = send(client.fd, client.response, client.responseLength, MSG_NOSIGNAL);
+    if (sent == (ssize_t)client.responseLength) {
+        client.responseLength = 0;
+        client.deadlineMs = 0;
+        return true;
+    }
+    if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return true;
+    printf("[BT] [WARN] SDP response failed: %s\n", sent < 0 ? strerror(errno) : "short write");
+    return false;
 }
 
 
@@ -1557,7 +1598,8 @@ void BluetoothContext::handleSignalingConnected(int index) {
 bool BluetoothContext::sendCommand(int index, uint8_t signal, const uint8_t *payload, size_t length, bool input) {
     BluetoothLink &link = links[index];
     if (!link.used || link.signalingFd < 0 || link.signalingConnecting ||
-        length > sizeof(link.commandPacket) - 2U || link.pendingSignal != 0 || link.commandWritePending) {
+        length > sizeof(link.commandPacket) - 2U || link.pendingSignal != 0 ||
+        link.commandWritePending || link.responseLength) {
         return false;
     }
     const uint8_t transaction = link.transaction++ & 0x0F;
@@ -1576,7 +1618,7 @@ bool BluetoothContext::sendCommand(int index, uint8_t signal, const uint8_t *pay
         link.commandLength = 0;
         return true;
     }
-    if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+    if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
         link.commandWritePending = true;
         return true;
     }
@@ -1596,7 +1638,7 @@ void BluetoothContext::flushCommand(int index) {
         link.commandWritePending = false;
         return;
     }
-    if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+    if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
         return;
     }
     closeLink(index, sent < 0 ? strerror(errno) : "short AVDTP command write");
@@ -1606,7 +1648,7 @@ void BluetoothContext::flushCommand(int index) {
 void BluetoothContext::driveLink(int index) {
     BluetoothLink &link = links[index];
     if (!link.used || link.signalingFd < 0 || link.signalingConnecting ||
-        link.pendingSignal != 0 || link.commandWritePending) {
+        link.pendingSignal != 0 || link.commandWritePending || link.responseLength) {
         return;
     }
     const uint64_t nowMs = bt::monotonicMs();
@@ -1644,6 +1686,10 @@ void BluetoothContext::serviceLinkTimers(int index, uint64_t nowMs) {
     }
     if (link.connecting && link.deadlineMs != 0 && nowMs >= link.deadlineMs) {
         closeLink(index, "A2DP connection timed out");
+        return;
+    }
+    if (link.responseLength && nowMs >= link.responseDeadlineMs) {
+        closeLink(index, "AVDTP response write timed out");
         return;
     }
     if (link.pendingSignal != 0 && !link.signalingConnecting &&
@@ -1689,10 +1735,9 @@ void BluetoothContext::handleSignalingReadable(int index) {
 // input); SEID 2 is its A2DP source, only reported once the output configured it.
 void BluetoothContext::handleAvdtpCommand(int index, const uint8_t *packet, size_t length) {
     BluetoothLink &link = links[index];
-    if (link.signalingFd < 0 || !packet || length < 2) {
+    if (link.signalingFd < 0 || link.responseLength || !packet || length < 2) {
         return;
     }
-    const int fd = link.signalingFd;
     const uint8_t transaction = packet[0] >> 4;
     const uint8_t signal = packet[1] & 0x3F;
     const uint8_t *payload = packet + 2;
@@ -1909,8 +1954,7 @@ void BluetoothContext::handleAvdtpCommand(int index, const uint8_t *packet, size
     default:
         // General reject for signals this endpoint does not know.
         response[0] = (uint8_t)((transaction << 4) | 0x01);
-        (void)send(fd, response, 2, MSG_NOSIGNAL);
-        return;
+        break;
     }
 
     if (error) {
@@ -1925,16 +1969,34 @@ void BluetoothContext::handleAvdtpCommand(int index, const uint8_t *packet, size
         }
         response[responseLength++] = error;
     }
-    (void)send(fd, response, responseLength, MSG_NOSIGNAL);
     if (inputConfigured) {
         setDeviceRoles(link.address, 1, -1, "configured an A2DP input stream");
     }
-    if (closeInputReason) {
-        closeInputStream(index, closeInputReason);
+    memcpy(link.responsePacket, response, responseLength);
+    link.responseLength = responseLength;
+    link.responseDeadlineMs = bt::monotonicMs() + BT_REPLY_WRITE_TIMEOUT_MS;
+    link.responseCloseInputReason = closeInputReason;
+    link.responseCloseOutputReason = closeOutputReason;
+    flushAvdtpResponse(index);
+}
+
+void BluetoothContext::flushAvdtpResponse(int index) {
+    BluetoothLink &link = links[index];
+    if (!link.responseLength) return;
+    const ssize_t sent = send(link.signalingFd, link.responsePacket, link.responseLength, MSG_NOSIGNAL);
+    if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
+    if (sent != (ssize_t)link.responseLength) {
+        closeLink(index, sent < 0 ? strerror(errno) : "short AVDTP response write");
+        return;
     }
-    if (closeOutputReason) {
-        closeOutputStream(index, closeOutputReason);
-    }
+    const char *closeInputReason = link.responseCloseInputReason;
+    const char *closeOutputReason = link.responseCloseOutputReason;
+    link.responseLength = 0;
+    link.responseDeadlineMs = 0;
+    link.responseCloseInputReason = nullptr;
+    link.responseCloseOutputReason = nullptr;
+    if (closeInputReason) closeInputStream(index, closeInputReason);
+    if (closeOutputReason && link.used) closeOutputStream(index, closeOutputReason);
 }
 
 void BluetoothContext::handleResponse(int index, uint8_t messageType, uint8_t signal,
@@ -2100,16 +2162,23 @@ void BluetoothContext::handleOutputResponse(int index, uint8_t messageType, uint
         else if (remoteSbc[1] & 0x08U) selected[1] |= 0x08U;
         if (remoteSbc[1] & 0x01U) selected[1] |= 0x01U;
         else if (remoteSbc[1] & 0x02U) selected[1] |= 0x02U;
-        if ((selected[1] & 0xFCU) == 0 || (selected[1] & 0x03U) == 0) {
+        if ((selected[1] & 0xF0U) == 0 || (selected[1] & 0x0CU) == 0 ||
+            (selected[1] & 0x03U) == 0) {
             closeOutputStream(index, "device has no compatible SBC framing");
             return;
         }
         selected[2] = remoteSbc[2] > 2 ? remoteSbc[2] : 2;
-        selected[3] = remoteSbc[3] < BT_A2DP_TARGET_BITPOOL ? remoteSbc[3] : BT_A2DP_TARGET_BITPOOL;
-        if (selected[3] < selected[2]) {
+        const unsigned subbands = (selected[1] & 0x04U) ? 8U : 4U;
+        unsigned maxBitpool = (channelMode == 0x04U ? 16U : 32U) * subbands;
+        if (maxBitpool > 250U) maxBitpool = 250U;
+        if (remoteSbc[3] < maxBitpool) maxBitpool = remoteSbc[3];
+        if (maxBitpool < selected[2]) {
             closeOutputStream(index, "device SBC bitpool range is invalid");
             return;
         }
+        selected[3] = BT_A2DP_TARGET_BITPOOL;
+        if (selected[3] < selected[2]) selected[3] = selected[2];
+        if (selected[3] > maxBitpool) selected[3] = (uint8_t)maxBitpool;
         if (link.encoderReady) {
             sbc_finish(&link.encoder);
             link.encoderReady = false;
@@ -2119,6 +2188,7 @@ void BluetoothContext::handleOutputResponse(int index, uint8_t messageType, uint
             return;
         }
         link.encoderReady = true;
+        link.encoder.bitpool = selected[3];
         printf("[BT] [INFO] SBC output config: frequency=%u mode=%u blocks=%u subbands=%u bitpool=%u frame_length=%zu code_size=%zu\n",
                bt::sbcSampleRate(selected),
                (unsigned)link.encoder.mode,
@@ -2609,6 +2679,7 @@ void BluetoothContext::pumpOutputAudio(int index) {
         return;
     }
     BluetoothOutputStream &slot = app->audio->bluetoothOutputs[index];
+    if (link.responseLength) return;
     const uint64_t nowMs = bt::monotonicMs();
     const bool signalActive = slot.signalActive.load(std::memory_order_acquire) != 0;
     // Input commands share the signaling channel but do not block audio.

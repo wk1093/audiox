@@ -79,6 +79,11 @@ struct BluetoothLink {
     uint8_t commandPacket[64];
     size_t commandLength;
     bool commandWritePending;
+    uint8_t responsePacket[64];
+    size_t responseLength;
+    uint64_t responseDeadlineMs;
+    const char *responseCloseInputReason;
+    const char *responseCloseOutputReason;
 
     // Input stream.
     bool inConfigured;
@@ -182,6 +187,13 @@ struct BluetoothMediaSession {
     } pending[16]{};
 };
 
+struct BluetoothSdpClient {
+    int fd{-1};
+    uint8_t response[512]{};
+    size_t responseLength{0};
+    uint64_t deadlineMs{0};
+};
+
 struct BluetoothMediaEvent {
     bt::Address address{};
     bt::MediaKey key{};
@@ -223,7 +235,7 @@ struct BluetoothContext {
         bool ready{};
         uint64_t generation{};
     } mediaReady[BT_MAX_LINKS]{};
-    int sdpClientFds[4];
+    BluetoothSdpClient sdpClients[4]{};
     bool adapterReady;
     bool scanning;
     bool pairing;
@@ -296,7 +308,8 @@ private:
     void closeA2dpSockets();
     void acceptSdpRequest();
     void acceptA2dpChannel();
-    bool handleSdpRequest(int fd);
+    bool handleSdpRequest(unsigned index);
+    bool flushSdpResponse(unsigned index);
     void acceptMediaChannel();
     void connectMediaChannel(const bt::Address &address);
     void pollMediaSession(unsigned index, short events);
@@ -309,6 +322,7 @@ private:
     void handleSignalingConnected(int index);
     void handleSignalingReadable(int index);
     void handleAvdtpCommand(int index, const uint8_t *packet, size_t length);
+    void flushAvdtpResponse(int index);
     void handleResponse(int index, uint8_t messageType, uint8_t signal, const uint8_t *payload, size_t length);
     void handleDiscoverResponse(int index, const uint8_t *payload, size_t length);
     void handleOutputResponse(int index, uint8_t messageType, uint8_t signal, const uint8_t *payload, size_t length);

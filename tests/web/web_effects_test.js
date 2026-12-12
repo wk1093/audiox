@@ -20,13 +20,18 @@ function fixture() {
     addEventListener(name, callback) { this.listeners[name] = callback; }
     setAttribute(name, value) { this[name] = value; }
     contains(target) { return this === target || this.children.some(child => child.contains?.(target)); }
+    focus() { document.activeElement = this; }
+    showModal() { this.open = true; }
+    close() { this.open = false; this.listeners.close?.(); }
   }
   const document = { createElement: tag => new Element(tag), activeElement: null };
-  const notices = [], calls = [], timers = new Map();
+  const notices = [], calls = [], timers = new Map(), intervals = new Map();
   let effects = [], failure = false, timerId = 0;
   const ui = { formatMessage: text => text, resolve() {}, confirm: async () => true };
   const context = apiContext({ document, window: { AudioxUI: ui }, AudioxUI: ui,
-    URLSearchParams, TextEncoder, setInterval() {}, clearInterval() {},
+    URLSearchParams, TextEncoder,
+    setInterval: fn => { intervals.set(++timerId, fn); return timerId; },
+    clearInterval: id => intervals.delete(id),
     setTimeout: fn => { timers.set(++timerId, fn); return timerId; },
     clearTimeout: id => timers.delete(id),
     fetch: async (url, options) => {
@@ -58,9 +63,14 @@ function fixture() {
   });
   vm.runInContext(source, context);
   const manager = context.window.AudioxEffects.createManager((...args) => notices.push(args));
-  const panel = new Element('div');
-  manager.mountPanel(panel, new Element('p'));
-  return { manager, panel, document, calls, notices, api: context.window.AudioxEffects,
+  const panel = new Element('div'), launchers = new Element('div'), dialog = new Element('dialog');
+  manager.mountPanel(launchers, new Element('p'));
+  manager.mountDialog(dialog, panel, new Element('h2'), new Element('p'), new Element('button'), new Element('div'));
+  return { manager, panel, launchers, dialog, intervals, document, calls, notices, api: context.window.AudioxEffects,
+    open: async () => {
+      await manager.loadEffects();
+      if (!manager.openEffectId && effects.length) manager.openEffect(effects[0].id);
+    },
     setEffects: value => { effects = value; }, fail: () => { failure = true; },
     flush: async () => { const pending = [...timers.values()]; timers.clear(); for (const fn of pending) await fn(); } };
 }
@@ -75,6 +85,59 @@ const gain = {
   params: { level: 1 }, param_meta: [{ name: 'level', label: 'Level', min: 0, max: 4, default: 1 }],
 };
 
+test('graph effects have one modal button and the Effects page has only compact launchers', async () => {
+  const f = fixture();
+  f.setEffects([gain, { ...gain, id: 'fx_8', name: 'Other effect', custom_name: 'Other effect' }]);
+  await f.manager.loadEffects();
+  assert.equal(f.dialog.open, undefined);
+  assert.equal(f.panel.children.length, 0);
+  assert.equal(f.launchers.children.length, 2);
+  assert.equal(find(f.launchers, el => el.className === 'fx-parameter'), undefined);
+  const node = { properties: { thingId: 'fx_8' }, inputs: [{}, {}], outputs: [{}, {}],
+    addWidget(...args) { this.widgets.push(args); } };
+  f.manager.registerNode(node);
+  assert.equal(node.widgets.length, 1);
+  assert.deepEqual(node.widgets[0].slice(0, 2), ['button', 'Open controls']);
+  await node.widgets[0][3]();
+  assert.equal(f.dialog.open, true);
+  assert.equal(f.manager.openEffectId, 'fx_8');
+  assert.equal(find(f.panel, el => el.className === 'fx-card-head').textContent, 'Other effect');
+  const parameter = find(f.panel, el => el.className === 'fx-parameter');
+  assert.ok(find(parameter, el => el['aria-label'] === 'Map MIDI CC to Level for Other effect'));
+  assert.equal(find(f.panel, el => el.tagName === 'SUMMARY' && el.textContent === 'Pad lighting').textContent, 'Pad lighting');
+  let isolated = false;
+  f.dialog.listeners.keydown({ stopPropagation: () => { isolated = true; } });
+  assert.equal(isolated, true);
+});
+
+test('closing cancels active and in-flight MIDI learning but still saves queued parameter edits', async () => {
+  const f = fixture();
+  f.setEffects([gain]);
+  const trigger = f.document.createElement('button');
+  f.document.activeElement = trigger;
+  await f.open();
+  const pending = f.manager.beginCcCapture(gain.id, 'level');
+  f.dialog.close();
+  assert.equal(await pending, false);
+  assert.equal(f.manager.ccTarget, null);
+  assert.equal(f.intervals.size, 0);
+  assert.equal(f.document.activeElement, trigger);
+  f.manager.openEffect(gain.id);
+  assert.equal(await f.manager.beginNoteCapture(gain.id), true);
+  assert.equal(f.intervals.size, 1);
+  f.manager.queueParamUpdate(gain.id, 'level', 2);
+  f.dialog.close();
+  assert.equal(f.manager.noteTarget, null);
+  assert.equal(f.intervals.size, 0);
+  await f.flush();
+  assert.equal(f.manager.effectsById.get(gain.id).params.level, 2);
+  assert.equal(f.panel.children.length, 0);
+  f.manager.openEffect(gain.id);
+  f.setEffects([]);
+  await f.manager.loadEffects();
+  assert.equal(f.dialog.open, false);
+});
+
 test('SoundFont controls load named presets, upload SF2 bytes and report failures', async () => {
   const f = fixture();
   f.setEffects([{ ...gain, type: 'soundfont', name: 'SoundFont Synth', soundfont: '',
@@ -82,7 +145,7 @@ test('SoundFont controls load named presets, upload SF2 bytes and report failure
       { name: 'gain', label: 'Output Gain', min: 0, max: 4, default: 0.7 },
       { name: 'preset', label: 'Preset Index', min: 0, max: 4095, default: 0 },
     ] }]);
-  await f.manager.loadEffects();
+  await f.open();
   await new Promise(setImmediate);
   let section = find(f.panel, el => el.className === 'fx-soundfont');
   const font = find(section, el => el['aria-label'] === 'SoundFont for SoundFont Synth');
@@ -124,7 +187,7 @@ test('pitch quality uses a named dropdown, supports reset and synchronizes MIDI 
   const pitch = { ...gain, type: 'pitch', params: { quality: 0 },
     param_meta: [{ name: 'quality', label: 'Quality', min: 0, max: 2, default: 0 }] };
   f.setEffects([pitch]);
-  await f.manager.loadEffects();
+  await f.open();
   const control = find(f.panel, el => el.className === 'fx-parameter');
   const select = find(control, el => el.tagName === 'SELECT');
   assert.deepEqual(select.children.map(el => el.textContent), ['High', 'Balanced', 'Economy']);
@@ -137,22 +200,21 @@ test('pitch quality uses a named dropdown, supports reset and synchronizes MIDI 
   assert.equal(fields.get('value'), '1');
   f.manager.syncParamView('fx_7', 'quality', 2);
   assert.equal(select.value, '2');
-  assert.equal(find(f.panel, el => el.className === 'fx-map-meta' && el.textContent === 'Quality: Economy').textContent, 'Quality: Economy');
+  assert.ok(find(control, el => el['aria-label'] === 'Map MIDI CC to Quality for Mic level'));
   find(control, el => el.textContent === 'Reset').listeners.click();
   await f.flush();
   fields = new URLSearchParams(f.calls.filter(call => call.url === '/api/effect/set').at(-1).body);
   assert.equal(fields.get('value'), '0');
   const node = { properties: { thingId: 'fx_7' }, addWidget(...args) { this.widgets.push(args); } };
   f.manager.applyWidgets(node, pitch);
-  const combo = node.widgets.find(widget => widget[0] === 'combo');
-  assert.equal(combo[2], 'High');
-  combo[3]('Economy');
-  await f.flush();
-  fields = new URLSearchParams(f.calls.filter(call => call.url === '/api/effect/set').at(-1).body);
-  assert.equal(fields.get('value'), '2');
+  assert.equal(node.widgets.length, 1);
+  assert.equal(node.widgets[0][0], 'button');
+  assert.equal(node.widgets[0][1], 'Open controls');
+  await node.widgets[0][3]();
+  assert.equal(f.dialog.open, true);
   f.document.activeElement = select;
   const before = f.panel.children[0];
-  await f.manager.loadEffects();
+  await f.open();
   assert.equal(f.panel.children[0], before);
 });
 test('advanced builtins have names, dynamic sliders and type-specific help, not plugin UI', async () => {
@@ -172,7 +234,7 @@ test('advanced builtins have names, dynamic sliders and type-specific help, not 
       assert.doesNotMatch(meta.description, /gate/);
     }
     f.setEffects([fx]);
-    await f.manager.loadEffects();
+    await f.open();
     assert.ok(find(f.panel, el => el.className === 'fx-parameter'));
     assert.equal(find(f.panel, el => el.textContent === 'Open custom UI'), undefined);
   }
@@ -193,7 +255,7 @@ test('advanced EQ shows only active bands with filter dropdowns and APO import/e
   assert.equal(f.api.visibleParamList(fx).filter(row => row.name.startsWith('band3')).length, 0);
   assert.ok(f.api.visibleParamList(fx).some(row => row.name === 'band2_q'));
   f.setEffects([fx]);
-  await f.manager.loadEffects();
+  await f.open();
   assert.ok(find(f.panel, el => el.textContent === 'Band 2'));
   assert.equal(find(f.panel, el => el.textContent === 'Band 3'), undefined);
   const select = find(f.panel, el => el.tagName === 'SELECT' && el.children.some(o => o.textContent === 'Low Shelf'));
@@ -206,12 +268,12 @@ test('effects use saved or readable names, never internal IDs in their graph tit
   assert.equal(f.api.effectName({ id: 'fx_3', type: 'gate' }), 'Noise Gate 3');
   assert.equal(f.api.effectName({ id: 'fx_4', type: 'cut' }), 'Mute 4');
   f.setEffects([gain]);
-  await f.manager.loadEffects();
+  await f.open();
   const node = { properties: { thingId: gain.id }, addWidget() {} };
   f.manager.registerNode(node);
   assert.equal(node.title, 'Mic level');
   assert.equal(find(f.panel, el => el.className === 'fx-card-head').textContent, 'Mic level');
-  const advanced = find(f.panel, el => el.tagName === 'DETAILS' && el.children[0]?.textContent === 'Advanced and delete');
+  const advanced = find(f.panel, el => el.className === 'fx-advanced');
   assert.match(advanced.children[1].textContent, /fx_7/);
   const midi = find(f.panel, el => el.className === 'fx-midi-details');
   assert.equal(midi.open, false);
@@ -220,7 +282,7 @@ test('effects use saved or readable names, never internal IDs in their graph tit
 test('rename saves UTF-8 safely, updates graph, and preserves routing IDs', async () => {
   const f = fixture();
   f.setEffects([gain]);
-  await f.manager.loadEffects();
+  await f.open();
   const node = { properties: { thingId: gain.id }, addWidget() {} };
   f.manager.registerNode(node);
   await f.manager.setName(gain.id, 'Voice "café" & +');
@@ -243,7 +305,7 @@ test('rename saves UTF-8 safely, updates graph, and preserves routing IDs', asyn
 test('parameter controls pair sliders and numeric fields with help, units and reset', async () => {
   const f = fixture();
   f.setEffects([gain]);
-  await f.manager.loadEffects();
+  await f.open();
   const control = find(f.panel, el => el.className === 'fx-parameter');
   assert.match(control.children[0].children[0].textContent, /Level \(x\)/);
   const info = control.children[0].children[1];
@@ -273,7 +335,7 @@ test('parameter controls pair sliders and numeric fields with help, units and re
 test('parameter help closes on Escape and effect disclosures survive rerendering', async () => {
   const f = fixture();
   f.setEffects([gain]);
-  await f.manager.loadEffects();
+  await f.open();
   const info = find(f.panel, el => el.className === 'fx-param-info');
   let focused = false, stopped = false;
   info.children[0].focus = () => { focused = true; };
@@ -303,7 +365,7 @@ test('noise floor keeps four decimals, channels stay integral, and failures are 
   assert.equal(meta.step, 0.0001);
   assert.ok(meta.description.length > 20);
   f.setEffects([pitch]);
-  await f.manager.loadEffects();
+  await f.open();
   await f.manager.setParam(gain.id, 'noise_floor', 0.0011);
   assert.equal(new URLSearchParams(f.calls.at(-1).body).get('value'), '0.0011');
   f.fail();
@@ -319,18 +381,18 @@ test('noise floor keeps four decimals, channels stay integral, and failures are 
 test('background refresh does not destroy a focused name or parameter draft', async () => {
   const f = fixture();
   f.setEffects([gain]);
-  await f.manager.loadEffects();
+  await f.open();
   const name = find(f.panel, el => el.type === 'text');
   name.value = 'Draft';
   name.listeners.input();
   f.document.activeElement = name;
   const count = f.calls.length;
   f.setEffects([{ ...gain, name: 'Remote' }]);
-  await f.manager.loadEffects();
+  await f.open();
   assert.equal(f.calls.length, count);
   assert.equal(name.value, 'Draft');
   f.document.activeElement = null;
-  await f.manager.loadEffects();
+  await f.open();
   assert.equal(find(f.panel, el => el.className === 'fx-card-head').textContent, 'Remote');
   assert.equal(find(f.panel, el => el.type === 'text').value, 'Draft');
 });
@@ -338,7 +400,7 @@ test('background refresh does not destroy a focused name or parameter draft', as
 test('failed enable leaves the displayed state unchanged', async () => {
   const f = fixture();
   f.setEffects([gain]);
-  await f.manager.loadEffects();
+  await f.open();
   f.fail();
   await assert.rejects(f.manager.setEnabled(gain.id, false), /500/);
   assert.equal(f.manager.effectsById.get(gain.id).enabled, true);

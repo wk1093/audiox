@@ -81,6 +81,14 @@ const effectsManager = (window.AudioxEffects && typeof window.AudioxEffects.crea
 
 if (effectsManager) {
   effectsManager.mountPanel(effectsMapGridEl, effectsMapStatusEl);
+  effectsManager.mountDialog(
+    document.getElementById('effect-dialog'),
+    document.getElementById('effect-dialog-body'),
+    document.getElementById('effect-dialog-title'),
+    document.getElementById('effect-dialog-status'),
+    document.getElementById('effect-dialog-close'),
+    document.getElementById('effect-dialog-custom-ui'),
+  );
 }
 
 const builtinEffectTypes = ['gain', 'distortion', 'pitch', 'reverb', 'gate', 'cut',
@@ -352,7 +360,7 @@ document.getElementById('btn-reload').addEventListener('click', async () => {
   });
 });
 
-document.getElementById('btn-route-save').addEventListener('click', () => runLoadingTask('Saving routing', saveRouting));
+document.getElementById('btn-route-save').addEventListener('click', () => saveRouting());
 document.getElementById('routing-advanced').checked = state.advancedRouting;
 document.getElementById('routing-advanced').addEventListener('change', (ev) => {
   setRoutingAdvanced(ev.target.checked);

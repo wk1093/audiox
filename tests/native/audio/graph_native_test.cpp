@@ -55,6 +55,18 @@ static void waitFor(NativeGraph &graph, const Schedule &schedule) {
         expected.push_back(schedule.operations[i].index +
             (schedule.operations[i].kind == OperationKind::Node ? 1000 : 0));
     assert(actual == expected);
+    assert(graph.status().requestedGeneration.load() == schedule.generation);
+    assert(graph.status().readyGeneration.load() == schedule.generation);
+}
+static void waitForFailure(NativeGraph &graph, uint32_t generation) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (graph.status().failedGeneration.load() != generation) {
+        assert(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    assert(graph.status().requestedGeneration.load() == generation);
+    assert(graph.status().readyGeneration.load() != generation);
+    assert(graph.status().error.load() != 0);
 }
 static void testDirectGraph(NativeGraph &graph) {
         using namespace audiox::effects;
@@ -401,13 +413,13 @@ int main(int argc, char **argv) {
     {
         NativeGraph unavailable("/nonexistent/audiox-graph-compiler");
         unavailable.request(schedule);
-        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        waitForFailure(unavailable, schedule.generation);
         assert(!unavailable.execute(schedule.generation, &empty, route, node));
     }
     {
         NativeGraph rejected("/bin/false");
         rejected.request(schedule);
-        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        waitForFailure(rejected, schedule.generation);
         assert(!rejected.execute(schedule.generation, &empty, route, node));
     }
     testDirectGraph(graph);

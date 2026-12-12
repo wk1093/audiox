@@ -11,7 +11,7 @@ static_assert(std::atomic<uint32_t>::is_always_lock_free);
 static_assert(std::atomic<bool>::is_always_lock_free);
 
 constexpr uint32_t kMagic = 0x41585731;
-constexpr uint32_t kVersion = 8;
+constexpr uint32_t kVersion = 9;
 
 template <typename T> struct Mailbox {
     static_assert(std::is_trivially_copyable_v<T>);
@@ -74,6 +74,8 @@ struct Telemetry {
     audiox::DeviceHealthSnapshot devices{};
     float meters[AUDIO_GRAPH_MAX_THINGS][16]{};
     uint32_t graphGeneration{}, pluginSequence{};
+    uint32_t compileRequested{}, compileReady{}, compileFailed{};
+    int32_t compileError{};
     uint64_t xruns{};
     uint32_t bufferLevel{}, activeStreams{}, largestPeriod{}, largestBuffer{};
     uint32_t downshiftDelay{}, downshiftFailures{};

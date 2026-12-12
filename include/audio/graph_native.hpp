@@ -47,6 +47,13 @@ struct CompileRequest {
 using Callback = void (*)(void *, uint32_t);
 using NativeEntry = void (*)(void *, Callback, Callback);
 
+struct CompileStatus {
+    std::atomic<uint32_t> requestedGeneration{0};
+    std::atomic<uint32_t> readyGeneration{0};
+    std::atomic<uint32_t> failedGeneration{0};
+    std::atomic<int> error{0};
+};
+
 // Only the audio thread calls request/execute; the compiler owns the other
 // mailbox sides. Each side owns its slot until the next exchange.
 class NativeGraph {
@@ -71,10 +78,13 @@ class NativeGraph {
     pthread_t thread_{};
     const char *compiler_;
     const char *bitcode_;
+    CompileStatus status_;
+    int startupError_{};
 
     static void *threadMain(void *);
     void compile(const Schedule &);
     void clear(Program &);
+    void fail(uint32_t generation, int error);
 
   public:
     explicit NativeGraph(const char *compiler, const char *bitcode = "/usr/share/audiox/dsp");
@@ -86,6 +96,7 @@ class NativeGraph {
     bool execute(uint32_t generation, void *context, Callback route, Callback node,
                  void (*activate)(const audiox::effects::DspTable *) = nullptr);
     const audiox::effects::DspTable *dsp(uint32_t generation) const;
+    const CompileStatus &status() const { return status_; }
 };
 
 } // namespace audiox::graph

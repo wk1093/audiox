@@ -3120,6 +3120,16 @@ static void *audioProcessingThreadMain(void *arg) {
             processGraphBlock(ctx, &runtime, &captureBackend, monotonicMs(), &native);
             maybeLogStats(&runtime, &captureBackend);
         }
+        native.ready(runtime.snapshot.generation);
+        const auto &compile = native.status();
+        ctx->nativeCompileStatus.requestedGeneration.store(
+            compile.requestedGeneration.load(std::memory_order_acquire), std::memory_order_release);
+        ctx->nativeCompileStatus.readyGeneration.store(
+            compile.readyGeneration.load(std::memory_order_acquire), std::memory_order_release);
+        const uint32_t failed = compile.failedGeneration.load(std::memory_order_acquire);
+        ctx->nativeCompileStatus.error.store(compile.error.load(std::memory_order_relaxed),
+                                             std::memory_order_relaxed);
+        ctx->nativeCompileStatus.failedGeneration.store(failed, std::memory_order_release);
         ctx->processingGraphGeneration.store(runtime.snapshot.generation, std::memory_order_release);
         ctx->processedSceneEpoch.store(sceneEpoch, std::memory_order_release);
         ctx->processingProgressAtMs.store(monotonicMs(), std::memory_order_release);

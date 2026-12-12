@@ -340,6 +340,12 @@
       this.textValues = new Map();
       this.panelEl = null;
       this.panelStatusEl = null;
+      this.dialog = null;
+      this.editorEl = null;
+      this.editorStatusEl = null;
+      this.editorTitleEl = null;
+      this.openEffectId = '';
+      this.captureEpoch = 0;
       this.ccPoll = null;
       this.ccUnsubscribe = null;
       this.notePoll = null;
@@ -373,7 +379,7 @@
       if (signature === this.catalogSignature) return;
       this.catalogSignature = signature;
       this.pluginCatalog = next;
-      if (this.panelEl?.contains(document.activeElement) &&
+      if (this.editorEl?.contains(document.activeElement) &&
           ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
         this.effectsSignature = '';
         return;
@@ -409,7 +415,10 @@
         error.textContent = `Plugin error: ${fx.plugin_error}`;
         card.appendChild(error);
       }
-      if (fx.plugin_ui !== true) return;
+      if (fx.plugin_ui !== true) {
+        this.destroyFrame(effectId);
+        return;
+      }
 
       const section = document.createElement('div');
       section.className = 'fx-plugin-ui';
@@ -418,7 +427,7 @@
       warning.textContent = 'The custom UI runs scripts from the plugin package in a sandbox. A malicious package can show ' +
         'misleading controls; it can only change this effect\'s listed parameters. Open it only for plugins you trust.';
       const toggle = document.createElement('button');
-      const host = document.createElement('div');
+      const host = this.customUiEl;
       host.className = 'fx-plugin-frame-host';
       const ready = status === 'ready' && !!pluginAssetUrl(fx.type);
       const view = {
@@ -431,6 +440,7 @@
             this.destroyFrame(effectId);
           }
           const isOpen = this.frames.has(effectId);
+          host.hidden = !isOpen;
           toggle.textContent = isOpen ? 'Close custom UI' : 'Open custom UI';
           toggle.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
           toggle.disabled = !ready && !isOpen;
@@ -440,17 +450,23 @@
       toggle.setAttribute('aria-label', `Custom UI for ${effectName(fx)}`);
       toggle.addEventListener('click', () => view.setOpen(!this.frames.has(effectId)));
       this.customUiViews.set(effectId, view);
-      section.append(warning, toggle, host);
+      section.append(warning, toggle);
       card.appendChild(section);
       view.setOpen(ready && this.customUiOpen.has(effectId));
     }
 
     openFrame(effectId, host) {
-      this.destroyFrame(effectId);
       const fx = this.effectsById.get(effectId);
       const pluginId = normalizePluginId(fx?.type);
       const src = pluginAssetUrl(pluginId);
       if (!fx || !src) return;
+      const existing = this.frames.get(effectId);
+      if (existing?.pluginId === pluginId) {
+        existing.iframe.title = `Custom UI for ${effectName(fx)}`;
+        this.postParameters(effectId);
+        return;
+      }
+      this.destroyFrame(effectId);
       const iframe = document.createElement('iframe');
       iframe.setAttribute('sandbox', 'allow-scripts');
       iframe.setAttribute('referrerpolicy', 'no-referrer');
@@ -472,7 +488,10 @@
       entry.iframe.removeEventListener?.('load', entry.onLoad);
       if (typeof entry.iframe.remove === 'function') entry.iframe.remove();
       else entry.iframe.parentNode?.removeChild(entry.iframe);
-      if (!this.frames.size) this.removeMessageListener();
+      if (!this.frames.size) {
+        this.removeMessageListener();
+        this.customUiEl.hidden = true;
+      }
     }
 
     destroyFrames() {
@@ -568,12 +587,64 @@
       this.renderPanel();
     }
 
+    mountDialog(dialog, editorEl, titleEl, statusEl, closeButton, customUiEl) {
+      this.dialog = dialog;
+      this.editorEl = editorEl;
+      this.editorTitleEl = titleEl;
+      this.editorStatusEl = statusEl;
+      this.customUiEl = customUiEl;
+      closeButton.addEventListener('click', () => dialog.close());
+      dialog.addEventListener('close', () => {
+        const closedId = this.openEffectId;
+        this.cancelMidiCapture();
+        this.customUiOpen.delete(this.openEffectId);
+        this.openEffectId = '';
+        this.destroyFrames();
+        customUiEl.hidden = true;
+        this.paramViews.clear();
+        editorEl.innerHTML = '';
+        if (this.previousFocus?.isConnected !== false) this.previousFocus?.focus();
+        else (this.panelEl.querySelector(`[data-effect-id="${closedId}"]`) ||
+          this.panelEl.querySelector('button'))?.focus();
+      });
+      dialog.addEventListener('keydown', event => event.stopPropagation());
+    }
+
+    openEffect(effectId) {
+      const id = normalizeEffectId(effectId);
+      if (!this.dialog || !this.effectsById.has(id)) {
+        this.setStatus('Effect controls are unavailable. Refresh the page and try again.', 'warn');
+        return false;
+      }
+      if (id !== this.openEffectId) {
+        this.cancelMidiCapture();
+        this.destroyFrames();
+        this.customUiEl.hidden = true;
+      }
+      if (!this.dialog.open) this.previousFocus = document.activeElement;
+      this.openEffectId = id;
+      this.editorStatusEl.textContent = 'Parameter changes save automatically; names require Save name. MIDI Learn is beside each control.';
+      this.renderPanel();
+      if (!this.dialog.open) this.dialog.showModal();
+      return true;
+    }
+
+    cancelMidiCapture() {
+      this.captureEpoch++;
+      stopCaptureSubscription(this.ccPoll, this.ccUnsubscribe);
+      stopCaptureSubscription(this.notePoll, this.noteUnsubscribe);
+      this.ccPoll = this.notePoll = null;
+      this.ccUnsubscribe = this.noteUnsubscribe = null;
+      this.ccTarget = this.noteTarget = null;
+    }
+
     setPanelStatus(text, kind = '') {
-      if (!this.panelStatusEl) {
+      const host = this.openEffectId ? this.editorStatusEl : this.panelStatusEl;
+      if (!host) {
         return;
       }
-      this.panelStatusEl.textContent = AudioxUI.formatMessage(text);
-      this.panelStatusEl.className = `small ${kind}`.trim();
+      host.textContent = AudioxUI.formatMessage(text);
+      host.className = `small ${kind}`.trim();
       if (kind === 'warn') this.setStatus(text, kind);
     }
 
@@ -666,6 +737,7 @@
       control.appendChild(inputs);
       parent.appendChild(control);
       this.paramViews.set(`${fx.id}\n${row.name}`, { slider, number, row, meta: null });
+      return control;
     }
 
     appendTextControls(parent, fx) {
@@ -933,19 +1005,19 @@
       card.appendChild(section);
     }
 
-    renderPanel() {
+    renderPanel(force = true) {
       if (!this.panelEl) {
         return;
       }
 
-      this.destroyFrames();
-      this.paramViews.clear();
-      this.panelEl.innerHTML = '';
       const effects = [...this.effectsById.values()]
         .filter((fx) => normalizeEffectId(fx?.id))
         .sort((a, b) => String(a.id).localeCompare(String(b.id)));
 
       if (!effects.length) {
+        if (this.openEffectId) this.dialog.close();
+        this.panelEl.innerHTML = '';
+        this.launcherSignature = '';
         const empty = document.createElement('div');
         empty.className = 'small';
         empty.textContent = 'No effects. Add a processor from the Routing menu.';
@@ -953,7 +1025,43 @@
         return;
       }
 
-      for (const fx of effects) {
+      const launcherSignature = JSON.stringify(effects.map(fx => [fx.id, effectName(fx), this.typeLabel(fx)]));
+      if (launcherSignature !== this.launcherSignature) {
+        this.launcherSignature = launcherSignature;
+        this.panelEl.innerHTML = '';
+        for (const fx of effects) {
+          const button = document.createElement('button');
+          button.className = 'fx-launcher flat';
+          button.setAttribute('aria-haspopup', 'dialog');
+          button.setAttribute('aria-controls', 'effect-dialog');
+          button.setAttribute('data-effect-id', fx.id);
+          button.textContent = `${effectName(fx)} · ${this.typeLabel(fx)}`;
+          button.addEventListener('click', () => this.openEffect(fx.id));
+          this.panelEl.appendChild(button);
+        }
+      }
+      if (!this.openEffectId) return;
+      const selected = this.effectsById.get(this.openEffectId);
+      if (!selected) {
+        this.dialog.close();
+        return;
+      }
+      const signature = JSON.stringify({ ...selected, params: {
+        channels: selected.params?.channels, bands: selected.params?.bands, preset: selected.params?.preset,
+      } });
+      if (!force && signature === this.editorSignature) {
+        for (const row of visibleParamList(selected)) this.syncParamView(selected.id, row.name, row.value);
+        this.postParameters(selected.id);
+        return;
+      }
+      this.editorSignature = signature;
+      if (!this.isPluginEffect(selected)) this.destroyFrames();
+      this.editorTitleEl.textContent = effectName(selected);
+      this.editorEl.innerHTML = '';
+      this.paramViews.clear();
+      this.customUiViews.clear();
+      {
+        const fx = selected;
         const effectId = normalizeEffectId(fx.id);
         const params = fx.params || {};
         const midi = fx.midi || {};
@@ -1084,7 +1192,7 @@
         mapping.className = 'fx-midi-details';
         this.rememberSection(mapping, `${effectId}-midi`);
         const summary = document.createElement('summary');
-        summary.textContent = 'MIDI controls and pad lighting';
+        summary.textContent = 'Pad lighting';
         mapping.appendChild(summary);
         for (const row of paramList) {
           const bandStart = row.name.match(/^band(\d+)_type$/);
@@ -1094,15 +1202,13 @@
             heading.textContent = `Band ${bandStart[1]}`;
             card.appendChild(heading);
           }
-          this.appendParameterControl(card, row, fx);
+          const control = this.appendParameterControl(card, row, fx);
           const line = document.createElement('div');
           line.className = 'fx-map-row';
 
           const left = document.createElement('div');
           left.className = 'fx-map-meta';
-          left.textContent = `${row.label}: ${row.options?.[Math.round(row.value)] || toNumber(row.value, 0).toFixed(row.precision)}`;
-          const view = this.paramViews.get(`${fx.id}\n${row.name}`);
-          if (view) view.meta = left;
+          left.textContent = 'MIDI';
 
           const badge = document.createElement('span');
           const rowCc = toNumber(cc[row.name], -1);
@@ -1110,12 +1216,13 @@
           badge.textContent = rowCc >= 0 ? `CC ${rowCc}` : 'unmapped';
 
           const mapBtn = document.createElement('button');
-          mapBtn.textContent = 'Map';
+          mapBtn.textContent = this.ccTarget?.effectId === effectId && this.ccTarget.param === row.name
+            ? 'Listening…' : 'MIDI Learn';
           mapBtn.setAttribute('aria-label', `Map MIDI CC to ${row.label} for ${effectName(fx)}`);
           mapBtn.disabled = isCut && row.name === 'channels';
           mapBtn.addEventListener('click', async () => {
-            await this.beginCcCapture(effectId, row.name);
-            this.setPanelStatus(`Move a MIDI CC for ${effectName(fx)}: ${row.label}`, 'ok');
+            if (await this.beginCcCapture(effectId, row.name))
+              this.setPanelStatus(`Move a MIDI CC for ${effectName(fx)}: ${row.label}`, 'ok');
           });
 
           const clearBtn = document.createElement('button');
@@ -1143,7 +1250,7 @@
           line.appendChild(badge);
           line.appendChild(mapBtn);
           line.appendChild(clearBtn);
-          mapping.appendChild(line);
+          control.appendChild(line);
         }
         if (this.isPluginEffect(fx)) this.appendTextControls(card, fx);
 
@@ -1158,10 +1265,11 @@
         bypassBadge.className = `fx-map-badge${note >= 0 ? '' : ' unset'}`;
         bypassBadge.textContent = note >= 0 ? `Note ${note}` : 'unmapped';
         const bypassMap = document.createElement('button');
-        bypassMap.textContent = 'Map';
+        bypassMap.textContent = this.noteTarget?.effectId === effectId ? 'Listening…' : 'MIDI Learn';
+        bypassMap.setAttribute('aria-label', `Map MIDI note to ${isCut ? 'mute' : 'bypass'} for ${effectName(fx)}`);
         bypassMap.addEventListener('click', async () => {
-          await this.beginNoteCapture(effectId);
-          this.setPanelStatus(`Press a MIDI note for ${effectName(fx)} ${isCut ? 'mute' : 'bypass'}`, 'ok');
+          if (await this.beginNoteCapture(effectId))
+            this.setPanelStatus(`Press a MIDI note for ${effectName(fx)} ${isCut ? 'mute' : 'bypass'}`, 'ok');
         });
         const bypassClear = document.createElement('button');
         bypassClear.className = 'flat';
@@ -1185,7 +1293,7 @@
         bypassRow.appendChild(bypassBadge);
         bypassRow.appendChild(bypassMap);
         bypassRow.appendChild(bypassClear);
-        mapping.appendChild(bypassRow);
+        enabledRow.appendChild(bypassRow);
 
         const lightRow = document.createElement('div');
         lightRow.className = 'fx-map-row';
@@ -1252,11 +1360,10 @@
         lightRow.appendChild(lightClear);
         mapping.appendChild(lightRow);
         card.appendChild(mapping);
-        const advanced = document.createElement('details');
+        const advanced = document.createElement('div');
         advanced.className = 'fx-advanced';
-        this.rememberSection(advanced, `${effectId}-advanced`);
-        const advancedTitle = document.createElement('summary');
-        advancedTitle.textContent = 'Advanced and delete';
+        const advancedTitle = document.createElement('h3');
+        advancedTitle.textContent = 'Effect settings';
         advanced.appendChild(advancedTitle);
         const identity = document.createElement('p');
         identity.className = 'small';
@@ -1294,12 +1401,12 @@
         advanced.appendChild(deleteRow);
         card.appendChild(advanced);
 
-        this.panelEl.appendChild(card);
+        this.editorEl.appendChild(card);
       }
     }
 
     async loadEffects() {
-      if (!this.mutationInFlight && this.panelEl?.contains(document.activeElement) &&
+      if (!this.mutationInFlight && this.editorEl?.contains(document.activeElement) &&
           ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return false;
       const myEpoch = this.loadEpoch;
       const res = await apiFetch('/api/effects', { method: 'GET' });
@@ -1331,7 +1438,7 @@
       this.effectsSignature = nextSig;
       this.refreshAllNodes();
       this.onLayoutChange();
-      this.renderPanel();
+      this.renderPanel(false);
       return true;
     }
 
@@ -1645,13 +1752,19 @@
     }
 
     async beginCcCapture(effectId, param) {
+      this.cancelMidiCapture();
+      const epoch = this.captureEpoch;
       try {
         const snap = await apiFetch('/api/midi/last_cc', { method: 'GET' });
-        if (snap.ok) {
-          const d = parseJson(await snap.text()) || {};
-          this.lastCcSeq = toNumber(d.last_seq, 0);
-        }
-      } catch (_) {}
+        const text = await snap.text();
+        if (!snap.ok) throw new Error(`MIDI CC capture failed: ${snap.status} ${text.trim()}`);
+        const d = JSON.parse(text);
+        if (epoch !== this.captureEpoch) return false;
+        this.lastCcSeq = toNumber(d.last_seq, 0);
+      } catch (err) {
+        if (epoch === this.captureEpoch) this.setPanelStatus(String(err), 'warn');
+        return false;
+      }
 
       this.ccTarget = { effectId, param };
       if (this.ccPoll) {
@@ -1667,6 +1780,7 @@
       this.ccPoll = setInterval(() => {
         if (!this.ccUnsubscribe || !window.AudioxApi?.isConnected?.()) this.pollCcCapture();
       }, 220);
+      return true;
     }
 
     async pollCcCapture(pushedData) {
@@ -1679,14 +1793,16 @@
         return;
       }
 
+      const epoch = this.captureEpoch;
       try {
         let data = pushedData;
         if (data === undefined) {
           const res = await apiFetch('/api/midi/last_cc', { method: 'GET' });
           const txt = await res.text();
-          if (!res.ok) return;
-          data = parseJson(txt) || {};
+          if (!res.ok) throw new Error(`MIDI CC capture failed: ${res.status} ${txt.trim()}`);
+          data = JSON.parse(txt);
         }
+        if (epoch !== this.captureEpoch) return;
         if (!data.connected) return;
 
         const seq = toNumber(data.last_seq, 0);
@@ -1703,17 +1819,29 @@
           await this.setEffectCc(target.effectId, target.param, cc);
           this.setPanelStatus(`Mapped CC ${cc} to ${this.displayName(target.effectId)}: ${this.parameterName(target.effectId, target.param)}`, 'ok');
         }
-      } catch (_) {}
+      } catch (err) {
+        if (epoch === this.captureEpoch) {
+          this.cancelMidiCapture();
+          this.renderPanel();
+          this.setPanelStatus(String(err), 'warn');
+        }
+      }
     }
 
     async beginNoteCapture(effectId) {
+      this.cancelMidiCapture();
+      const epoch = this.captureEpoch;
       try {
         const snap = await apiFetch('/api/midi/last_note', { method: 'GET' });
-        if (snap.ok) {
-          const d = parseJson(await snap.text()) || {};
-          this.lastNoteSeq = toNumber(d.last_seq, 0);
-        }
-      } catch (_) {}
+        const text = await snap.text();
+        if (!snap.ok) throw new Error(`MIDI note capture failed: ${snap.status} ${text.trim()}`);
+        const d = JSON.parse(text);
+        if (epoch !== this.captureEpoch) return false;
+        this.lastNoteSeq = toNumber(d.last_seq, 0);
+      } catch (err) {
+        if (epoch === this.captureEpoch) this.setPanelStatus(String(err), 'warn');
+        return false;
+      }
 
       this.noteTarget = { effectId };
       if (this.notePoll) {
@@ -1730,6 +1858,7 @@
       this.notePoll = setInterval(() => {
         if (!this.noteUnsubscribe || !window.AudioxApi?.isConnected?.()) this.pollNoteCapture();
       }, 220);
+      return true;
     }
 
     async pollNoteCapture(pushedData) {
@@ -1742,14 +1871,16 @@
         return;
       }
 
+      const epoch = this.captureEpoch;
       try {
         let data = pushedData;
         if (data === undefined) {
           const res = await apiFetch('/api/midi/last_note', { method: 'GET' });
           const txt = await res.text();
-          if (!res.ok) return;
-          data = parseJson(txt) || {};
+          if (!res.ok) throw new Error(`MIDI note capture failed: ${res.status} ${txt.trim()}`);
+          data = JSON.parse(txt);
         }
+        if (epoch !== this.captureEpoch) return;
         if (!data.connected) return;
 
         const seq = toNumber(data.last_seq, 0);
@@ -1767,7 +1898,13 @@
           const isCut = this.effectsById.get(target.effectId)?.type === 'cut';
           this.setPanelStatus(`Mapped note ${note} to ${this.displayName(target.effectId)} ${isCut ? 'mute' : 'bypass'}`, 'ok');
         }
-      } catch (_) {}
+      } catch (err) {
+        if (epoch === this.captureEpoch) {
+          this.cancelMidiCapture();
+          this.renderPanel();
+          this.setPanelStatus(String(err), 'warn');
+        }
+      }
     }
 
     applyWidgets(node, fx) {
@@ -1782,59 +1919,17 @@
       const hasFx = !!fx;
       const type = String(fx?.type || 'gain');
       const enabled = toEnabled(fx?.enabled);
-      const params = fx?.params || {};
-      const midi = fx?.midi || {};
-      // 130 Advanced EQ sliders do not fit on a routing node; bands are edited on the Effects page.
-      const paramList = type === 'advanced_eq'
-        ? dynamicParamList(fx).filter(row => row.name === 'preamp_db' || row.name === 'bands')
-        : type === 'soundfont' ? visibleParamList(fx) : dynamicParamList(fx);
-
       node.widgets = [];
-      node.size = [340, hasFx ? Math.max(210, 150 + (paramList.length * 36)) : 130];
+      node.size = [260, Math.max(100, 60 + Math.max(node.inputs?.length || 0, node.outputs?.length || 0) * 20)];
       node.title = hasFx
         ? `${effectName(fx)}${type === 'cut' ? (enabled ? ' (muted)' : '') : (enabled ? '' : ' (bypassed)')}`
         : 'Effect (loading...)';
 
-      if (!hasFx) {
-        node.addWidget('button', 'Reload Effect State', null, async () => {
-          try {
-            await this.loadEffects();
-          } catch (err) {
-            this.setStatus(String(err), 'warn');
-          }
-        });
-        return;
-      }
-
-      for (const p of paramList) {
-        if (p.options) {
-          node.addWidget('combo', p.label, p.options[Math.round(toNumber(params[p.name], p.value))], (value) => {
-            this.queueParamUpdate(effectId, p.name, p.options.indexOf(value));
-          }, { values: p.options });
-        } else {
-          node.addWidget('slider', p.label, toNumber(params[p.name], p.value), (v) => {
-            this.queueParamUpdate(effectId, p.name, p.type === 'integer' ? Math.round(v) : v);
-          }, { min: p.min, max: p.max, step: p.step, precision: p.precision });
-        }
-      }
-      for (const text of Array.isArray(fx.text_controls) ? fx.text_controls : []) {
-        const key = `${fx.id}\n${text.name}`;
-        node.addWidget('text', text.label || text.name,
-          this.textValues.get(key) ?? String(text.default || ''),
-          value => {
-            this.textValues.set(key, String(value).slice(0, 255));
-            this.renderPanel();
-          });
-      }
-
-      node.addWidget('button', 'Edit effect and MIDI controls', null, () => {
-        const btn = document.querySelector('.tab-btn[data-tab="effects"]');
-        if (btn) {
-          btn.click();
-        }
+      node.addWidget('button', 'Open controls', null, () => {
+        if (this.effectsById.has(effectId)) return this.openEffect(effectId);
+        return this.loadEffects().then(() => this.openEffect(effectId))
+          .catch(err => this.setStatus(String(err), 'warn'));
       });
-
-      // Deletion is handled from the Effects page panel, not routing-node widgets.
     }
   }
 

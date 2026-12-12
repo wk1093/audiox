@@ -842,7 +842,7 @@ a { color: var(--accent); text-underline-offset: 3px; }
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.6);
 }
 
-.confirm-dialog::backdrop {
+.confirm-dialog::backdrop, .effect-dialog::backdrop {
   background: rgba(3, 12, 20, 0.78);
   backdrop-filter: blur(4px);
 }
@@ -882,10 +882,82 @@ a { color: var(--accent); text-underline-offset: 3px; }
 }
 
 .effects-map-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.fx-launcher { text-align: left; overflow-wrap: anywhere; }
+
+.effect-dialog {
+  width: 94vw;
+  height: 92dvh;
+  max-width: 1600px;
+  max-height: none;
+  padding: 0;
+  border: 1px solid var(--line-soft);
+  border-radius: 16px;
+  background: var(--panel-solid);
+  color: var(--text);
+  box-shadow: 0 24px 80px #0009;
+}
+
+.effect-dialog[open] { display: flex; flex-direction: column; }
+.effect-dialog-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding: 18px 24px;
+  border-bottom: 1px solid var(--line);
+}
+.effect-dialog-header .dialog-heading { margin-bottom: 4px; }
+.effect-dialog-header h2 { margin: 0; overflow-wrap: anywhere; }
+.effect-dialog-header > div { min-width: 0; }
+.effect-dialog-header > button { flex-shrink: 0; }
+.effect-dialog-body {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 20px 24px;
+}
+#effect-dialog-status { margin: 0; padding: 12px 24px; border-top: 1px solid var(--line); }
+.effect-dialog .fx-card { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 0; background: none; border: 0; }
+.effect-dialog .fx-card > * { grid-column: 1 / -1; }
+.effect-dialog .fx-card > .fx-parameter {
+  grid-column: auto;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr));
-  gap: 10px;
-  align-items: start;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-0);
+}
+.effect-dialog .fx-param-heading, .effect-dialog .fx-param-inputs { grid-column: 1; margin: 0; }
+.effect-dialog .fx-parameter > label, .effect-dialog .fx-parameter > input { grid-column: 1 / -1; }
+.effect-dialog .fx-parameter > .fx-map-row { grid-column: 2; grid-row: 1 / span 2; }
+.effect-dialog .fx-map-row { display: flex; flex-wrap: wrap; }
+.effect-dialog .fx-parameter .fx-map-meta { display: none; }
+.effect-dialog .fx-map-row button { padding: 7px 9px; font-size: 12px; }
+.effect-dialog .fx-enabled-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.effect-dialog .fx-enabled-row .fx-map-row { border: 0; background: none; padding: 0; }
+.effect-dialog .fx-advanced h3 { margin: 4px 0; font-size: 13px; }
+.effect-dialog .fx-plugin-frame { min-height: 55dvh; }
+#effect-dialog-custom-ui { margin-bottom: 16px; }
+
+@media (max-width: 1200px) {
+  .effect-dialog .fx-card { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 600px) {
+  .effect-dialog { width: 98vw; height: 96dvh; border-radius: 10px; }
+  .effect-dialog-header, .effect-dialog-body { padding: 14px; }
+  .effect-dialog .fx-card > .fx-parameter { grid-template-columns: minmax(0, 1fr); }
+  .effect-dialog .fx-parameter > .fx-map-row { grid-column: 1; grid-row: auto; }
+  #effect-dialog-status { padding: 10px 14px; }
 }
 
 .fx-card {

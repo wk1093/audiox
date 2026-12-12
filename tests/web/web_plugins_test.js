@@ -30,6 +30,9 @@ class Element {
   setAttribute(name, value) { this.attributes[name] = String(value); this[name] = value; }
   getAttribute(name) { return this.attributes[name]; }
   contains(target) { return this === target || this.children.some(child => child.contains?.(target)); }
+  focus() { this.focused = true; }
+  showModal() { this.open = true; }
+  close() { this.open = false; this.listeners.close?.(); }
 }
 
 function find(element, predicate) {
@@ -88,8 +91,11 @@ function fixture({ plugins: pluginRows = [], effects: effectRows = [] } = {}) {
   vm.runInContext(pluginsSource, context);
   vm.runInContext(effectsSource, context);
   const effects = window.AudioxEffects.createManager((...args) => notices.push(args));
-  const panel = new Element('div');
-  effects.mountPanel(panel, new Element('p'));
+  const panel = new Element('div'), editor = new Element('div'), customUi = new Element('div');
+  const launchers = new Element('div'), dialog = new Element('dialog');
+  panel.append(editor, customUi);
+  effects.mountPanel(launchers, new Element('p'));
+  effects.mountDialog(dialog, editor, new Element('h2'), new Element('p'), new Element('button'), customUi);
   let changed = 0;
   const plugins = window.AudioxPlugins.createManager({
     setStatus: (...args) => notices.push(args),
@@ -101,7 +107,11 @@ function fixture({ plugins: pluginRows = [], effects: effectRows = [] } = {}) {
   ui2.fileInput.files = [];
   plugins.mount(ui2);
   return {
-    effects, plugins, panel, ui: ui2, document, calls, notices, state, windowListeners,
+    effects, plugins, panel, launchers, dialog, ui: ui2, document, calls, notices, state, windowListeners,
+    open: async (id = state.effects[0]?.id) => {
+      await effects.loadEffects();
+      if (id && effects.openEffectId !== id) effects.openEffect(id);
+    },
     api: window.AudioxPlugins, changed: () => changed,
     dispatch: event => { for (const fn of windowListeners.message || []) fn(event); },
     flush: async () => { const pending = [...timers.values()]; timers.clear(); for (const fn of pending) await fn(); },
@@ -124,7 +134,7 @@ test('built-in looper has pedal buttons and MIDI mappings without plugin or inst
     param_meta: Object.keys(params).map(name => ({ name, label: name, min: 0,
       max: name.endsWith('_note') ? 127 : name === 'level' ? 2 : 1, default: params[name] })) };
   const f = fixture({ effects: [fx] });
-  await f.effects.loadEffects();
+  await f.open();
   assert.equal(f.effects.isPluginEffect(fx), false);
   assert.equal(f.effects.typeLabel(fx), 'Looper');
   assert.equal(find(f.panel, el => el.tagName === 'IFRAME'), undefined);
@@ -174,7 +184,7 @@ test('plugin names are consistent across panel and graph and custom names take p
   const f = fixture({ plugins: [{ ...catalogEntry, id: fx.type, name: 'Example Soft Clip' }],
     effects: [fx] });
   await f.plugins.load();
-  await f.effects.loadEffects();
+  await f.open();
   assert.equal(f.effects.displayName('fx_3'), 'Example Soft Clip 3');
   assert.ok(find(f.panel, el => el.textContent === 'Example Soft Clip 3'));
   const node = { properties: { thingId: 'fx_3' }, addWidget() {} };
@@ -198,7 +208,7 @@ test('plugin help and typed controls use metadata only; text controls never send
     ], text_controls: [{ name: 'note', label: 'Note', default: 'Preset note', description: 'UI only' }] };
   const f = fixture({ plugins: [catalogEntry], effects: [fx] });
   await f.plugins.load();
-  await f.effects.loadEffects();
+  await f.open();
   const help = findAll(f.panel, el => el.className === 'small fx-param-help');
   assert.deepEqual(help.map(el => el.textContent), ['Plugin-specific saturation.']);
   assert.ok(find(f.panel, el => el.tagName === 'LABEL' && el.textContent === 'Custom Drive (x)'));
@@ -219,9 +229,9 @@ test('plugin help and typed controls use metadata only; text controls never send
   const widgets = [];
   const node = { properties: { thingId: fx.id }, addWidget: (...args) => widgets.push(args) };
   f.effects.applyWidgets(node, fx);
-  assert.equal(widgets.filter(args => args[0] === 'text').length, 1);
-  assert.equal(widgets.find(args => args[0] === 'text')[2], 'New note');
-  assert.equal(widgets.filter(args => args[0] === 'combo').length, 2);
+  assert.equal(widgets.length, 1);
+  assert.equal(widgets[0][0], 'button');
+  assert.equal(widgets[0][1], 'Open controls');
 });
 
 test('catalog lists metadata as text and rejects unsafe IDs', async () => {
@@ -251,7 +261,7 @@ test('valid plugin parameter names matching JavaScript properties retain their l
       }],
     });
     await f.plugins.load();
-    await f.effects.loadEffects();
+    await f.open();
     assert.equal(f.effects.isPluginEffect(f.effects.effectsById.get('fx_3')), true);
     assert.match(f.effects.typeLabel(f.effects.effectsById.get('fx_3')), /Plugin: Tremolo/);
     const toggle = find(f.panel, el => el.textContent === 'Open custom UI');
@@ -287,7 +297,8 @@ test('install validates, confirms native code risk, PUTs binary, then reloads ca
   assert.equal(f.ui.fileInput.value, '');
   assert.equal(f.changed(), 1);
   assert.ok(f.calls.findLastIndex(c => c.url === '/api/plugins') > f.calls.indexOf(put));
-  assert.equal(find(f.panel, el => el.className === 'fx-card-head').textContent, 'Wobble');
+  assert.match(f.launchers.children[0].textContent, /Wobble/);
+  assert.equal(find(f.panel, el => el.className === 'fx-card-head'), undefined);
   assert.match(f.ui.statusEl.textContent, /Installed tremolo.axm/);
 
   f.ui.fileInput.value = 'kept.axm';
@@ -325,17 +336,19 @@ test('plugin effects render explicit statuses and errors without raw HTML', asyn
     { ...pluginFx, id: 'fx_4', plugin_status: 'unavailable', plugin_ui: false },
   ] });
   await f.plugins.load();
-  await f.effects.loadEffects();
+  await f.open();
   const statuses = findAll(f.panel, el => String(el.className).startsWith('small fx-plugin-status'));
-  assert.deepEqual(statuses.map(el => el.className.split(' ').at(-1)), ['fault', 'unavailable']);
+  assert.deepEqual(statuses.map(el => el.className.split(' ').at(-1)), ['fault']);
   assert.match(statuses[0].textContent, /Plugin fault/);
-  assert.match(statuses[1].textContent, /Plugin unavailable/);
   assert.equal(find(f.panel, el => el.className === 'small fx-plugin-error').textContent,
     'Plugin error: <img src=x onerror=alert(1)>');
-  assert.equal(findAll(f.panel, el => el.textContent === 'Plugin: Tremolo <b> 1.2.0').length, 2);
+  assert.equal(findAll(f.panel, el => el.textContent === 'Plugin: Tremolo <b> 1.2.0').length, 1);
   const toggle = find(f.panel, el => el.textContent === 'Open custom UI');
   assert.equal(toggle.disabled, true);
   assert.equal(findAll(f.panel, el => el.className === 'fx-plugin-ui').length, 1);
+  await f.open('fx_4');
+  assert.match(find(f.panel, el => el.className === 'small fx-plugin-status unavailable').textContent, /Plugin unavailable/);
+  assert.equal(findAll(f.panel, el => el.className === 'fx-plugin-ui').length, 0);
 });
 
 test('plugins report worker loading rather than readiness before execution is acknowledged', async () => {
@@ -343,7 +356,7 @@ test('plugins report worker loading rather than readiness before execution is ac
     { ...pluginFx, plugin_status: 'starting', plugin_ui: false },
   ] });
   await f.plugins.load();
-  await f.effects.loadEffects();
+  await f.open();
   const status = find(f.panel, el => el.className === 'small fx-plugin-status starting');
   assert.match(status.textContent, /loading in the audio worker/);
   assert.equal(findAll(f.panel, el => el.className === 'fx-plugin-ui').length, 0);
@@ -352,7 +365,7 @@ test('plugins report worker loading rather than readiness before execution is ac
 test('custom UI is opt-in, sandboxed, and bridges only validated parameter changes', async () => {
   const f = fixture({ plugins: [catalogEntry], effects: [pluginFx] });
   await f.plugins.load();
-  await f.effects.loadEffects();
+  await f.open();
   assert.equal(find(f.panel, el => el.tagName === 'IFRAME'), undefined);
   assert.match(find(f.panel, el => el.className === 'small fx-plugin-warning').textContent, /malicious/);
   const toggle = find(f.panel, el => el.textContent === 'Open custom UI');
@@ -391,29 +404,28 @@ test('custom UI is opt-in, sandboxed, and bridges only validated parameter chang
   assert.equal(iframe.contentWindow.posted.at(-1).data.params.level, 1.5);
 
   // A background poll after our own save must not rebuild the panel and reload the frame.
-  await f.effects.loadEffects();
+  await f.open();
   assert.equal(find(f.panel, el => el.tagName === 'IFRAME'), iframe);
 
-  // Re-rendering replaces the frame without duplicating listeners.
+  // Control rerenders retain the live frame and its isolated browsing context.
   f.state.effects = [{ ...pluginFx, name: 'Renamed', params: { level: 1.5 } }];
-  await f.effects.loadEffects();
+  await f.open();
   const replaced = findAll(f.panel, el => el.tagName === 'IFRAME');
   assert.equal(replaced.length, 1);
-  assert.notEqual(replaced[0], iframe);
-  assert.equal(iframe.parentNode, null);
+  assert.equal(replaced[0], iframe);
+  assert.equal(iframe.title, 'Custom UI for Renamed');
   assert.equal(f.windowListeners.message.length, 1);
-  f.dispatch({ source, origin: 'null', data: { type: 'audiox:set-param', param: 'level', value: 0.5 } });
-  await f.flush();
-  assert.equal(sets().length, 1);
-
   f.effects.closeCustomUis();
   assert.equal(findAll(f.panel, el => el.tagName === 'IFRAME').length, 0);
   assert.equal(f.windowListeners.message.length, 0);
   assert.equal(find(f.panel, el => el.textContent === 'Open custom UI').getAttribute('aria-expanded'), 'false');
+  f.dispatch({ source, origin: 'null', data: { type: 'audiox:set-param', param: 'level', value: 0.5 } });
+  await f.flush();
+  assert.equal(sets().length, 1);
 
   find(f.panel, el => el.textContent === 'Open custom UI').listeners.click();
   f.state.effects = [{ ...pluginFx, plugin_status: 'fault', params: { level: 1.5 } }];
-  await f.effects.loadEffects();
+  await f.open();
   assert.equal(findAll(f.panel, el => el.tagName === 'IFRAME').length, 0);
   assert.equal(f.windowListeners.message.length, 0);
 });
@@ -423,7 +435,7 @@ test('plugin parameters retain small values in updates and refresh signatures', 
     param_meta: [{ name: 'amount', label: 'Amount', min: 0.000001, max: 0.0001, default: 0.00001 }] };
   const f = fixture({ plugins: [catalogEntry], effects: [fx] });
   await f.plugins.load();
-  await f.effects.loadEffects();
+  await f.open();
   find(f.panel, el => el.textContent === 'Open custom UI').listeners.click();
   const frame = f.effects.frames.get('fx_3').iframe;
   f.state.roundToFloat = true;
@@ -433,11 +445,27 @@ test('plugin parameters retain small values in updates and refresh signatures', 
   assert.equal(Number(new URLSearchParams(call.body).get('value')), 0.00002);
   assert.notEqual(f.effects.buildEffectsSignature(), before);
   assert.equal(f.effects.effectsById.get('fx_3').params.amount, Number(Math.fround(0.00002).toPrecision(9)));
-  await f.effects.loadEffects();
+  await f.open();
   assert.equal(f.effects.frames.get('fx_3').iframe, frame, 'canonical float readback does not reload custom UI');
   f.state.effects = [{ ...fx, params: { amount: 0.00003 } }];
-  await f.effects.loadEffects();
+  await f.open();
   assert.equal(f.effects.effectsById.get('fx_3').params.amount, 0.00003);
+});
+
+test('effect modal close tears down plugin frames and rejects messages from their old windows', async () => {
+  const f = fixture({ plugins: [catalogEntry], effects: [pluginFx] });
+  await f.plugins.load();
+  await f.open();
+  find(f.panel, el => el.textContent === 'Open custom UI').listeners.click();
+  const frame = f.effects.frames.get('fx_3').iframe;
+  f.dialog.close();
+  assert.equal(f.effects.frames.size, 0);
+  assert.equal(frame.parentNode, null);
+  assert.equal(f.windowListeners.message.length, 0);
+  f.dispatch({ source: frame.contentWindow, origin: 'null',
+    data: { type: 'audiox:set-param', param: 'level', value: 0.5 } });
+  await f.flush();
+  assert.equal(f.calls.filter(call => call.url === '/api/effect/set').length, 0);
 });
 
 test('Effects page hosts the plugin manager and routing offers installed plugin templates', () => {

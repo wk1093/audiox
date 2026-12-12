@@ -4879,6 +4879,33 @@ static int handleRoutingReload(HttpServer *server,
 	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out, strlen(out));
 }
 
+static int handleRoutingCompileStatus(HttpServer *server, int cfd, const char *method) {
+	if (!server || !server->app || !server->app->audio || !method) return -1;
+	if (strcmp(method, "GET") != 0) return sendMethodNotAllowed(server, cfd);
+	auto &audio = *server->app->audio;
+	uint32_t generation;
+	{
+		std::lock_guard<std::mutex> lock(audio.routingGraphMutex);
+		generation = audio.routingGraph.generation;
+	}
+	const auto &compile = audio.nativeCompileStatus;
+	const uint32_t failed = compile.failedGeneration.load(std::memory_order_acquire);
+	const int error = compile.error.load(std::memory_order_relaxed);
+	const uint32_t ready = compile.readyGeneration.load(std::memory_order_acquire);
+	const uint32_t requested = compile.requestedGeneration.load(std::memory_order_acquire);
+	const char *state = generation && ready == generation ? "ready"
+		: generation && failed == generation ? "failed"
+		: generation && requested == generation ? "compiling" : "waiting";
+	const std::string message = strcmp(state, "failed") == 0
+		? std::string("DSP compilation failed: ") + strerror(error ? error : EIO) : "";
+	const std::string json = "{\"ok\":true,\"generation\":" + std::to_string(generation) +
+		",\"state\":\"" + state + "\",\"requestedGeneration\":" + std::to_string(requested) +
+		",\"readyGeneration\":" + std::to_string(ready) +
+		",\"failedGeneration\":" + std::to_string(failed) +
+		",\"error\":\"" + audiox::json::escape(message.c_str()) + "\"}\n";
+	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", json.c_str(), json.size());
+}
+
 static int handleRoutingThings(HttpServer *server,
 							   int cfd,
 							   const char *method,
@@ -7058,6 +7085,10 @@ int handleApiRequest(HttpServer *server,
 
 	if (strcmp(path, "/api/config/legacy") == 0) {
 		return handleLegacyConfig(server, cfd, method);
+	}
+
+	if (strcmp(path, "/api/routing/compile_status") == 0) {
+		return handleRoutingCompileStatus(server, cfd, method);
 	}
 
 	if (strcmp(path, HTTP_ROUTING_RELOAD_PATH) == 0) {

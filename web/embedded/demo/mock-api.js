@@ -568,15 +568,25 @@
   });
 
   // Routing
+  let routingGeneration = 7;
+  let compilationReadyAt = 0;
   on('GET', '/api/routing/things', () => reply({ ok: true, things: things() }));
   on('GET', '/api/rootfs/config/routing.txt', () => reply(S.routingText));
   on('PUT', '/api/rootfs/config/routing.txt', ({ body }) => { setRoutingText(body); return reply('ok\n'); });
   on('POST', '/api/routing/reload', () => {
+    routingGeneration++;
+    compilationReadyAt = Date.now() + 900;
     const { edges, skipped } = parsedEdges();
     const count = things().length;
     log('AUDIO', skipped ? 'warn' : 'info', `routing graph ready: ${count} things, ${edges.length} edges, ${skipped} skipped`);
-    return reply({ ok: true, generation: 7, topologyGeneration: 5, things: count, edges: edges.length,
+    return reply({ ok: true, generation: routingGeneration, topologyGeneration: 5, things: count, edges: edges.length,
       skippedEdges: skipped, status: skipped ? `${skipped} edge(s) reference missing things or channels` : 'ok' });
+  });
+  on('GET', '/api/routing/compile_status', () => {
+    const ready = Date.now() >= compilationReadyAt;
+    return reply({ ok: true, generation: routingGeneration, state: ready ? 'ready' : 'compiling',
+      requestedGeneration: routingGeneration, readyGeneration: ready ? routingGeneration : 0,
+      failedGeneration: 0, error: '' });
   });
   on('POST', '/api/routing/helper/create', () => {
     const ids = routingHelpers();

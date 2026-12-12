@@ -37,9 +37,9 @@ remains beside the editor.
 
 | Page | Use it for | Guide |
 | --- | --- | --- |
-| Routing | Connect audio channels, insert processing, and capture/recall setup scenes | [Routing](./routing), [Scenes](../scenes) |
+| Routing | Connect audio channels, open effect controls, compile saved routing, and capture/recall setup scenes | [Routing](./routing), [Scenes](../scenes) |
 | Bluetooth | Discover, pair, connect, disconnect, or forget audio devices | [Bluetooth](./bluetooth) |
-| Effects | Adjust effect parameters, MIDI controls, bypass mappings, and lights | [Effects](./effects) |
+| Effects | Manage plugins and open compact shortcuts to effect dialogs | [Effects](./effects) |
 | Volume | Monitor per-channel meters, set node gain, and assign MIDI knobs | [Volume](./volume) |
 | Soundboard | Upload, play, replace, order, and map short audio clips | [Soundboard](./soundboard) |
 | MIDI | Assign global actions, configure pitched sample playback, and set controller lights | [MIDI](./midi) |

@@ -20,8 +20,9 @@ unsafe directory contents produce an explicit error instead.
 On **Effects**, choose an `.axm` in **Plugins** and select **Install plugin**.
 The Routing **Add → plugin** menu then offers its stereo effect. Unnamed instances
 use the package's declared name and instance number; custom names override it.
-Parameters use the existing
-sliders, MIDI mappings, and Lua effect API, with stable `fx_N` instance IDs.
+Choose **Open controls** on the graph node for the effect's DOM dialog.
+Parameters use sliders, adjacent MIDI mappings, and the Lua effect API,
+with stable `fx_N` instance IDs.
 WebUI numeric parameter updates preserve native float precision; values are not
 quantized to four decimal places. Custom controls are optional and open only when
 explicitly requested.
@@ -30,7 +31,7 @@ Use **Reload** to recreate plugin instances. Plugin crashes and hangs affect the
 whole audio worker, not a per-plugin process. The supervisor restarts that worker
 with backoff and disables **all** plugins after consecutive failures, showing a
 warning. Disabled plugins dry-bypass while built-in processing remains available.
-Effect cards report worker loading, readiness, and compilation/creation errors;
+Effect dialogs report worker loading, readiness, and compilation/creation errors;
 metadata validation in the main program alone does not mean processing is ready.
 Remove every live and saved instance before **Remove**. Replacing an existing
 package requires removal first; changing already registered metadata also

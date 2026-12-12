@@ -179,13 +179,6 @@
 
     <section class="page" data-page="effects">
       <div class="effects-layout">
-        <section class="card">
-          <h2>Effects</h2>
-          <div id="effects-map-status" class="small" style="margin-top:8px;">
-            Adjust processing and MIDI assignments. Parameter changes save automatically; names require Save name. Add effects in Routing.
-          </div>
-        </section>
-        <div id="effects-map-grid" class="effects-map-grid"></div>
         <section class="card plugin-manager">
           <h2>Plugins</h2>
           <p class="small plugin-warning">Plugins are native code that runs inside the audio engine. A malicious or faulty plugin can disrupt audio, read or damage device data, and its custom UI can show misleading controls. Install only .axm packages from authors you trust.</p>
@@ -197,6 +190,13 @@
           <div id="plugin-status" class="small" role="status" aria-live="polite"></div>
           <div id="plugin-list" class="plugin-list"></div>
           <p class="small">Add installed plugins as effects from the Routing menu. Reload restarts a faulted plugin from its installed package.</p>
+        </section>
+        <section class="card">
+          <h2>Effect controls</h2>
+          <p id="effects-map-status" class="small" role="status">
+            Add effects in Routing, then use Open controls on a node. These shortcuts open the same control panel.
+          </p>
+          <div id="effects-map-grid" class="effects-map-grid"></div>
         </section>
       </div>
     </section>
@@ -830,6 +830,21 @@ end)
       <button id="confirm-accept" class="warn">Continue</button>
     </div>
   </dialog>
+  <dialog id="effect-dialog" class="effect-dialog" aria-labelledby="effect-dialog-title" aria-describedby="effect-dialog-status">
+    <header class="effect-dialog-header">
+      <div>
+        <div class="dialog-heading">Effect controls</div>
+        <h2 id="effect-dialog-title">Effect</h2>
+      </div>
+      <button id="effect-dialog-close" class="flat" aria-label="Close effect controls" autofocus>Close</button>
+    </header>
+    <div class="effect-dialog-body">
+      <div id="effect-dialog-custom-ui" hidden></div>
+      <div id="effect-dialog-body"></div>
+    </div>
+    <p id="effect-dialog-status" class="small" role="status" aria-live="polite">Parameter changes save automatically; names require Save name. MIDI Learn is beside each control.</p>
+  </dialog>
+
   <dialog id="loading-dialog" class="confirm-dialog loading-dialog" aria-labelledby="loading-title" aria-describedby="loading-message">
     <div class="loading-spinner" aria-hidden="true"></div>
     <h2 id="loading-title">Working</h2>

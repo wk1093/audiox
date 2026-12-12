@@ -64,6 +64,7 @@ unsigned compileTimeoutMs(const Schedule &schedule, bool coldCompile) {
 
 NativeGraph::NativeGraph(const char *compiler, const char *bitcode) : compiler_(compiler), bitcode_(bitcode) {
     if (sem_init(&wake_, 0, 0)) {
+        startupError_ = errno;
         std::fprintf(stderr, "[GRAPH] [ERR] compiler wakeup: %s; built-in DSP muted\n", std::strerror(errno));
         return;
     }
@@ -71,6 +72,7 @@ NativeGraph::NativeGraph(const char *compiler, const char *bitcode) : compiler_(
     running_.store(true);
     const int result = pthread_create(&thread_, nullptr, threadMain, this);
     if (result) {
+        startupError_ = result;
         running_.store(false);
         std::fprintf(stderr, "[GRAPH] [ERR] compiler thread: %s; built-in DSP muted\n",
                      std::strerror(result));
@@ -92,17 +94,30 @@ void NativeGraph::clear(Program &program) {
     program = {};
 }
 void NativeGraph::request(const Schedule &schedule) {
+    status_.requestedGeneration.store(schedule.generation, std::memory_order_release);
+    if (!running_.load(std::memory_order_acquire)) {
+        fail(schedule.generation, startupError_ ? startupError_ : ECANCELED);
+        return;
+    }
     requests_[requestBack_] = schedule;
     const unsigned previous = requestMiddle_.exchange(requestBack_ | 4U, std::memory_order_acq_rel);
     requestBack_ = previous & 3U;
-    if (!(previous & 4U) && wakeInitialized_ && sem_post(&wake_))
+    if (!(previous & 4U) && wakeInitialized_ && sem_post(&wake_)) {
+        fail(schedule.generation, errno);
         std::fprintf(stderr, "[GRAPH] [ERR] wake compiler: %s\n", std::strerror(errno));
+    }
+}
+void NativeGraph::fail(uint32_t generation, int error) {
+    status_.error.store(error ? error : EIO, std::memory_order_relaxed);
+    status_.failedGeneration.store(generation, std::memory_order_release);
 }
 bool NativeGraph::ready(uint32_t generation) {
     if (programMiddle_.load(std::memory_order_acquire) & 4U)
         programFront_ = programMiddle_.exchange(programFront_, std::memory_order_acq_rel) & 3U;
     const auto &program = programs_[programFront_];
-    return program.memory && program.generation == generation;
+    const bool available = program.memory && program.generation == generation;
+    if (available) status_.readyGeneration.store(generation, std::memory_order_release);
+    return available;
 }
 bool NativeGraph::execute(uint32_t generation, void *context, Callback route, Callback node,
                          void (*activate)(const audiox::effects::DspTable *)) {
@@ -154,6 +169,7 @@ void *NativeGraph::threadMain(void *opaque) {
 void NativeGraph::compile(const Schedule &schedule) {
     const auto started = Clock::now();
     if (!schedule.generation || schedule.count > kMaxOperations) {
+        fail(schedule.generation, EINVAL);
         std::fprintf(stderr, "[GRAPH] [ERR] invalid schedule; built-in DSP muted\n");
         return;
     }
@@ -163,6 +179,7 @@ void NativeGraph::compile(const Schedule &schedule) {
                 schedule.generation, schedule.count, timeoutMs);
     int sockets[2];
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets)) {
+        fail(schedule.generation, errno);
         std::fprintf(stderr, "[GRAPH] [ERR] compiler socket: %s\n", std::strerror(errno));
         return;
     }
@@ -171,6 +188,7 @@ void NativeGraph::compile(const Schedule &schedule) {
             const int moved = fcntl(socket, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
             if (moved < 0) {
                 const int error = errno;
+                fail(schedule.generation, error);
                 close(sockets[0]);
                 close(sockets[1]);
                 std::fprintf(stderr, "[GRAPH] [ERR] compiler descriptors: %s\n", std::strerror(error));
@@ -293,6 +311,7 @@ void NativeGraph::compile(const Schedule &schedule) {
                     std::fprintf(stderr, "[GRAPH] [ERR] reap compiler: %s\n", std::strerror(errno));
             }
             if (!ok) {
+                fail(schedule.generation, error);
                 clear(candidate);
                 std::fprintf(stderr, "[GRAPH] [ERR] compile generation %u: %s; built-in DSP muted\n",
                              schedule.generation, std::strerror(error));
@@ -313,6 +332,7 @@ void NativeGraph::compile(const Schedule &schedule) {
         close(sockets[1]);
     }
     close(sockets[0]);
+    fail(schedule.generation, result);
     std::fprintf(stderr, "[GRAPH] [ERR] launch compiler: %s; built-in DSP muted\n",
                  std::strerror(result));
 }

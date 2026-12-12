@@ -25,10 +25,12 @@ namespace audiox::effects {
 const char *effectTypeToString(uint8_t) { return "gain"; }
 }
 
-static std::string request(HttpServer &server, const char *method, const char *body = nullptr) {
+static std::string request(HttpServer &server, const char *method, const char *body = nullptr,
+                           bool compilation = false) {
     int sockets[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
-    assert(handleAudioWorker(&server, sockets[0], method, body, body ? strlen(body) : 0) == 0);
+    assert((compilation ? handleRoutingCompileStatus(&server, sockets[0], method)
+                        : handleAudioWorker(&server, sockets[0], method, body, body ? strlen(body) : 0)) == 0);
     assert(shutdown(sockets[0], SHUT_WR) == 0);
     std::string response;
     char buffer[2048];
@@ -46,6 +48,21 @@ int main(int argc, char **argv) {
     assert(request(http, "GET").find("503 Service Unavailable") != std::string::npos);
     auto audio = std::make_unique<AudioContext>(&app);
     app.audio = audio.get();
+    audio->routingGraph.generation = 24;
+    assert(request(http, "POST", nullptr, true).find("405 Method Not Allowed") != std::string::npos);
+    assert(request(http, "GET", nullptr, true).find("\"state\":\"waiting\"") != std::string::npos);
+    audio->nativeCompileStatus.requestedGeneration.store(24);
+    audio->nativeCompileStatus.readyGeneration.store(23);
+    assert(request(http, "GET", nullptr, true).find("\"state\":\"compiling\"") != std::string::npos);
+    audio->nativeCompileStatus.error.store(ENOENT);
+    audio->nativeCompileStatus.failedGeneration.store(24);
+    const auto failed = request(http, "GET", nullptr, true);
+    assert(failed.find("\"state\":\"failed\"") != std::string::npos);
+    assert(failed.find("DSP compilation failed:") != std::string::npos);
+    audio->nativeCompileStatus.readyGeneration.store(24);
+    assert(request(http, "GET", nullptr, true).find("\"state\":\"ready\"") != std::string::npos);
+    audio->routingGraph.generation = 25;
+    assert(request(http, "GET", nullptr, true).find("\"state\":\"waiting\"") != std::string::npos);
     assert(request(http, "GET").find("\"running\":false") != std::string::npos);
     assert(request(http, "PUT").find("405 Method Not Allowed") != std::string::npos);
     assert(request(http, "POST", "enable_plugins=2").find("400 Bad Request") != std::string::npos);

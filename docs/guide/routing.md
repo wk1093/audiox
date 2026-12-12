@@ -26,10 +26,18 @@ restored when AudioX restarts.
    Single-channel nodes use **Mono**; odd-channel sides use individual channels.
    Internal file channels remain zero-based.
 4. To remove a connection, click near its wire. Device nodes cannot be
-   deleted. Remove effects from **Effects**; remove a routing helper or a
+   deleted. Remove effects from their **Open controls** dialog; remove a routing helper or a
    Split/Merge Channels node from its node menu.
-5. Choose **Save Routing**. AudioX writes the connections and reloads the graph;
-   the new routing is live without a reboot.
+5. Choose **Save Routing**. A loading dialog shows saving, graph reload, and DSP
+   compilation. It stays open until the audio worker adopts the saved generation;
+   the new routing is live without a reboot. Compilation has no percentage
+   estimate, and enabled built-in effects may be muted while it finishes.
+
+Compilation errors, changed generations, and timeouts are reported explicitly.
+The wire draft stays marked unsaved if readiness cannot be confirmed, even
+though the routing file may already have been written. Check the device logs,
+fix the cause, and save again. `/api/routing/compile_status` exposes the current
+generation, requested/ready/failed generations, state, and compiler error.
 
 Use **Undo** / **Redo** (Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z, or Ctrl+Y) to reverse
 wire edits before saving. The toolbar indicates whether the current wires

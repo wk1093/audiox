@@ -496,7 +496,7 @@ window.deleteEffectThing = deleteEffectThing;
 window.loadRoutingFile = loadRoutingFile;
 window.loadRoutingThingsWithOptions = loadRoutingThingsWithOptions;
 
-async function reloadRoutingFast(successMessage = null) {
+async function reloadRoutingFast(successMessage = null, { waitForCompile = false } = {}) {
   try {
     const res = await apiFetch('/api/routing/reload', { method: 'POST' });
     const txt = await res.text();
@@ -505,6 +505,7 @@ async function reloadRoutingFast(successMessage = null) {
       return false;
     }
     const graph = JSON.parse(txt);
+    if (waitForCompile) await waitForRoutingCompilation(graph.generation);
     if (Number(graph.skippedEdges) > 0) {
       setStatus(`routing loaded with warnings: ${graph.status}`, 'warn');
     } else if (successMessage) {
@@ -517,6 +518,37 @@ async function reloadRoutingFast(successMessage = null) {
   }
 }
 
+async function waitForRoutingCompilation(generation) {
+  if (!Number.isInteger(generation) || generation <= 0) {
+    throw new Error('Routing reload did not return a valid DSP generation.');
+  }
+  const deadline = Date.now() + 210000;
+  AudioxUI.taskProgress('Waiting for the audio worker to start compilation...');
+  while (Date.now() < deadline) {
+    const response = await apiFetch('/api/routing/compile_status', { method: 'GET', cache: 'no-store' });
+    const text = await response.text();
+    if (!response.ok) throw new Error(`Could not check DSP compilation: ${response.status} ${text.trim()}`);
+    const status = JSON.parse(text);
+    if (status.ok !== true || !['waiting', 'compiling', 'ready', 'failed'].includes(status.state)) {
+      throw new Error('Invalid DSP compilation status. Refresh the page and try again.');
+    }
+    if (status.generation !== generation) {
+      throw new Error('Routing changed while compiling. Load active routing before saving again.');
+    }
+    if (status.state === 'failed') throw new Error(status.error || 'DSP compilation failed. Check the device logs.');
+    if (status.state === 'ready') {
+      if (status.readyGeneration !== generation) throw new Error('DSP readiness does not match the saved routing.');
+      AudioxUI.taskProgress('DSP ready. Routing is active.');
+      return;
+    }
+    AudioxUI.taskProgress(status.state === 'compiling'
+      ? 'Compiling DSP. Audio may be muted until the new graph is ready...'
+      : 'Waiting for the audio worker to start compilation...');
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  throw new Error('Timed out waiting for DSP compilation. Routing was written, but readiness could not be confirmed. Check the device logs and try again.');
+}
+
 async function saveRouting() {
   if (state.sceneRoutingConflict) {
     setStatus('A scene changed the live setup. Download your wire draft, then load active routing before saving.', 'warn');
@@ -524,25 +556,29 @@ async function saveRouting() {
   }
   setStatus('saving routing...');
   try {
-    const savedEdges = [...state.edges, ...state.dormantEdges].map((edge) => ({ ...edge }));
-    const res = await apiFetch(routingPath, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'text/plain' },
-      body: formatRoutingText(),
+    return await AudioxUI.runTask('Applying routing', async () => {
+      AudioxUI.taskProgress('Saving routing...');
+      const savedEdges = [...state.edges, ...state.dormantEdges].map((edge) => ({ ...edge }));
+      const res = await apiFetch(routingPath, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'text/plain' },
+        body: formatRoutingText(),
+      });
+      const txt = await res.text();
+      if (!res.ok) {
+        setStatus(`routing save failed: ${res.status} ${txt.trim()}`, 'warn');
+        return false;
+      }
+
+      AudioxUI.taskProgress('Reloading the audio graph...');
+      const reloaded = await reloadRoutingFast('routing saved and reloaded — DSP ready', { waitForCompile: true });
+      if (!reloaded) {
+        return false;
+      }
+
+      routingHistory.saved(savedEdges);
+      return true;
     });
-    const txt = await res.text();
-    if (!res.ok) {
-      setStatus(`routing save failed: ${res.status} ${txt.trim()}`, 'warn');
-      return false;
-    }
-
-    const reloaded = await reloadRoutingFast('routing saved and reloaded');
-    if (!reloaded) {
-      return false;
-    }
-
-    routingHistory.saved(savedEdges);
-    return true;
   } catch (err) {
     setStatus(`routing save error: ${err}`, 'warn');
     return false;

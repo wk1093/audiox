@@ -6,9 +6,13 @@ description: Create AudioX audio effects, tune their parameters, and map MIDI co
 # Effects
 
 AudioX effects are processing nodes in the Routing graph. Add one from the
-graph's Add menu, connect its input and output channels, then use the controls
-on the effect node to adjust its sound. Open **Effects** to enable or bypass
-effects, assign MIDI controls, set LED values, or delete an effect.
+graph's Add menu, connect its input and output channels, then choose **Open
+controls** on the node. Its mostly fullscreen DOM dialog holds all sound,
+bypass, MIDI, lighting, naming, and deletion controls. Close it with **Close**
+or Escape; keyboard focus returns to where you opened it.
+
+The **Effects** page primarily manages plugins. Its compact effect shortcuts
+open the same dialog, rather than displaying every effect's controls at once.
 
 WebUI effect changes take effect as you make them and are written to AudioX's
 persistent effect configuration. Lua effect changes are runtime-only.
@@ -17,7 +21,7 @@ There is no separate Save button for parameter changes.
 ## Names and precise controls
 
 Effects start with readable names such as **Reverb 3** or **Noise Gate 4**.
-On **Effects**, enter a name such as **Mic Reverb** and choose **Save name**.
+In the effect dialog, enter a name such as **Mic Reverb** and choose **Save name**.
 The name is saved across restarts and appears in Routing,
 Volume, and effect notifications. Clear the name and save to restore the
 automatic name. Names allow 63 UTF-8 bytes and cannot contain control characters.
@@ -32,9 +36,10 @@ that parameter's factory default and saves it. Gain values use multipliers:
 `1x` is unchanged. Mix values remain fractions from 0 to 1, not percentages.
 The pitch noise-floor control retains four decimal places for fine adjustment.
 
-Expand **MIDI controls and pad lighting** only when assigning hardware controls.
-MIDI and advanced sections retain their expanded state while Effects refreshes.
-**Advanced and delete** holds the stable `fx_N` scripting/routing ID and Delete.
+**MIDI Learn** and the current CC assignment sit beside each parameter.
+Note learning sits beside enable/bypass. Only **Pad lighting** is collapsed;
+its expanded state survives control refreshes. **Effect settings** holds
+the stable `fx_N` scripting/routing ID and Delete.
 Renaming never changes IDs, script references, audio parameters, or connections.
 The Volume card's **Advanced** disclosure also shows its scripting/routing ID.
 
@@ -44,20 +49,21 @@ The Volume card's **Advanced** disclosure also shows its scripting/routing ID.
 2. Connect the incoming route to the effect's input channel and the outgoing
    route from its matching output channel. Effects preserve channel positions;
    connect channel 0 to channel 0, channel 1 to channel 1, and so on.
-3. Adjust the parameter sliders displayed on the effect node. Changes are
+3. Choose the node's single **Open controls** button and adjust parameters in
+   its dialog. Changes are
    applied after a short debounce and saved automatically.
-4. On **Effects**, use **Bypass**/**Enable** for ordinary effects. A Mute (Cut) node
-   uses **Mute**/**Unmute** instead. Tune parameters here as well; expand the
-   MIDI or advanced sections for mapping, lighting, and deletion.
+4. Use **Bypass**/**Enable** for ordinary effects. A Mute (Cut) node
+   uses **Mute**/**Unmute** instead. MIDI learning is alongside its control;
+   expand **Pad lighting** for colors, or use **Effect settings** for deletion.
 
-Deleting an effect from the Effects page removes its saved effect state and its
+Deleting an effect from its dialog removes its saved effect state and its
 node from Routing. Check the graph and save the route changes you intend to
 keep.
 
 ## SoundFont synth
 
 Add **SoundFont Synth** from Routing's built-in effects menu, connect its stereo
-outputs, and open its card on **Effects**. Upload an `.sf2` file, select the
+outputs, and choose **Open controls**. Upload an `.sf2` file, select the
 SoundFont and named preset, then choose **Load SoundFont**. Filenames may contain
 ASCII letters, digits, spaces, dots, underscores and hyphens, with fewer than
 160 bytes; leading dots are not allowed. Uploads are limited to 64 MiB per file
@@ -69,7 +75,7 @@ No bank is bundled; use SoundFonts you have permission to use. Compressed SF3
 files are not supported. Samples are loaded into RAM outside the audio thread,
 and instances using the same font share its sample data.
 
-Select the synth as the keyboard instrument, use **Always** MIDI hook mode, or
+Select the synth as the keyboard instrument, use **Always Follow** MIDI hook mode, or
 link a MIDI soundboard clip as with the other built-in synths. It supports
 16 MIDI channels, velocity, sustain, pitch bend, bank/program changes,
 all-notes-off and non-12 EDO playback, with up to 64 sample voices per instance.
@@ -88,7 +94,9 @@ Copy the banks separately when moving a setup.
 The **Plugins** card installs `.axm` packages, lists their metadata, reloads
 faulted workers, and removes unused packages. Installed plugins appear in the
 Routing Add menu and use normal parameter sliders, MIDI mappings, and Lua calls.
-Optional **Open custom UI** controls run in an isolated iframe.
+Optional **Open custom UI** controls run in an isolated iframe inside the effect
+dialog. The frame stays mounted during parameter updates and control refreshes,
+and is destroyed when you close the dialog or switch effects.
 
 Native DSP runs in a sandboxed worker, adding one block (about 2.67 ms at
 48 kHz/128 frames) per enabled plugin instance. A late block uses delayed dry
@@ -290,21 +298,22 @@ operation still require testing with the connected hardware.
 
 ## MIDI controls and effect LEDs
 
-Connect the MIDI controller you want to use, then open **Effects**:
-Expand the effect's **MIDI controls and pad lighting** section.
+Connect the MIDI controller you want to use, then open the effect's dialog
+from Routing or the compact shortcuts on **Effects**.
 
-- In a parameter row, choose **Map** and move the desired controller. AudioX
+- Beside a parameter, choose **MIDI Learn** and move the desired controller. AudioX
   captures the next incoming CC number and maps it to that parameter. The CC's
   0–127 value spans the parameter's full range; for example, CC 0 selects the
   minimum and CC 127 the maximum.
 - Choose **Clear** in that row to remove its current CC mapping.
-- In **Bypass Toggle** (or **Mute Toggle** for Cut), choose **Map** and press a
+- Beside **Bypass Toggle** (or **Mute Toggle** for Cut), choose **MIDI Learn** and press a
   MIDI note. **Clear** removes that note mapping.
-- Set the two LED velocity values (0–127) for the enabled and bypassed states,
+- Expand **Pad lighting** and set the two LED velocity values (0–127) for the enabled and bypassed states,
   then choose **Save**. For Cut, the labels are muted and passing. **Default**
   returns the effect to the global LED values.
 
-Mappings are selected by MIDI CC or note number; the Effects page does not
+Closing the dialog cancels pending MIDI learning, but already queued parameter
+changes still save. Mappings are selected by MIDI CC or note number; the dialog does not
 offer a per-channel filter. As with other MIDI features, use the currently
 selected controller. Mapping and LED edits are persisted as you apply them.
 See [MIDI](./midi.md) for controller setup and

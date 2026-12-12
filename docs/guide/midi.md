@@ -132,7 +132,7 @@ Built-in synthesizers (**Harp Synth** and **Piano Synth (WIP)**) and MIDI-capabl
 `.axm` plugins (`midi=1`) can hook into the same configured **Keyboard Channel**
 as the sampler:
 
-- On **Effects**, any MIDI-capable effect exposes **Keyboard MIDI** (`Instrument (Toggle)`, `Always Follow`, or `Off`).
+- In its **Open controls** dialog, any MIDI-capable effect exposes **Keyboard MIDI** (`Instrument (Toggle)`, `Always Follow`, or `Off`).
 - In **Instrument (Toggle)** mode (the default for synths), mapping a pad under **Instrument Toggle** lets you switch the keyboard channel to that synth with one button press, disabling any previously active synth. Pressing that synth's pad again or pressing **Sampler Toggle** disables all synths and switches the keyboard back to the soundboard sampler.
 - In **Always Follow** mode, an effect receives keyboard-channel MIDI alongside
   the active instrument/sampler, preserving Normal mode's existing behavior.
@@ -153,7 +153,7 @@ mappings. If its old package is installed, it can be removed from Plugins.
 
 The default MIDI notes are **60** (record/play/overdub), **61** (stop), and
 **62** (clear), on any channel. Change **Pedal MIDI Note**, **Stop MIDI Note**,
-and **Clear MIDI Note** on the effect card to match your controller. Each press
+and **Clear MIDI Note** in the effect dialog to match your controller. Each press
 must be followed by note-off (or note-on with velocity zero). Alternatively, use
 the effect parameter **MIDI Learn** controls to map momentary CCs to **Record /
 Play / Overdub**, **Stop**, and **Clear**: send 127 on press and 0 on release.
@@ -164,7 +164,7 @@ overdub, and again to return to playback. Stop preserves the recording; pressing
 the pedal resumes it from the start. Clear erases it. Each instance records up
 to **60 seconds**, then automatically plays; live input stays audible throughout.
 Overdub Feedback controls retained audio, and Loop Level controls playback.
-The effect card provides the same three buttons, without a plugin iframe. Loops are held in memory, not
+The effect dialog provides the same three buttons, without a plugin iframe. Loops are held in memory, not
 saved in scenes or across reload/restart; disabling or resetting an effect can
 clear its history. Recording uses about 22 MiB per stereo instance at 48 kHz.
 

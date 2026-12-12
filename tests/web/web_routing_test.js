@@ -506,27 +506,101 @@ test('saving routing preserves capacity warnings instead of overwriting them wit
   const source = require('./support/app-source.js').appSource();
   const notices = [];
   const unsaved = [];
-  let graph = { ok: true, skippedEdges: 16, status: 'routing helper capacity: 128 active paths, 16 skipped path(s)' };
+  let graph = { ok: true, generation: 7, skippedEdges: 16, status: 'routing helper capacity: 128 active paths, 16 skipped path(s)' };
   const context = apiContext({
     routingPath: '/routing.txt',
     state: { edges: [], dormantEdges: [] },
     routingHistory: { saved: () => unsaved.push(['routing', false]) },
     formatRoutingText: () => 'saved wires',
     setStatus: (...args) => notices.push(args),
-    AudioxUI: { setUnsaved: (...args) => unsaved.push(args) },
-    fetch: async url => ({ ok: true, text: async () => url === '/routing.txt' ? '' : JSON.stringify(graph) }),
+    AudioxUI: { runTask: async (_, action) => action(), taskProgress() {},
+      setUnsaved: (...args) => unsaved.push(args) },
+    fetch: async url => ({ ok: true, text: async () => url === '/routing.txt' ? ''
+      : JSON.stringify(url === '/api/routing/compile_status'
+        ? { ok: true, generation: graph.generation, readyGeneration: graph.generation, state: 'ready' } : graph) }),
   });
   vm.runInContext(source.slice(source.indexOf('async function reloadRoutingFast('),
     source.indexOf('async function loadVersion(')), context);
   assert.equal(await context.saveRouting(), true);
   assert.deepEqual(notices.at(-1), [`routing loaded with warnings: ${graph.status}`, 'warn']);
   assert.deepEqual(unsaved.at(-1), ['routing', false]);
-  graph = { ok: true, skippedEdges: 0 };
+  graph = { ok: true, generation: 8, skippedEdges: 0 };
   assert.equal(await context.saveRouting(), true);
-  assert.deepEqual(notices.at(-1), ['routing saved and reloaded', 'ok']);
+  assert.deepEqual(notices.at(-1), ['routing saved and reloaded — DSP ready', 'ok']);
   context.fetch = async () => ({ ok: true, text: async () => 'invalid JSON' });
   assert.equal(await context.reloadRoutingFast(), false);
   assert.match(notices.at(-1)[0], /routing reload error/);
+});
+
+function compilationFixture(statuses, tick = 250) {
+  const source = require('./support/app-source.js').appSource();
+  const events = [], notices = [], progress = [];
+  let clock = 0, checks = 0, busy = false, saveClick;
+  const context = apiContext({
+    routingPath: '/routing.txt', state: { edges: [{ src: 'mic', dst: 'fx' }], dormantEdges: [] },
+    formatRoutingText: () => 'saved wires',
+    routingHistory: { saved: edges => events.push(['saved', edges]) },
+    setStatus: (...args) => notices.push(args),
+    Date: { now: () => clock },
+    setTimeout: fn => { clock += tick; fn(); },
+    AudioxUI: {
+      taskProgress: text => progress.push(text),
+      runTask: async (_, action) => {
+        if (busy) throw new Error('Another device action is already running.');
+        busy = true;
+        events.push('open');
+        try { return await action(); } finally { busy = false; events.push('close'); }
+      },
+    },
+    fetch: async url => {
+      let body = '';
+      if (url === '/api/routing/reload') body = JSON.stringify({ ok: true, generation: 4 });
+      if (url === '/api/routing/compile_status') {
+        assert.notEqual(events.at(-1), 'close');
+        body = JSON.stringify({ ok: true, generation: 4, ...statuses[Math.min(checks++, statuses.length - 1)] });
+      }
+      return { ok: true, text: async () => body };
+    },
+  });
+  vm.runInContext(source.slice(source.indexOf('async function reloadRoutingFast('),
+    source.indexOf('async function loadVersion(')), context);
+  context.document = { getElementById: () => ({ addEventListener: (_, callback) => { saveClick = callback; } }) };
+  context.runLoadingTask = (title, action) => context.AudioxUI.runTask(title, action);
+  vm.runInContext(source.split('\n').find(line => line.startsWith("document.getElementById('btn-route-save')")), context);
+  return { context, events, notices, progress, saveClick: () => saveClick(), checks: () => checks };
+}
+
+test('routing save waits for the exact DSP generation before clearing dirty state and closing its modal', async () => {
+  const f = compilationFixture([{ state: 'waiting' }, { state: 'compiling' }, { state: 'ready', readyGeneration: 4 }]);
+  assert.equal(await f.saveClick(), true);
+  assert.equal(f.checks(), 3);
+  assert.equal(f.events[0], 'open');
+  assert.equal(f.events[1][0], 'saved');
+  assert.equal(f.events[2], 'close');
+  assert.ok(f.progress.some(text => /Saving routing/.test(text)));
+  assert.ok(f.progress.some(text => /Compiling DSP/.test(text)));
+  assert.ok(f.progress.some(text => /DSP ready/.test(text)));
+});
+
+test('compile failure or changed/stale generations close the loading modal without marking routing saved', async () => {
+  for (const [status, error] of [
+    [{ state: 'failed', error: 'Compiler unavailable' }, /Compiler unavailable/],
+    [{ state: 'ready', readyGeneration: 3 }, /readiness does not match/],
+    [{ generation: 5, state: 'compiling' }, /Routing changed while compiling/],
+  ]) {
+    const f = compilationFixture([status]);
+    assert.equal(await f.context.saveRouting(), false);
+    assert.deepEqual(f.events, ['open', 'close']);
+    assert.match(f.notices.at(-1)[0], error);
+  }
+});
+
+test('compilation timeout is explicit and retains the unsaved wire draft', async () => {
+  const f = compilationFixture([{ state: 'compiling' }], 210000);
+  assert.equal(await f.context.saveRouting(), false);
+  assert.equal(f.checks(), 1);
+  assert.deepEqual(f.events, ['open', 'close']);
+  assert.match(f.notices.at(-1)[0], /Timed out waiting for DSP compilation.*Routing was written/);
 });
 
 const stereoThings = [

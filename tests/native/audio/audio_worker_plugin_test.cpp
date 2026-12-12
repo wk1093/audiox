@@ -110,6 +110,9 @@ int main(int argc, char **argv) {
                    std::fabs(ctx->nodeChannelLevels[2][0].load() - expected * 0.5f) < 0.005f;
         };
         until([&] { return levelIs(0.09375f); }, service);
+        assert(ctx->nativeCompileStatus.requestedGeneration.load() == 1);
+        assert(ctx->nativeCompileStatus.readyGeneration.load() == 1);
+        assert(ctx->nativeCompileStatus.failedGeneration.load() != 1);
         const auto initialStatus = supervisor.statusJson();
         {
             std::lock_guard<std::mutex> lock(ctx->effectsMutex);

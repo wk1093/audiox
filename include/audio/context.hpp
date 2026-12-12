@@ -21,6 +21,7 @@
 #include "audio/gadget_volume.hpp"
 #include "audio/bluetooth_stream.hpp"
 #include "audio/device_health.hpp"
+#include "audio/graph_native.hpp"
 #include <vector>
 
 #define AUDIO_GRAPH_MAX_THINGS 64
@@ -201,6 +202,7 @@ struct AudioContext {
     std::atomic<int> processingThreadRun;
     std::atomic<uint64_t> processingProgressAtMs{0};
     std::atomic<uint32_t> processingGraphGeneration{0};
+    audiox::graph::CompileStatus nativeCompileStatus;
     AudioWorkerSupervisor *workerSupervisor{nullptr};
     bool workerProcess{false};
     mutable std::mutex workerStateMutex;

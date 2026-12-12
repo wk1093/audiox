@@ -226,6 +226,10 @@ struct AudioWorkerSupervisor::State {
             context.deviceHealth.publish(data.devices);
             lastDevices = data.devices;
             context.processingGraphGeneration.store(data.graphGeneration, std::memory_order_release);
+            context.nativeCompileStatus.requestedGeneration.store(data.compileRequested, std::memory_order_release);
+            context.nativeCompileStatus.readyGeneration.store(data.compileReady, std::memory_order_release);
+            context.nativeCompileStatus.error.store(data.compileError, std::memory_order_relaxed);
+            context.nativeCompileStatus.failedGeneration.store(data.compileFailed, std::memory_order_release);
             for (unsigned n = 0; n < AUDIO_GRAPH_MAX_THINGS; ++n)
                 for (unsigned ch = 0; ch < 16; ++ch)
                     context.nodeChannelLevels[n][ch].store(data.meters[n][ch], std::memory_order_relaxed);
@@ -313,6 +317,11 @@ struct AudioWorkerSupervisor::State {
         context.sfxIsPlaying.store(0, std::memory_order_release);
         context.sceneSilent.store(false, std::memory_order_release);
         context.processingGraphGeneration.store(0, std::memory_order_release);
+        context.nativeCompileStatus.readyGeneration.store(0, std::memory_order_release);
+        context.nativeCompileStatus.error.store(EPIPE, std::memory_order_relaxed);
+        context.nativeCompileStatus.failedGeneration.store(
+            context.nativeCompileStatus.requestedGeneration.load(std::memory_order_acquire),
+            std::memory_order_release);
         {
             std::lock_guard<std::mutex> effects(context.effectsMutex);
             context.pluginRuntimeStates.clear();
@@ -769,6 +778,10 @@ void publishTelemetry(AudioContext &ctx, Shared &shared, const SpectrumState &sp
         for (unsigned ch = 0; ch < 16; ++ch)
             data.meters[n][ch] = ctx.nodeChannelLevels[n][ch].load(std::memory_order_relaxed);
     data.graphGeneration = ctx.processingGraphGeneration.load(std::memory_order_acquire);
+    data.compileRequested = ctx.nativeCompileStatus.requestedGeneration.load(std::memory_order_acquire);
+    data.compileReady = ctx.nativeCompileStatus.readyGeneration.load(std::memory_order_acquire);
+    data.compileFailed = ctx.nativeCompileStatus.failedGeneration.load(std::memory_order_acquire);
+    data.compileError = ctx.nativeCompileStatus.error.load(std::memory_order_relaxed);
     data.pluginSequence = ctx.pluginObservedSeq.load(std::memory_order_acquire);
     data.xruns = audiox::audioHealth.total();
     data.bufferRuntime = audiox::adaptiveAudioBuffer.instanceId();

@@ -96,6 +96,31 @@ struct SoundboardUiState {
 
 static SoundboardUiState soundboardUi;
 
+struct ControlsUiState {
+    bool visible{}, editing{}, wasDown{};
+    uint8_t page{};
+    uint32_t selected{}, active{};
+    int startX{}, startY{}, lastX{}, lastY{};
+    float startValue{};
+    uint64_t lastEventMs{};
+    VirtualControl control;
+    char message[128]{};
+};
+static ControlsUiState controlsUi;
+
+static void controlsError(const std::string &error) {
+    snprintf(controlsUi.message, sizeof(controlsUi.message), "%s", error.c_str());
+    printf("[FBUI] [WARN] Controls: %s\n", error.c_str());
+}
+
+static void releaseControlsTouch(FramebufferContext *fb) {
+    if (controlsUi.active && fb->app && fb->app->midi) {
+        std::string error;
+        if (!fb->app->midi->releaseVirtualControl(controlsUi.active, error)) controlsError(error);
+    }
+    controlsUi.active = 0;
+}
+
 static inline int requestRebootCommand(int cmd) {
     sync();
     return (int)syscall(SYS_reboot,
@@ -634,6 +659,13 @@ static void drawSoundboard(FramebufferContext *fb, TouchState *touch) {
         else if (abs(dx) < kButtonDragThresholdPx && abs(dy) < kButtonDragThresholdPx) {
             if (ui.startY < headerHeight) {
                 if (ui.startX < 80 && fb->app->audio) fb->app->audio->stopAllSfx();
+                else if (ui.startX >= 80 && ui.startX < 160) {
+                    if (fb->app->midi && fb->app->config) {
+                        controlsUi.visible = true;
+                        controlsUi.wasDown = false;
+                        fb->app->midi->cachedMidiMap = fb->app->config->readMidiMapFile();
+                    } else controlsError("Control runtime is unavailable.");
+                }
                 else if (ui.startX >= (int)fb->width - 80) ui.page = clampInt(ui.page + 1, 0, pages > 0 ? pages - 1 : 0);
                 else if (ui.startX >= (int)fb->width - 160) ui.page = clampInt(ui.page - 1, 0, pages > 0 ? pages - 1 : 0);
             } else if (ui.pressedPad >= 0 && ui.modes[ui.pressedPad] != SOUNDBOARD_MODE_HOLD && fb->app->audio) {
@@ -673,7 +705,9 @@ static void drawSoundboard(FramebufferContext *fb, TouchState *touch) {
         else snprintf(title, sizeof(title), "Soundboard Grid  %ux%u", ui.gridColumns, ui.gridRows);
     } else if (fb->width < 480) snprintf(title, sizeof(title), "SFX %d/%d", ui.page + 1, pages > 0 ? pages : 1);
     else snprintf(title, sizeof(title), "Soundboard  %d/%d", ui.page + 1, pages > 0 ? pages : 1);
-    fb->drawText(90, 17, title, 220, 232, 240, 1);
+    fb->drawText(86, fb->width < 480 ? 10 : 17, "Controls", 110, 225, 210, 1);
+    if (fb->width < 480) fb->drawText(86, 28, title, 185, 210, 220, 1);
+    if (fb->width >= 480) fb->drawText(170, 17, title, 220, 232, 240, 1);
     if (!ui.gridMode) {
         fb->drawText((int)fb->width - 148, 17, "<", 220, 232, 240, 1);
         fb->drawText((int)fb->width - 68, 17, ">", 220, 232, 240, 1);
@@ -800,6 +834,8 @@ struct ButtonState {
 static ButtonState buttonStates[10];
 
 void FramebufferContext::resetUi() {
+    releaseControlsTouch(this);
+    controlsUi = {};
     if (soundboardUi.held && app && app->audio) app->audio->stopHeldSfx();
     soundboardUi = {};
     deviceListScrollState = {};
@@ -878,6 +914,176 @@ static inline int imuiButton(FramebufferContext *fb, int buttonId, int x, int y,
     return activated ? 1 : 0;
 }
 
+struct ControlRect { int x, y, width, height; };
+
+static ControlRect controlRect(FramebufferContext *fb, const VirtualControl &control, bool editing) {
+    const int width = std::max(12, int(fb->width) - 12);
+    const int height = std::max(8, int(fb->height) - 44 - (editing ? 104 : 24));
+    const int x = 6 + control.x * width / 12;
+    const int y = 44 + control.y * height / 8;
+    return {x, y, std::max(1, (control.x + control.width) * width / 12 + 6 - x - 4),
+                  std::max(1, (control.y + control.height) * height / 8 + 44 - y - 4)};
+}
+
+static bool saveControlLayout(FramebufferContext *fb, const VirtualControl &layout) {
+    auto map = std::make_unique<MidiMapData>(fb->app->config->readMidiMapFile());
+    const auto found = std::find_if(map->virtualControls.begin(), map->virtualControls.end(),
+        [&](const auto &control) { return control.id == layout.id; });
+    if (found == map->virtualControls.end()) { controlsError("Control was removed. Refresh the page."); return false; }
+    found->page = layout.page; found->x = layout.x; found->y = layout.y;
+    found->width = layout.width; found->height = layout.height;
+    std::string error;
+    if (!validateVirtualControls(map->virtualControls, error)) { controlsError(error); return false; }
+    if (!fb->app->midi->releaseVirtualControl(layout.id, error)) { controlsError(error); return false; }
+    if (fb->app->config->writeVirtualControls(map.get()) != RET_OK) {
+        controlsError("Could not save the shared layout."); return false;
+    }
+    fb->app->midi->cachedMidiMap = *map;
+    controlsUi.page = layout.page;
+    snprintf(controlsUi.message, sizeof(controlsUi.message), "Shared layout saved");
+    return true;
+}
+
+static void drawVirtualControls(FramebufferContext *fb, TouchState *touch) {
+    auto &ui = controlsUi;
+    auto &midi = *fb->app->midi;
+    const auto controls = midi.cachedMidiMap.virtualControls;
+    const bool down = touch && touch->is_pressed;
+    const int tx = touch ? touch->x : 0, ty = touch ? touch->y : 0;
+    const uint64_t now = uiMonotonicMs();
+    if (ui.active) {
+        const auto current = std::find_if(controls.begin(), controls.end(),
+            [&](const auto &control) { return control.id == ui.active; });
+        if (current == controls.end() || virtualControlRevision(*current) != virtualControlRevision(ui.control))
+            releaseControlsTouch(fb);
+    }
+    if (down && !ui.wasDown) {
+        ui.startX = tx; ui.startY = ty;
+        if (ty >= 44 && (!ui.editing || ty < int(fb->height) - 104)) {
+            ui.selected = 0;
+            for (const auto &control : controls) {
+                if (control.page != ui.page) continue;
+                const auto rect = controlRect(fb, control, ui.editing);
+                if (!pointInRect(tx, ty, rect.x, rect.y, rect.width, rect.height)) continue;
+                ui.control = control;
+                ui.selected = control.id;
+                if (!ui.editing) {
+                    bool available;
+                    ui.startValue = midi.virtualValue(control, available);
+                    const float value = control.kind == VirtualControlKind::Button ? 1.0f :
+                        control.kind == VirtualControlKind::Slider ? std::clamp(float(tx - rect.x) / rect.width, 0.0f, 1.0f) : ui.startValue;
+                    std::string error;
+                    if (midi.virtualEvent(control.id, "touch", true, value, error, virtualControlRevision(control))) {
+                        ui.active = control.id; ui.lastEventMs = now;
+                    } else controlsError(error);
+                }
+                if (down || (touch && (tx || ty))) { ui.lastX = tx; ui.lastY = ty; }
+                break;
+            }
+        }
+    }
+    if (down && ui.active && now - ui.lastEventMs >= (ui.control.kind == VirtualControlKind::Button ? 400U : 35U)) {
+        const auto rect = controlRect(fb, ui.control, ui.editing);
+        const float value = ui.control.kind == VirtualControlKind::Button ? 1.0f :
+            ui.control.kind == VirtualControlKind::Slider ? std::clamp(float(tx - rect.x) / rect.width, 0.0f, 1.0f) :
+            std::clamp(ui.startValue + float(ui.startY - ty) / 150.0f, 0.0f, 1.0f);
+        std::string error;
+        if (!midi.virtualEvent(ui.active, "touch", true, value, error, virtualControlRevision(ui.control))) {
+            controlsError(error); releaseControlsTouch(fb);
+        }
+        ui.lastEventMs = now;
+    }
+    if (!down && ui.wasDown) {
+        if (ui.active && ui.control.kind != VirtualControlKind::Button) {
+            const auto rect = controlRect(fb, ui.control, false);
+            const float value = ui.control.kind == VirtualControlKind::Slider ? std::clamp(float(ui.lastX - rect.x) / rect.width, 0.0f, 1.0f) :
+                std::clamp(ui.startValue + float(ui.startY - ui.lastY) / 150.0f, 0.0f, 1.0f);
+            std::string error;
+            if (!midi.virtualEvent(ui.active, "touch", true, value, error, virtualControlRevision(ui.control))) controlsError(error);
+        }
+        releaseControlsTouch(fb);
+        const bool tap = abs(tx - ui.startX) < kButtonDragThresholdPx && abs(ty - ui.startY) < kButtonDragThresholdPx;
+        if (tap && ui.startY < 44) {
+            const int button = std::clamp(ui.startX * 5 / std::max(1, int(fb->width)), 0, 4);
+            if (button == 0) ui.visible = false;
+            else if (button == 1) ui.page = (ui.page + 7) % 8;
+            else if (button == 3) ui.page = (ui.page + 1) % 8;
+            else if (button == 4) ui.editing = !ui.editing;
+            ui.selected = 0; ui.message[0] = '\0';
+        } else if (ui.editing && ui.selected) {
+            const auto selected = std::find_if(controls.begin(), controls.end(),
+                [&](const auto &control) { return control.id == ui.selected; });
+            if (selected != controls.end()) {
+                auto next = *selected;
+                if (tap && ui.startY >= int(fb->height) - 104 && ui.startY < int(fb->height) - 24) {
+                    const int button = std::clamp(ui.startX * 5 / std::max(1, int(fb->width)), 0, 4) +
+                        (ui.startY >= int(fb->height) - 64 ? 5 : 0);
+                    switch (button) {
+                        case 0: if (next.x) --next.x; break;
+                        case 1: ++next.x; break;
+                        case 2: if (next.y) --next.y; break;
+                        case 3: ++next.y; break;
+                        case 4: next.page = (next.page + 7) % 8; break;
+                        case 5: if (next.width > 1) --next.width; break;
+                        case 6: ++next.width; break;
+                        case 7: if (next.height > 1) --next.height; break;
+                        case 8: ++next.height; break;
+                        case 9: next.page = (next.page + 1) % 8; break;
+                    }
+                    saveControlLayout(fb, next);
+                } else if (!tap && ui.startY >= 44 && ui.startY < int(fb->height) - 104) {
+                    const int gridWidth = std::max(12, int(fb->width) - 12);
+                    const int gridHeight = std::max(8, int(fb->height) - 148);
+                    next.x = std::clamp(int(next.x) + int(std::lround(float(tx - ui.startX) * 12 / gridWidth)), 0, 12 - int(next.width));
+                    next.y = std::clamp(int(next.y) + int(std::lround(float(ty - ui.startY) * 8 / gridHeight)), 0, 8 - int(next.height));
+                    saveControlLayout(fb, next);
+                }
+            }
+        }
+    }
+    ui.wasDown = down;
+    fb->beginFrame();
+    fb->drawRect(0, 0, fb->width, fb->height, 15, 20, 30);
+    fb->drawRect(0, 0, fb->width, 44, 25, 35, 50);
+    char pageText[16]; snprintf(pageText, sizeof(pageText), "%u/8", unsigned(ui.page) + 1);
+    const char *header[] = {"Home", "<", pageText, ">", ui.editing ? "Done" : "Edit"};
+    for (int i = 0; i < 5; ++i) fb->drawText(i * int(fb->width) / 5 + 10, 17, header[i], 180, 235, 225, 1);
+    bool any = false;
+    for (const auto &control : controls) {
+        if (control.page != ui.page) continue;
+        any = true;
+        const auto rect = controlRect(fb, control, ui.editing);
+        bool available;
+        const float value = midi.virtualValue(control, available);
+        const bool selected = ui.editing && ui.selected == control.id;
+        fb->drawRect(rect.x, rect.y, rect.width, rect.height, selected ? 65 : 35, available ? 78 : 40, 88);
+        drawRectBorder(fb, rect.x, rect.y, rect.width, rect.height, selected ? 190 : 85, 190, 175, selected ? 2 : 1);
+        char label[64]; trimLabelToWidth(control.name, label, sizeof(label), std::max(1, (rect.width - 12) / 8));
+        fb->drawText(rect.x + 6, rect.y + 8, label, 245, 248, 250, 1);
+        if (control.kind != VirtualControlKind::Button && rect.height >= 30) {
+            const int trackWidth = std::max(1, rect.width - 12), trackY = rect.y + rect.height - 14;
+            fb->drawRect(rect.x + 6, trackY, trackWidth, 6, 30, 40, 50);
+            fb->drawRect(rect.x + 6, trackY, std::max(1, int(value * trackWidth)), 6, 110, 225, 190);
+            if (control.kind == VirtualControlKind::Knob && rect.height >= 48)
+                fb->drawText(rect.x + 6, trackY - 15, "KNOB", 165, 210, 205, 1);
+        }
+    }
+    if (!any) fb->drawText(10, 62, "Add controls from the WebUI", 190, 210, 220, 1);
+    if (ui.editing) {
+        const char *buttons[] = {"X-", "X+", "Y-", "Y+", "Pg-", "W-", "W+", "H-", "H+", "Pg+"};
+        for (int i = 0; i < 10; ++i) {
+            const int x = i % 5 * int(fb->width) / 5, y = int(fb->height) - 104 + i / 5 * 40;
+            fb->drawRect(x + 2, y + 2, int(fb->width) / 5 - 4, 36, 45, 70, 85);
+            fb->drawText(x + 10, y + 15, buttons[i], 230, 245, 245, 1);
+        }
+    }
+    char message[128];
+    trimLabelToWidth(ui.message[0] ? ui.message : ui.editing ? "Select, drag, or resize a control" : "Controls - shared WebUI layout",
+                     message, sizeof(message), std::max(1, (int(fb->width) - 20) / 8));
+    fb->drawText(10, int(fb->height) - 16, message, 180, 225, 220, 1);
+    fb->present();
+}
+
 void FramebufferContext::drawMain(TouchState *touchState) {
     if (!isReady()) {
         return;
@@ -895,6 +1101,7 @@ void FramebufferContext::drawMain(TouchState *touchState) {
             soundboardUi.pressedPad = -1;
         }
         soundboardUi.visible = visible;
+        if (controlsUi.visible && app->midi) app->midi->cachedMidiMap = app->config->readMidiMapFile();
     }
 
     // The main loop ticks every ~10ms; idle redraws are capped near 30fps. Touch input is handled
@@ -911,6 +1118,10 @@ void FramebufferContext::drawMain(TouchState *touchState) {
     lastFrameMs = viewNowMs;
     lastFrameTouch = currentTouch;
 
+    if (controlsUi.visible && app && app->config && app->midi) {
+        drawVirtualControls(this, touchState);
+        return;
+    }
     if (soundboardUi.visible) {
         if (app && app->config) refreshSoundboardFiles(app->config, viewNowMs);
         drawSoundboard(this, touchState);
@@ -946,7 +1157,7 @@ void FramebufferContext::drawMain(TouchState *touchState) {
     const int logoHeight = 60;
     const int metricsHeight = 74;
     const int buttonHeight = 45;
-    const int buttonCount = 3;
+    const int buttonCount = 4;
     const int gap = 10;
     const int buttonsY = (int)height - padding - buttonHeight;
     const int metricsY = padding + logoHeight + gap;
@@ -1185,6 +1396,7 @@ void FramebufferContext::drawMain(TouchState *touchState) {
             case 0: btnLabel = "Sleep"; break;
             case 1: btnLabel = "Reboot"; break;
             case 2: btnLabel = "Shutdown"; break;
+            case 3: btnLabel = "Controls"; break;
         }
         
         int pressed = imuiButton(this, i, btnX, buttonsY, buttonW, buttonHeight, btnLabel, touchState);
@@ -1196,6 +1408,12 @@ void FramebufferContext::drawMain(TouchState *touchState) {
                 requestSystemReboot();
             } else if (i == 2) {
                 requestSystemPoweroff();
+            } else if (i == 3) {
+                if (app && app->config && app->midi) {
+                    controlsUi.visible = true;
+                    controlsUi.wasDown = false;
+                    app->midi->cachedMidiMap = app->config->readMidiMapFile();
+                } else controlsError("Control runtime is unavailable.");
             }
         }
     }

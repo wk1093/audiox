@@ -289,6 +289,12 @@ end)
       effectCc: { fx_5: { drive: 8 }, fx_6: { feedback: 6 } },
       effectToggle: { fx_4: 46, fx_8: 47 },
       effectLights: { fx_4: [9, 3], fx_8: [1, 9] },
+      controls: [
+        { id: 1, name: 'Go Live', kind: 0, action: 4, target: '1', param: '', page: 0, x: 0, y: 0, width: 4, height: 2 },
+        { id: 2, name: 'Robot drive', kind: 2, action: 1, target: 'fx_5', param: 'drive', page: 0, x: 4, y: 0, width: 4, height: 2 },
+        { id: 3, name: 'Soundboard volume', kind: 1, action: 3, target: 'soundboard_out', param: '', page: 0, x: 8, y: 0, width: 4, height: 2 },
+        { id: 4, name: 'Stop all', kind: 0, action: 5, target: 'stop_all', param: '', page: 0, x: 0, y: 2, width: 4, height: 2 },
+      ].map(c => ({ eventKind: 0, channel: 0, number: 0, value: 0, ...c })),
       sounds: sounds.map(([name, seconds]) => ({ name, seconds })),
       layout: { mode: 'grid', rows: 2, columns: 4, corners: [...corners], cells: cells.map((c) => ({ ...c })) },
       mappings: cells.filter((c) => !c.sfx.startsWith('__')).map((c) => ({ note: noteFor(c.row, c.column), sfx: c.sfx })),

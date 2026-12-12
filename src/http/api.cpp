@@ -22,6 +22,7 @@
 #include "init.hpp"
 #include "boot_recovery.hpp"
 #include "midi/context.hpp"
+#include "midi/controls.hpp"
 #include "scripting/storage.hpp"
 #include "json.hpp"
 #include "audio/plugin_registry.hpp"
@@ -4879,6 +4880,146 @@ static int handleRoutingReload(HttpServer *server,
 	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out, strlen(out));
 }
 
+static int handleVirtualControls(HttpServer *server, int cfd, const char *method, const char *path,
+                                 const char *body, size_t bodyLen) {
+    const auto reply = [&](const char *status, const std::string &text) {
+        if (strcmp(status, "200 OK")) printf("[CONTROLS] [WARN] %s\n", text.c_str());
+        return server->sendResponse(cfd, status, "text/plain; charset=utf-8", text.c_str(), text.size());
+    };
+    if (!server->app || !server->app->config || !server->app->midi)
+        return reply("503 Service Unavailable", "Control runtime is unavailable.");
+    auto &midi = *server->app->midi;
+    auto map = std::make_unique<MidiMapData>(server->app->config->readMidiMapFile());
+    midi.cachedMidiMap = *map;
+    midi.scripts.syncMacros();
+    if (!strcmp(path, "/api/controls") && !strcmp(method, "GET")) {
+        const auto json = virtualControlsJson(midi, *map);
+        return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", json.c_str(), json.size());
+    }
+    if (strcmp(method, "POST")) return sendMethodNotAllowed(server, cfd);
+    if (!body || bodyLen > 4096 || memchr(body, '\0', bodyLen))
+        return reply("400 Bad Request", "Invalid control request size or encoding.");
+    const auto field = [&](const char *key, char *out, size_t capacity) {
+        int found = 0;
+        for (size_t start = 0; start < bodyLen;) {
+            size_t end = start;
+            while (end < bodyLen && body[end] != '&') ++end;
+            const size_t length = strlen(key);
+            if (end - start > length && !memcmp(body + start, key, length) && body[start + length] == '=') {
+                const size_t size = end - start - length - 1;
+                if (found || size >= capacity) return -1;
+                memcpy(out, body + start + length + 1, size);
+                out[size] = '\0';
+                found = 1;
+            }
+            start = end + 1;
+        }
+        return found;
+    };
+    const auto number = [&](const char *key, uint32_t &value, uint32_t maximum) {
+        char text[32]{};
+        if (field(key, text, sizeof(text)) != 1 || !text[0] || strspn(text, "0123456789") != strlen(text)) return false;
+        char *end = nullptr;
+        errno = 0;
+        const unsigned long parsed = strtoul(text, &end, 10);
+        if (errno || *end || parsed > maximum) return false;
+        value = static_cast<uint32_t>(parsed);
+        return true;
+    };
+    uint32_t id{};
+    std::string error;
+    if (!strcmp(path, "/api/controls/event")) {
+        uint32_t pressed, revision;
+        char owner[65]{}, valueText[32]{};
+        if (!number("id", id, UINT32_MAX) || !number("pressed", pressed, 1) ||
+            !number("revision", revision, UINT32_MAX) || !revision ||
+            field("owner", owner, sizeof(owner)) != 1 || field("value", valueText, sizeof(valueText)) != 1)
+            return reply("400 Bad Request", "Expected control ID, owner, pressed=0/1, and normalized value.");
+        errno = 0;
+        char *end = nullptr;
+        const float value = strtof(valueText, &end);
+        if (!valueText[0] || *end || errno || !std::isfinite(value) || value < 0 || value > 1)
+            return reply("400 Bad Request", "Control value must be finite and between 0 and 1.");
+        if (!midi.virtualEvent(id, owner, pressed != 0, value, error, revision)) return reply("409 Conflict", error);
+        return reply("200 OK", "Control event applied.");
+    }
+    auto original = std::make_unique<MidiMapData>(*map);
+    bool scriptsChanged = false;
+    if (!strcmp(path, "/api/controls/delete")) {
+        if (!number("id", id, UINT32_MAX)) return reply("400 Bad Request", "Expected control ID.");
+        const auto found = std::find_if(map->virtualControls.begin(), map->virtualControls.end(),
+            [id](const auto &control) { return control.id == id; });
+        if (found == map->virtualControls.end()) return reply("404 Not Found", "Control not found.");
+        if (!midi.releaseVirtualControl(id, error)) return reply("409 Conflict", error);
+        map->virtualControls.erase(found);
+        midi.virtualValues.erase(id);
+    } else if (!strcmp(path, "/api/controls/save") || !strcmp(path, "/api/controls/import")) {
+        VirtualControl control;
+        const bool importing = !strcmp(path, "/api/controls/import");
+        if (importing) {
+            char encoded[1536]{}, source[768]{};
+            uint32_t moving;
+            if (field("source_hex", encoded, sizeof(encoded)) != 1 ||
+                !scriptHexDecode(encoded, source, sizeof(source)) || !number("move", moving, 1))
+                return reply("400 Bad Request", "Expected MIDI mapping source and move=0/1.");
+            const auto bindings = virtualBindings(*map);
+            const auto found = std::find_if(bindings.begin(), bindings.end(),
+                [&](const auto &binding) { return binding.id == source; });
+            if (found == bindings.end()) return reply("409 Conflict", "MIDI mapping changed. Refresh before copying or moving it.");
+            control = found->control;
+            if (moving) { removeVirtualBinding(*map, *found); scriptsChanged = found->source == 5; }
+        } else {
+            uint32_t action;
+            char target[320]{}, param[48]{};
+            if (!number("id", id, UINT32_MAX) || !number("action", action, 6) ||
+                field("target_hex", target, sizeof(target)) != 1 ||
+                field("param_hex", param, sizeof(param)) != 1 ||
+                !scriptHexDecode(target, control.target, sizeof(control.target)) ||
+                !scriptHexDecode(param, control.param, sizeof(control.param)))
+                return reply("400 Bad Request", "Expected control ID and action target.");
+            control.action = static_cast<VirtualControlAction>(action);
+            uint32_t eventKind, channel, numberValue;
+            if (!number("eventKind", eventKind, 2) || !number("channel", channel, 15) ||
+                !number("number", numberValue, 127)) return reply("400 Bad Request", "Invalid script event binding.");
+            control.eventKind = eventKind;
+            control.channel = channel;
+            control.number = numberValue;
+        }
+        uint32_t kind, page, x, y, width, height;
+        char name[128]{};
+        if (!number("kind", kind, 2) || !number("page", page, 7) || !number("x", x, 11) ||
+            !number("y", y, 7) || !number("width", width, 12) || !number("height", height, 8) ||
+            field("name_hex", name, sizeof(name)) != 1 || !scriptHexDecode(name, control.name, sizeof(control.name)))
+            return reply("400 Bad Request", "Expected name, control kind, page, position, and size.");
+        control.kind = static_cast<VirtualControlKind>(kind);
+        control.page = page; control.x = x; control.y = y; control.width = width; control.height = height;
+        if (control.action == VirtualControlAction::Script && control.kind != VirtualControlKind::Button) control.eventKind = 2;
+        const auto found = std::find_if(map->virtualControls.begin(), map->virtualControls.end(),
+            [id](const auto &c) { return c.id == id; });
+        if (id && found == map->virtualControls.end()) return reply("404 Not Found", "Control not found.");
+        if (!id) {
+            id = 1;
+            while (std::any_of(map->virtualControls.begin(), map->virtualControls.end(),
+                [id](const auto &c) { return c.id == id; })) ++id;
+        }
+        control.id = id;
+        if (found == map->virtualControls.end()) map->virtualControls.push_back(control);
+        else *found = control;
+        if (!validateVirtualControls(map->virtualControls, error) || !midi.validateVirtualTarget(control, error))
+            return reply("400 Bad Request", error);
+        if (!midi.releaseVirtualControl(id, error)) return reply("409 Conflict", error);
+    } else return reply("404 Not Found", "Unknown virtual control endpoint.");
+    if (server->app->config->writeVirtualControls(map.get(), original.get(), scriptsChanged) != RET_OK) {
+        midi.cachedMidiMap = server->app->config->readMidiMapFile();
+        midi.scripts.syncMacros();
+        return reply("500 Internal Server Error", "Could not save control changes. Inspect device logs before retrying a Move.");
+    }
+    midi.cachedMidiMap = *map;
+    midi.scripts.syncMacros();
+    midi.refreshLightingFromState();
+    return reply("200 OK", "Virtual controls saved.");
+}
+
 static int handleRoutingCompileStatus(HttpServer *server, int cfd, const char *method) {
 	if (!server || !server->app || !server->app->audio || !method) return -1;
 	if (strcmp(method, "GET") != 0) return sendMethodNotAllowed(server, cfd);
@@ -7085,6 +7226,10 @@ int handleApiRequest(HttpServer *server,
 
 	if (strcmp(path, "/api/config/legacy") == 0) {
 		return handleLegacyConfig(server, cfd, method);
+	}
+
+	if (strcmp(path, "/api/controls") == 0 || strncmp(path, "/api/controls/", 14) == 0) {
+		return handleVirtualControls(server, cfd, method, path, body, body_len);
 	}
 
 	if (strcmp(path, "/api/routing/compile_status") == 0) {

@@ -75,6 +75,54 @@ test('demo gateway answers every API path the UI requests', async () => {
   assert.deepEqual(missing, [], `API paths not simulated: ${missing.join(', ')}`);
 });
 
+test('virtual controls copy and move one exact binding while preserving independent actions', async () => {
+  const context = demoContext();
+  const get = () => context.apiFetch('/api/controls').then(r => r.json());
+  const send = (path, fields) => context.apiFetch(`/api/controls/${path}`, {
+    method: 'POST', body: new URLSearchParams(fields).toString(),
+  });
+  const fields = { source_hex: Buffer.from('effect_cc:8:fx_5:drive').toString('hex'), name_hex: Buffer.from('Drive').toString('hex'),
+    kind: 1, page: 1, x: 0, y: 0, width: 4, height: 2, move: 0 };
+  assert.equal((await send('import', fields)).status, 200);
+  let data = await get();
+  assert.ok(data.bindings.some(b => b.source === 'effect_cc:8:fx_5:drive'));
+  const copied = data.controls.find(c => c.name === 'Drive');
+  assert.equal((await send('import', { ...fields, move: 1, x: 4 })).status, 200);
+  data = await get();
+  assert.equal(data.bindings.some(b => b.source === 'effect_cc:8:fx_5:drive'), false);
+  assert.ok(data.bindings.some(b => b.source === 'effect_cc:6:fx_6:feedback'));
+  assert.equal((await send('event', { id: copied.id, owner: 'web-test', revision: copied.revision, pressed: 1, value: .5 })).status, 200);
+  const effects = await (await context.apiFetch('/api/effects')).json();
+  assert.equal(effects.effects.find(fx => fx.id === 'fx_5').params.drive, 4);
+  assert.equal((await send('import', { ...fields, source_hex: Buffer.from('script:1:9:44').toString('hex'),
+    kind: 0, move: 1, y: 2 })).status, 200);
+  const scripts = await (await context.apiFetch('/api/scripts')).json();
+  assert.equal(scripts.scripts.find(s => s.id === 1).midi_enabled, false);
+  assert.equal(scripts.scripts.find(s => s.id === 2).midi_enabled, true);
+});
+
+test('virtual buttons enforce ownership, suppress repeats, and expire exactly at their lease deadline', async () => {
+  const context = demoContext();
+  context.testNow = 1000;
+  vm.runInContext('Date.now = () => testNow', context);
+  const get = () => context.apiFetch('/api/controls').then(r => r.json());
+  const send = (fields) => context.apiFetch('/api/controls/event', { method: 'POST', body: new URLSearchParams(fields).toString() });
+  const imported = await context.apiFetch('/api/controls/import', { method: 'POST', body: new URLSearchParams({
+    source_hex: Buffer.from('effect_cc:8:fx_5:drive').toString('hex'), name_hex: Buffer.from('Pedal').toString('hex'),
+    kind: 0, page: 1, x: 0, y: 0, width: 4, height: 2, move: 0,
+  }).toString() });
+  assert.equal(imported.status, 200);
+  const control = (await get()).controls.find(c => c.name === 'Pedal');
+  const event = { id: control.id, owner: 'web-test', revision: control.revision, pressed: 1, value: 1 };
+  assert.equal((await send(event)).status, 200);
+  assert.equal((await send({ ...event, owner: 'touch' })).status, 409);
+  assert.equal((await send(event)).status, 200);
+  context.testNow = 2499;
+  assert.equal((await get()).controls.find(c => c.id === control.id).value, 1);
+  context.testNow = 2500;
+  assert.equal((await get()).controls.find(c => c.id === control.id).value, 0);
+});
+
 test('desktop endpoints report that no companion is connected in the demo', async () => {
   const context = demoContext();
   const get = (url, options) => context.apiFetch(url, options);

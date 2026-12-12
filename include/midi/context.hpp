@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <unordered_map>
 
 #include "../context.hpp"
 #include "config/context.hpp"
@@ -56,6 +57,26 @@ struct MidiContext {
     bool keyboardEnabled{false};
     ScriptContext scripts{*this};
     std::vector<MidiInput> inputs;
+    struct VirtualHold {
+        VirtualControl control;
+        std::string owner;
+        uint64_t expires{};
+        bool soundHeld{};
+        uint64_t retryAfter{};
+        uint64_t soundGeneration{};
+    };
+    std::vector<VirtualHold> virtualHolds;
+    std::unordered_map<uint32_t, float> virtualValues;
+
+    bool validateVirtualTarget(const VirtualControl &control, std::string &error) const;
+    bool virtualEvent(uint32_t id, const std::string &owner, bool pressed, float value, std::string &error,
+                      uint32_t revision = 0);
+    bool releaseVirtualControl(uint32_t id, std::string &error);
+    unsigned virtualScriptReleasesPending() const;
+    void pollVirtualControls(uint64_t now);
+    float virtualValue(const VirtualControl &control, bool &available) const;
+    bool dispatchVirtualControl(const VirtualControl &control, float value, bool released,
+                                std::string &error);
 
     MidiContext(Audiox *context);
 

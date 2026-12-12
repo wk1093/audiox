@@ -2137,3 +2137,47 @@ details > summary:focus-visible {
   background: #fff;
 }
 .fx-plugin-error { overflow-wrap: anywhere; }
+/* Shared 12-column, 8-row virtual control surface. */
+.controls-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-template-rows: repeat(8, minmax(0, 1fr));
+  gap: 6px;
+  min-height: 320px;
+  height: clamp(320px, 50vw, 560px);
+  margin: 1rem 0;
+}
+.controls-grid.editing {
+  background: repeating-linear-gradient(to right, transparent 0 calc(100% / 12 - 1px), #ffffff18 calc(100% / 12 - 1px) calc(100% / 12)),
+    repeating-linear-gradient(to bottom, transparent 0 calc(100% / 8 - 1px), #ffffff18 calc(100% / 8 - 1px) calc(100% / 8));
+}
+.virtual-control {
+  min-width: 0; min-height: 0; overflow: hidden; border-radius: 12px;
+  background: var(--panel, #1b2838); border: 1px solid var(--border, #43566c);
+  display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 6px; padding: 8px;
+}
+.virtual-control-name { overflow-wrap: anywhere; text-align: center; font-weight: 600; }
+.virtual-control input[type="range"] { width: 100%; min-width: 0; }
+.virtual-control-button, .virtual-control-edit {
+  width: 100%; height: 100%; min-height: 0; white-space: normal; touch-action: none;
+}
+.virtual-control-button[aria-pressed="true"] { background: #287c83; }
+.virtual-control-edit { cursor: grab; }
+.virtual-knob {
+  position: relative; flex-shrink: 1; width: 52px; height: 52px; min-height: 16px; max-width: 100%;
+  border-radius: 50%; background: linear-gradient(145deg, #71819b, #26384d); border: 2px solid #a4bbc8;
+  touch-action: none; cursor: ns-resize;
+}
+.virtual-knob::after {
+  content: ""; position: absolute; inset: 10% 46% 50%; background: #bcffed;
+  transform-origin: 50% 100%; transform: rotate(var(--turn, -135deg));
+}
+.virtual-knob:focus-visible { outline: 3px solid #67dcd0; outline-offset: 3px; }
+.virtual-knob[aria-disabled="true"] { opacity: .4; cursor: not-allowed; }
+.controls-import, .controls-fields { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+.controls-import select { min-width: 0; width: 100%; }
+.controls-fields label { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.controls-fields > [hidden], .controls-dialog [hidden] { display: none; }
+.controls-dialog { width: min(900px, 94vw); max-height: 90dvh; overflow: auto; border-radius: 14px; }
+.controls-dialog::backdrop { background: #000b; }
+.controls-dialog form { display: grid; gap: 18px; }

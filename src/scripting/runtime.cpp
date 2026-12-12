@@ -108,6 +108,15 @@ bool ScriptContext::queueMacroEvent(unsigned index, ScriptEvent event) {
     printf("[SCRIPT] [WARN] Macro trigger queue full; dropping trigger\n");
     return false;
   }
+  unsigned reserved = midi.virtualScriptReleasesPending();
+  if (event.virtualMomentary && event.pressed) {
+    const auto releaseKind = event.kind == ScriptEventKind::ControlChange ? ScriptEventKind::ControlChange : ScriptEventKind::NoteOff;
+    if (macroEventMasks[index] & (1U << unsigned(releaseKind))) ++reserved;
+  }
+  if (!(event.virtualMomentary && !event.pressed) && macroQueueCount + reserved >= SCRIPTS_MAX) {
+    printf("[SCRIPT] [WARN] Macro queue space is reserved for virtual button releases\n");
+    return false;
+  }
   struct timespec monotonic{}, wall{};
   if (clock_gettime(CLOCK_MONOTONIC, &monotonic) != 0 ||
       clock_gettime(CLOCK_REALTIME, &wall) != 0) {

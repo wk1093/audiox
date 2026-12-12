@@ -1,0 +1,157 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const source = fs.readFileSync(require.resolve('../../web/embedded/controls.js'), 'utf8');
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+function fixture(initial) {
+  class Element {
+    constructor(tag = 'div') {
+      this.tagName = tag; this.children = []; this.listeners = {}; this.value = ''; this.open = false;
+      this.style = { setProperty() {} }; this.classList = { toggle() {} }; this.attributes = {}; this.dataset = {};
+    }
+    get options() { return this.children; }
+    append(...children) {
+      this.children.push(...children);
+      if (this.tagName === 'select' && !this.value && children.length) this.value = children[0].value;
+    }
+    replaceChildren(...children) { this.children = []; this.append(...children); }
+    setAttribute(key, value) { this.attributes[key] = value; }
+    addEventListener(name, listener) { (this.listeners[name] ||= []).push(listener); }
+    async emit(name, data = {}) {
+      for (const listener of this.listeners[name] || []) await listener({ preventDefault() {}, button: 0, pointerId: 1, ...data });
+    }
+    setPointerCapture() {}
+    getBoundingClientRect() { return { left: 0, top: 0, width: 600, height: 400 }; }
+    showModal() { this.open = true; }
+    close() { this.open = false; }
+  }
+  const elements = new Map(), documentListeners = {}, windowListeners = {}, timers = new Map(), calls = [], notices = [];
+  const get = id => {
+    if (!elements.has(id)) elements.set(id, new Element(/(?:kind|action|target|param|eventKind|controls-page|controls-binding)$/.test(id) ? 'select' : 'div'));
+    return elements.get(id);
+  };
+  for (const [id, count] of [['control-kind', 3], ['control-action', 7], ['control-eventKind', 3]])
+    for (let i = 0; i < count; ++i) { const option = new Element('option'); option.value = String(i); get(id).append(option); }
+  const document = { getElementById: get, createElement: tag => new Element(tag),
+    addEventListener: (event, fn) => { documentListeners[event] = fn; } };
+  let controls = structuredClone(initial), nextId = 10, delay = false, releaseRequest, connection;
+  const binding = { id: 0, name: 'Pedal script', target: '5', param: '', kind: 0, action: 4,
+    eventKind: 1, channel: 2, number: 69, source: 'script:5:2:69' };
+  const api = { onConnectionChange: fn => { connection = fn; }, request: async (path, init) => {
+    const fields = new URLSearchParams(init?.body);
+    calls.push({ path, fields });
+    if (path === '/api/controls/event' && delay) {
+      delay = false;
+      await new Promise(resolve => { releaseRequest = resolve; });
+    }
+    if (path === '/api/controls/save' || path === '/api/controls/import') {
+      const next = path.endsWith('import') ? { ...binding } : { ...controls.find(c => c.id === Number(fields.get('id'))) };
+      for (const field of ['kind', 'action', 'page', 'x', 'y', 'width', 'height', 'eventKind', 'channel', 'number'])
+        next[field] = Number(fields.get(field));
+      for (const field of ['name', 'target', 'param']) next[field] = Buffer.from(fields.get(`${field}_hex`), 'hex').toString();
+      next.id = Number(fields.get('id')) || nextId++; next.available = true; next.revision = 123;
+      controls = controls.filter(c => c.id !== next.id).concat(next);
+    }
+    const data = path === '/api/controls' ? { controls, bindings: [binding] } :
+      path === '/api/effects' ? { effects: [{ id: 'fx_1', name: 'Gain', params: { level: 1 }, param_meta: [{ name: 'level', label: 'Level' }] }] } :
+        path === '/api/routing/things' ? { things: [] } : path === '/api/scripts' ? { scripts: [{ id: 5, name: 'Pedal' }] } :
+          path === '/api/scenes' ? { scenes: [] } : {};
+    return { ok: true, json: async () => structuredClone(data), text: async () => path === '/api/soundboard/order' ? 'test.wav\n' : 'saved' };
+  } };
+  const window = { document, crypto: { getRandomValues: array => array.fill(123) }, AudioxUI: { confirm: async () => true },
+    addEventListener: (event, fn) => { windowListeners[event] = fn; },
+    setInterval: (fn, ms) => { const id = timers.size + 1; timers.set(id, { fn, ms }); return id; },
+    clearInterval: id => timers.delete(id), setTimeout, clearTimeout };
+  vm.runInContext(source, vm.createContext({ window, TextEncoder, URLSearchParams, AbortController }));
+  const manager = window.AudioxControls.create({ api, notify: (...args) => notices.push(args) });
+  return { manager, get, api: window.AudioxControls, calls, timers, notices, controls: () => controls,
+    delay: () => { delay = true; }, resolve: () => releaseRequest(), connection: value => connection(value),
+    blur: () => windowListeners.blur(), visible: () => { document.hidden = true; documentListeners.visibilitychange(); },
+    async start() { manager.start(); await tick(); },
+  };
+}
+
+const control = { id: 1, name: 'Gain', kind: 0, action: 1, target: 'fx_1', param: 'level',
+  page: 0, x: 0, y: 0, width: 4, height: 2, eventKind: 0, channel: 0, number: 0, available: true, value: .25, revision: 123 };
+
+test('held buttons serialize press/release, coalesce renewals, and release on lifecycle changes', async () => {
+  const f = fixture([control]); await f.start();
+  const button = f.get('controls-grid').children[0].children[0];
+  f.delay(); await button.emit('pointerdown');
+  [...f.timers.values()].find(timer => timer.ms === 400).fn();
+  await button.emit('pointercancel');
+  f.resolve(); await tick();
+  const events = f.calls.filter(c => c.path.endsWith('/event'));
+  assert.deepEqual(events.map(c => c.fields.get('pressed')), ['1', '0']);
+  assert.equal(events[0].fields.get('revision'), '123');
+  for (const stop of [f.blur, f.visible, () => f.connection(false), () => f.manager.stop()]) {
+    await button.emit('pointerdown'); await tick(); stop(); await tick();
+    assert.equal(f.calls.at(-1).fields.get('pressed'), '0');
+    assert.equal([...f.timers.values()].filter(timer => timer.ms === 400).length, 0);
+  }
+});
+
+test('continuous controls retain their focused DOM and deliver the latest queued value', async () => {
+  const f = fixture([{ ...control, kind: 1 }]); await f.start();
+  const tile = f.get('controls-grid').children[0], input = tile.children[1];
+  await input.emit('pointerdown'); f.delay();
+  for (const value of [.3, .6, .9]) { input.value = String(value); await input.emit('input'); }
+  await f.manager.load(true);
+  assert.equal(f.get('controls-grid').children[0], tile);
+  assert.equal(input.value, '0.9');
+  f.resolve(); await tick();
+  const events = f.calls.filter(c => c.path.endsWith('/event'));
+  assert.deepEqual(events.map(c => c.fields.get('value')), ['0.3', '0.9']);
+  await input.emit('pointerup'); f.manager.stop();
+});
+
+test('layout dragging saves grid coordinates, and the editor uses real effect metadata', async () => {
+  const f = fixture([control]); await f.start();
+  await f.get('controls-edit').emit('click');
+  const button = f.get('controls-grid').children[0].children[0];
+  await button.emit('pointerdown', { clientX: 20, clientY: 20 });
+  await button.emit('pointermove', { clientX: 120, clientY: 70 });
+  await button.emit('pointerup'); await tick();
+  const saved = f.calls.find(c => c.path.endsWith('/save'));
+  assert.equal(saved.fields.get('x'), '2'); assert.equal(saved.fields.get('y'), '1');
+  await f.get('controls-grid').children[0].children[0].emit('click'); await tick();
+  assert.equal(f.get('controls-dialog').open, true);
+  assert.equal(f.get('control-param').value, 'level');
+  assert.equal(f.get('control-param').options[0].textContent, 'Level');
+  f.manager.stop();
+});
+
+test('knobs support keyboard adjustment without replacing the active element', async () => {
+  const f = fixture([{ ...control, kind: 2 }]); await f.start();
+  const tile = f.get('controls-grid').children[0], knob = tile.children[1];
+  await knob.emit('keydown', { key: 'ArrowUp' });
+  await knob.emit('keydown', { key: 'End' }); await tick();
+  assert.equal(knob.attributes['aria-valuenow'], '100');
+  assert.equal(f.get('controls-grid').children[0], tile);
+  assert.equal(f.calls.filter(c => c.path.endsWith('/event')).at(-1).fields.get('value'), '1');
+  f.manager.stop();
+});
+
+test('Copy/Move waits for Save, preserving script channel/note metadata and exact source identity', async () => {
+  const f = fixture([control]); await f.start();
+  f.get('controls-binding').value = 'script:5:2:69';
+  await f.get('controls-move').emit('click'); await tick();
+  assert.equal(f.get('control-eventKind').value, '1');
+  assert.equal(f.get('control-channel').value, '3');
+  assert.equal(f.get('control-number').value, '69');
+  assert.equal(f.calls.filter(c => c.path.endsWith('/import')).length, 0);
+  await f.get('controls-dialog-close').emit('click');
+  await f.get('controls-copy').emit('click'); await tick();
+  await f.get('controls-editor').emit('submit');
+  const copied = f.calls.find(c => c.path.endsWith('/import'));
+  assert.equal(copied.fields.get('move'), '0');
+  assert.equal(Buffer.from(copied.fields.get('source_hex'), 'hex').toString(), 'script:5:2:69');
+  assert.equal(f.get('controls-dialog').open, false);
+  assert.equal(f.notices.some(n => n[1] === 'warn'), false);
+  f.manager.stop();
+});

@@ -44,6 +44,7 @@ export default defineConfig({
           { text: 'Native plugins', link: '/plugins' },
           { text: 'Volume', link: '/guide/volume' },
           { text: 'Soundboard', link: '/guide/soundboard' },
+          { text: 'Virtual controls', link: '/guide/controls' },
           { text: 'MIDI', link: '/guide/midi' },
           { text: 'Scripts and automation', link: '/guide/macros' },
           { text: 'Display and touch', link: '/guide/display' },

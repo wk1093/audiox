@@ -24,6 +24,7 @@
 #include <thread>
 #include <chrono>
 #include <limits>
+#include <filesystem>
 
 static bool testClockEnabled = false;
 size_t BluetoothContext::copyRoutingDevices(BluetoothRoutingDevice *, size_t) const { return 0; }
@@ -33,6 +34,12 @@ static bool midiPathPresent = true;
 static constexpr const char *testMidiPath = "/audiox-test-midi-device";
 static int limitedWriteFd = -1;
 static size_t limitedWriteSize = SIZE_MAX;
+static unsigned failFsyncAt = 0, fsyncCalls = 0;
+
+extern "C" int fsync(int fd) {
+    if (failFsyncAt && ++fsyncCalls == failFsyncAt) { errno = ENOSPC; return -1; }
+    return syscall(SYS_fsync, fd);
+}
 
 extern "C" DIR *__real_opendir(const char *);
 extern "C" DIR *__wrap_opendir(const char *path) {
@@ -137,6 +144,168 @@ std::string readScriptsConfig() {
     std::ifstream file("config/scripts.txt");
     assert(file);
     return std::string(std::istreambuf_iterator<char>(file), {});
+}
+
+void testVirtualControls() {
+    const int cwd = open(".", O_RDONLY | O_DIRECTORY);
+    char temp[] = "/tmp/audiox-controls-test-XXXXXX";
+    assert(cwd >= 0 && mkdtemp(temp) && chdir(temp) == 0);
+    assert(mkdir("config", 0700) == 0 && mkdir("sfx", 0700) == 0);
+    touch("sfx/held.wav");
+    {
+        Audiox app;
+        ConfigStore config(&app);
+        auto map = std::make_unique<MidiMapData>();
+        map->effectStateCount = 2;
+        map->effectStates[0] = {"fx_1", "gain", 1, 1, 0, 0, 0, "", 0, 0, ""};
+        map->effectStates[1] = {"fx_2", "cut", 1, 1, 0, 0, 0, "", 0, 0, ""};
+        map->effectCcMappingCount = 2;
+        map->effectCcMappings[0] = {10, "fx_1", "level"};
+        map->effectCcMappings[1] = {11, "fx_2", "channels"};
+        map->effectToggleMappingCount = 2;
+        map->effectToggleMappings[0] = {40, "fx_1"};
+        map->effectToggleMappings[1] = {41, "fx_2"};
+        map->ccVolumeMappingCount = 1;
+        map->ccVolumeMappings[0] = {10, "soundboard_out"};
+        map->soundModeCount = 1;
+        map->soundModes[0] = {"held.wav", SOUNDBOARD_MODE_HOLD};
+        map->chordCount = 2;
+        map->chords[0].id = 50; map->chords[0].midiEnabled = 1; map->chords[0].note = 40;
+        strcpy(map->chords[0].name, "Pedal");
+        strcpy(map->chords[0].script, "hook('note_on', function(e) end); hook('note_off', function(e) end)");
+        map->chords[0].eventMask = 3;
+        map->chords[1] = map->chords[0]; map->chords[1].id = 51; map->chords[1].note = 41;
+        assert(config.writeMidiMapFile(map.get()) == RET_OK);
+        auto audio = std::make_unique<AudioContext>(&app);
+        auto midi = std::make_unique<MidiContext>(&app);
+        HttpServer http(&app);
+        const auto request = [&](const char *path, const std::string &body, const char *expected = "200 OK") {
+            int sockets[2];
+            assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+            assert(handleVirtualControls(&http, sockets[0], "POST", path, body.data(), body.size()) == 0);
+            char response[16384]{};
+            assert(read(sockets[1], response, sizeof(response) - 1) > 0);
+            if (!strstr(response, expected)) fprintf(stderr, "%s\n", response);
+            assert(strstr(response, expected));
+            close(sockets[0]); close(sockets[1]);
+        };
+        const auto importing = [&](const char *source, bool moving, unsigned x, unsigned y = 0) {
+            return "source_hex=" + scriptHexEncode(source) + "&move=" + (moving ? "1" : "0") +
+                "&kind=" + (strncmp(source, "effect_cc:", 10) == 0 ? "1" : "0") +
+                "&page=0&x=" + std::to_string(x) + "&y=" + std::to_string(y) + "&width=4&height=2&name_hex=506564616c";
+        };
+        request("/api/controls/import", importing("effect_cc:10:fx_1:level", false, 0));
+        assert(config.readMidiMapFile().effectCcMappingCount == 2);
+        request("/api/controls/import", importing("effect_cc:10:fx_1:level", true, 4));
+        auto saved = std::make_unique<MidiMapData>(config.readMidiMapFile());
+        assert(saved->effectCcMappingCount == 1 && saved->effectCcMappings[0].cc == 11 && saved->ccVolumeMappingCount == 1);
+        request("/api/controls/import", importing("effect_note:40:fx_1", true, 8));
+        assert(config.readMidiMapFile().chords[0].midiEnabled == 1);
+        const auto before = readMidiConfig();
+        failFsyncAt = 3; fsyncCalls = 0;
+        request("/api/controls/import", importing("script:50:0:40", true, 0, 2), "500 Internal Server Error");
+        failFsyncAt = 0;
+        assert(readMidiConfig() == before && config.readMidiMapFile().chords[0].midiEnabled == 1);
+        request("/api/controls/import", importing("script:50:0:40", true, 0, 2));
+        saved = std::make_unique<MidiMapData>(config.readMidiMapFile());
+        assert(saved->chordCount == 2 && !saved->chords[0].midiEnabled && saved->chords[1].midiEnabled);
+        assert(saved->virtualControls[3].eventKind == 1 && saved->virtualControls[3].number == 40);
+        request("/api/controls/import", importing("effect_note:41:fx_2", true, 0), "400 Bad Request");
+        assert(config.readMidiMapFile().effectToggleMappingCount == 1);
+        failFsyncAt = 1; fsyncCalls = 0;
+        request("/api/controls/import", importing("effect_note:41:fx_2", true, 4, 2), "500 Internal Server Error");
+        failFsyncAt = 0;
+        assert(config.readMidiMapFile().virtualControls.size() == 4 && config.readMidiMapFile().effectToggleMappingCount == 1);
+        const std::string button = "id=0&kind=0&action=1&page=0&x=4&y=2&width=4&height=2&eventKind=0&channel=0&number=0"
+            "&name_hex=4c6576656c20c3a9&target_hex=66785f31&param_hex=6c6576656c";
+        request("/api/controls/save", button);
+        request("/api/controls/save", button + "&id=0", "400 Bad Request");
+        saved = std::make_unique<MidiMapData>(config.readMidiMapFile());
+        assert(!strcmp(saved->virtualControls[4].name, "Level \xc3\xa9"));
+        const auto control = saved->virtualControls[4];
+        testClockEnabled = true; testNowMs = 1000;
+        std::string error;
+        assert(midi->virtualEvent(5, "web-test", true, 1, error, virtualControlRevision(control)));
+        assert(!midi->virtualEvent(5, "touch", false, 0, error));
+        midi->pollVirtualControls(2499);
+        assert(midi->virtualHolds.size() == 1);
+        testNowMs = 1200;
+        assert(midi->virtualEvent(5, "web-test", true, 1, error));
+        midi->pollVirtualControls(2699);
+        assert(midi->virtualHolds.size() == 1);
+        midi->pollVirtualControls(2700);
+        audiox::effects::SlotParams params{};
+        assert(midi->virtualHolds.empty() && audio->getEffectParams("fx_1", &params) == RET_OK && params.values[0] == 0);
+        assert(midi->virtualEvent(2, "web-test", true, .25f, error));
+        assert(midi->virtualEvent(2, "web-test", false, .25f, error));
+        assert(audio->getEffectParams("fx_1", &params) == RET_OK && params.values[0] == 1);
+        assert(midi->virtualEvent(3, "web-test", true, 1, error));
+        assert(audio->getEffectParams("fx_1", &params) == RET_OK && params.enabled == 0);
+        assert(midi->virtualEvent(3, "web-test", false, 0, error));
+        assert(audio->getEffectParams("fx_1", &params) == RET_OK && params.enabled == 0);
+        assert(midi->virtualEvent(4, "web-test", true, 1, error));
+        assert(midi->scripts.macroQueueCount && midi->scripts.macroQueue[0].event.kind == ScriptEventKind::NoteOn);
+        assert(midi->virtualEvent(4, "web-test", false, 0, error));
+        assert(midi->scripts.macroQueue[midi->scripts.macroQueueCount - 1].event.kind == ScriptEventKind::NoteOff);
+        midi->scripts.stopMacros();
+        assert(midi->virtualEvent(4, "web-test", true, 1, error));
+        ScriptEvent queued{0, 41, 127, true};
+        while (midi->scripts.macroQueueCount < SCRIPTS_MAX - 1) assert(midi->scripts.queueMacroEvent(1, queued));
+        assert(!midi->scripts.queueMacroEvent(1, queued));
+        assert(midi->virtualEvent(4, "web-test", false, 0, error));
+        assert(midi->scripts.macroQueueCount == SCRIPTS_MAX && midi->virtualHolds.empty());
+        midi->scripts.stopMacros();
+        FramebufferContext fb(&app);
+        fb.width = 600; fb.height = 400;
+        controlsUi.visible = true;
+        auto rect = controlRect(&fb, control, false);
+        TouchState touchState{};
+        touchState.x = rect.x + rect.width / 2; touchState.y = rect.y + rect.height / 2; touchState.is_pressed = true;
+        drawVirtualControls(&fb, &touchState);
+        assert(controlsUi.active == 5);
+        fb.resetUi();
+        assert(midi->virtualHolds.empty());
+        auto layout = control; layout.page = 2; layout.x = 6; layout.y = 4; layout.width = 3; layout.height = 1;
+        assert(saveControlLayout(&fb, layout));
+        assert(config.readMidiMapFile().virtualControls[4].page == 2);
+        controlsUi.visible = controlsUi.editing = true;
+        rect = controlRect(&fb, layout, true);
+        touchState.x = rect.x + 8; touchState.y = rect.y + 8; touchState.is_pressed = true;
+        drawVirtualControls(&fb, &touchState);
+        touchState.is_pressed = false; drawVirtualControls(&fb, &touchState);
+        touchState.x = 150; touchState.y = 400 - 64 + 10; touchState.is_pressed = true;
+        drawVirtualControls(&fb, &touchState);
+        touchState.is_pressed = false; drawVirtualControls(&fb, &touchState);
+        assert(config.readMidiMapFile().virtualControls[4].width == 4);
+        saved = std::make_unique<MidiMapData>(config.readMidiMapFile());
+        saved->virtualControls[4].action = VirtualControlAction::Global;
+        strcpy(saved->virtualControls[4].target, "sampler_toggle"); saved->virtualControls[4].param[0] = '\0';
+        assert(config.writeVirtualControls(saved.get()) == RET_OK);
+        assert(!midi->virtualEvent(5, "web-test", true, 1, error, virtualControlRevision(control)));
+        assert(!midi->samplerModeActive);
+        request("/api/controls/save", "id=0&kind=0&action=0&page=1&x=0&y=0&width=4&height=2&eventKind=0&channel=0&number=0"
+            "&name_hex=486f6c64&target_hex=68656c642e776176&param_hex=");
+        assert(midi->virtualEvent(6, "web-test", true, 1, error));
+        const auto stopped = audio->pendingSfxHoldStops.load();
+        assert(audio->startHeldSfx("./sfx/held.wav") == RET_OK);
+        assert(midi->virtualEvent(6, "web-test", false, 0, error));
+        assert(audio->pendingSfxHoldStops.load() == stopped);
+        request("/api/controls/save", "id=0&kind=2&action=3&page=1&x=4&y=0&width=4&height=2&eventKind=0&channel=0&number=0"
+            "&name_hex=566f6c756d65&target_hex=736f756e64626f6172645f6f7574&param_hex=");
+        assert(midi->virtualEvent(7, "web-test", true, .75f, error));
+        assert(audio->getThingGain("soundboard_out") == 1.5f);
+        assert(midi->virtualEvent(7, "web-test", false, .75f, error));
+        assert(audio->getThingGain("soundboard_out") == 1.5f);
+        assert(midi->virtualEvent(4, "web-test", true, 1, error));
+        request("/api/controls/delete", "id=4");
+        assert(midi->virtualHolds.empty() && config.readMidiMapFile().virtualControls.size() == 6);
+        testClockEnabled = false;
+        fb.resetUi();
+    }
+    assert(fchdir(cwd) == 0); close(cwd);
+    std::filesystem::remove_all(std::string(temp) + "/config");
+    std::filesystem::remove_all(std::string(temp) + "/sfx");
+    assert(rmdir(temp) == 0);
 }
 
 void testMultipleMidiInputs() {
@@ -261,7 +430,7 @@ void testMultipleMidiInputs() {
 
 } // namespace
 
-int main() {
+static void testSoundboardConfiguration() {
     int cwd = open(".", O_RDONLY | O_DIRECTORY);
     assert(cwd >= 0);
     char temp[] = "/tmp/audiox-soundboard-test-XXXXXX";
@@ -3311,4 +3480,9 @@ int main() {
     close(cwd);
     assert(rmdir(temp) == 0);
     puts("soundboard ordering, framebuffer sync, cleanup, MIDI lighting, and Cut persistence tests passed");
+}
+
+int main() {
+    testVirtualControls();
+    testSoundboardConfiguration();
 }

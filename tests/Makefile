@@ -371,9 +371,12 @@ SOUNDBOARD_CONFIG_TEST_SRCS = tests/native/config/soundboard_config_test.cpp src
     src/config/scenes.cpp src/http/scenes.cpp src/http/soundfonts.cpp src/system/hardware_telemetry.cpp \
 	src/system/usage_telemetry_store.cpp src/system/usage_telemetry.cpp \
 	src/config/basic.cpp src/config/midi_map.cpp src/config/backup.cpp src/config/storage.cpp \
-	src/midi/midi.cpp src/scripting/runtime.cpp src/midi/usb.cpp src/scripting/keyboard.cpp src/scripting/script.cpp src/scripting/storage.cpp src/scripting/utilities.cpp src/audio/setup.cpp src/audio/worker.cpp src/audio/plugins.cpp src/audio/gadget_volume.cpp src/audio/processing_fx.cpp src/audio/midi_clip.cpp \
+	src/midi/midi.cpp src/midi/controls.cpp src/scripting/runtime.cpp src/midi/usb.cpp src/scripting/keyboard.cpp src/scripting/script.cpp src/scripting/storage.cpp src/scripting/utilities.cpp src/audio/setup.cpp src/audio/worker.cpp src/audio/plugins.cpp src/audio/gadget_volume.cpp src/audio/processing_fx.cpp src/audio/midi_clip.cpp \
 	src/http/server.cpp src/http/logs.cpp src/init/recovery.cpp src/touch/touch.cpp src/bluetooth/hci.cpp \
 	$(AUDIO_EFFECT_SRCS)
+
+SOUNDBOARD_FRAMEBUFFER_TEST_SRCS = src/framebuffer/hardware.cpp src/framebuffer/drawing.cpp src/framebuffer/kms.cpp
+$(OUT_DIR)/host/audiox-soundboard-config-test: $(SOUNDBOARD_FRAMEBUFFER_TEST_SRCS)
 
 .PHONY: test-scenes
 test-scenes: $(OUT_DIR)/host/audiox-scenes-test
@@ -408,7 +411,7 @@ $(OUT_DIR)/host/audiox-soundboard-config-test: $(SOUNDBOARD_CONFIG_TEST_SRCS) te
 	$(call step_msg,TESTCC,$@)
 	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Wno-format-truncation -Wno-unused-parameter -Iinclude -I$(HOST_LUA_INCLUDE_DIR) \
 		-DROOT_MOUNT_POINT='"."' -ffunction-sections -fdata-sections \
-		-Wl,--gc-sections -Wl,--wrap=opendir -o "$@" $(SOUNDBOARD_CONFIG_TEST_SRCS) src/audio/graph.cpp src/audio/hotplug.cpp src/config/router.cpp \
+		-Wl,--gc-sections -Wl,--wrap=opendir -o "$@" $(SOUNDBOARD_CONFIG_TEST_SRCS) $(SOUNDBOARD_FRAMEBUFFER_TEST_SRCS) src/audio/graph.cpp src/audio/hotplug.cpp src/config/router.cpp \
 		$(HOST_LUA_STATIC_LIB) $(shell pkg-config --cflags --libs alsa) -pthread -lm
 
 test-boot-recovery: $(OUT_DIR)/host/audiox-boot-recovery-test

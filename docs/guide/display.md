@@ -39,6 +39,7 @@ The bottom controls are:
   this is not system suspend, shutdown, or guaranteed backlight power control.
 - **Reboot:** restart the device.
 - **Shutdown:** request power-off.
+- **Controls:** open the shared virtual-control pages.
 
 ::: warning Local power actions
 The local Reboot and Shutdown buttons act directly; do not expect the browser's
@@ -68,6 +69,28 @@ Long names are shortened visually; use descriptive, distinguishable filenames.
 File/order updates are checked about every two seconds and are deferred while a
 touch is down, so a pad should not move underneath an ongoing press. If the
 display is stale, release touch, wait, and refresh the web soundboard.
+
+## Shared virtual controls
+
+Open **Controls** from the meter view's bottom buttons or the soundboard header.
+**Home** returns to the configured meter/soundboard view. The **<** and **>**
+buttons select one of eight pages, shared with the WebUI's
+[Controls page](./controls).
+
+Press/release buttons, drag sliders horizontally, and drag knobs vertically.
+Controls act on their assigned target directly; MIDI devices are not required.
+Held controls release when touch ends, when leaving the screen, or when the
+display resets. Runtime leases also protect abandoned presses.
+
+Use **Edit** to select and drag a control without triggering it. The lower
+**X/Y**, **W/H**, and **Pg** buttons change its position, width/height in grid
+cells, and page. Valid changes save immediately and appear in the WebUI.
+Overlapping or out-of-bounds changes are rejected and reported on screen.
+Create controls and assign action targets in the WebUI; use **Done** to return
+to performance mode.
+
+These gestures have native automated coverage; physical touchscreen behavior
+still needs verification on your panel.
 
 ## Disconnecting and reconnecting a display
 

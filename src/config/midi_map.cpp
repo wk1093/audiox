@@ -21,6 +21,41 @@
 
 namespace {
 
+static bool parseVirtualControl(const char *line, VirtualControl &control) {
+    const std::string text(line);
+    std::vector<std::string> fields;
+    for (size_t start = 0; start <= text.size();) {
+        const size_t comma = text.find(',', start);
+        fields.push_back(text.substr(start, comma == std::string::npos ? comma : comma - start));
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    if (fields.size() != 14) return false;
+    uint32_t numbers[11]{};
+    for (unsigned i = 0; i < 11; ++i) {
+        if (fields[i].empty() || fields[i].find_first_not_of("0123456789") != std::string::npos) return false;
+        char *end = nullptr;
+        errno = 0;
+        const unsigned long number = strtoul(fields[i].c_str(), &end, 10);
+        if (errno || *end || number > (i ? 255U : UINT32_MAX)) return false;
+        numbers[i] = static_cast<uint32_t>(number);
+    }
+    control.id = numbers[0];
+    control.kind = static_cast<VirtualControlKind>(numbers[1]);
+    control.action = static_cast<VirtualControlAction>(numbers[2]);
+    control.page = numbers[3];
+    control.x = numbers[4];
+    control.y = numbers[5];
+    control.width = numbers[6];
+    control.height = numbers[7];
+    control.eventKind = numbers[8];
+    control.channel = numbers[9];
+    control.number = numbers[10];
+    return scriptHexDecode(fields[11].c_str(), control.name, sizeof(control.name)) &&
+        scriptHexDecode(fields[12].c_str(), control.target, sizeof(control.target)) &&
+        scriptHexDecode(fields[13].c_str(), control.param, sizeof(control.param));
+}
+
 static inline char *trimLeft(char *s) {
     while (s && (*s == ' ' || *s == '\t')) {
         ++s;
@@ -963,6 +998,17 @@ static int readMidiMapPath(const char *path, MidiMapData *out, bool scriptsOnly 
             } else {
                 printf("[CONFIG] [WARN] Invalid or excess key_chord entry\n");
             }
+        } else if (strcmp(key, "virtual_control") == 0) {
+            VirtualControl control;
+            auto controls = data.virtualControls;
+            std::string error;
+            if (parseVirtualControl(value, control)) controls.push_back(control);
+            else error = "Invalid virtual control encoding.";
+            if (!error.empty() || !validateVirtualControls(controls, error)) {
+                printf("[CONFIG] [WARN] %s\n", error.c_str());
+                continue;
+            }
+            data.virtualControls = std::move(controls);
         } else if (strcmp(key, "device_mode") == 0) {
             const char *comma = strrchr(value, ',');
             if (!comma || (strcmp(comma + 1, "normal") != 0 && strcmp(comma + 1, "keyboard") != 0) ||
@@ -1334,6 +1380,14 @@ static int writeMidiMapPath(const char *path, MidiMapData *data, bool scriptsOnl
         fprintf(fd, "device_mode=%s,%s\n", scriptHexEncode(mode.id).c_str(),
                 mode.keyboard ? "keyboard" : "normal");
     }
+    for (const auto &control : data->virtualControls) {
+        fprintf(fd, "virtual_control=%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%s,%s,%s\n",
+                control.id, unsigned(control.kind), unsigned(control.action), unsigned(control.page),
+                unsigned(control.x), unsigned(control.y), unsigned(control.width), unsigned(control.height),
+                unsigned(control.eventKind), unsigned(control.channel), unsigned(control.number),
+                scriptHexEncode(control.name).c_str(), scriptHexEncode(control.target).c_str(),
+                scriptHexEncode(control.param).c_str());
+    }
 
     uint32_t cvCount = data->ccVolumeMappingCount;
     if (cvCount > MIDI_CC_VOLUME_MAPPINGS_MAX) {
@@ -1668,6 +1722,11 @@ int ConfigStore::writeMidiMapFile(MidiMapData *data) {
     if (!data) {
         return RET_ERR;
     }
+    std::string controlsError;
+    if (!validateVirtualControls(data->virtualControls, controlsError)) {
+        printf("[CONFIG] [WARN] %s\n", controlsError.c_str());
+        return RET_ERR;
+    }
     if (data->deviceModes.size() > 32) {
         printf("[CONFIG] [WARN] MIDI device mode capacity exceeded\n");
         return RET_ERR;
@@ -1811,6 +1870,29 @@ int ConfigStore::writeMidiMapFile(MidiMapData *data) {
     if (rc != RET_OK || fxRc != RET_OK) {
         return RET_ERR;
     }
+    return RET_OK;
+}
+
+int ConfigStore::writeVirtualControls(MidiMapData *data, const MidiMapData *previous, bool scriptsChanged) {
+    std::string error;
+    if (!data || !validateVirtualControls(data->virtualControls, error) || (scriptsChanged && !previous)) {
+        printf("[CONFIG] [WARN] Invalid virtual control save: %s\n", error.c_str());
+        return RET_ERR;
+    }
+    if (writeMidiMapPath(MIDI_MAP_REAL_FILE_PATH, data) != RET_OK) {
+        invalidateConfigCache();
+        return RET_ERR;
+    }
+    if (scriptsChanged && writeMidiMapPath(SCRIPTS_FILE_PATH, data, true) != RET_OK) {
+        auto original = std::make_unique<MidiMapData>(*previous);
+        const int scripts = writeMidiMapPath(SCRIPTS_FILE_PATH, original.get(), true);
+        const int controls = writeMidiMapPath(MIDI_MAP_REAL_FILE_PATH, original.get());
+        if (scripts != RET_OK || controls != RET_OK)
+            printf("[CONFIG] [ERR] Virtual control move rollback failed; inspect MIDI and script mappings\n");
+        invalidateConfigCache();
+        return RET_ERR;
+    }
+    invalidateConfigCache();
     return RET_OK;
 }
 

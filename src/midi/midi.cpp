@@ -1,4 +1,5 @@
 #include "midi/context.hpp"
+#include "midi/controls.hpp"
 #include "config/scenes.hpp"
 
 #include <dirent.h>
@@ -228,24 +229,6 @@ static int buildAbsoluteSfxPath(const char *configured, char *out, size_t outSz)
 
     int n = snprintf(out, outSz, "%s/%s", SFX_ROOT_DIR, configured);
     return (n > 0 && (size_t)n < outSz) ? RET_OK : RET_ERR;
-}
-
-static uint8_t resolveSoundMode(const MidiMapData &data, const char *sfxPath) {
-    if (!sfxPath || !sfxPath[0]) {
-        return SOUNDBOARD_MODE_PLAY;
-    }
-
-    uint32_t count = data.soundModeCount;
-    if (count > MIDI_SOUND_MODES_MAX) {
-        count = MIDI_SOUND_MODES_MAX;
-    }
-    for (uint32_t i = 0; i < count; ++i) {
-        if (strcmp(data.soundModes[i].sfxPath, sfxPath) == 0) {
-            return (data.soundModes[i].mode == SOUNDBOARD_MODE_HOLD) ? SOUNDBOARD_MODE_HOLD : SOUNDBOARD_MODE_PLAY;
-        }
-    }
-
-    return SOUNDBOARD_MODE_PLAY;
 }
 
 static uint8_t resolveMappedAction(const MidiMapData &data, uint8_t note, uint8_t channel) {
@@ -706,7 +689,7 @@ void MidiContext::refreshLightingFromState() {
         }
 
         uint8_t stateKind = LIGHT_STATE_MAPPED;
-        uint8_t mode = resolveSoundMode(cachedMidiMap, m.sfxPath);
+        uint8_t mode = midiSoundMode(cachedMidiMap, m.sfxPath);
         if (mode == SOUNDBOARD_MODE_HOLD && holdActive && heldNote == note) {
             stateKind = LIGHT_STATE_PLAYING;
         } else if (sfxInPlayingList(this, m.sfxPath)) {
@@ -797,6 +780,7 @@ void MidiContext::poll() {
     }
 
     uint64_t now = monotonicMillis();
+    pollVirtualControls(now);
     if (now >= nextUsbConfigMs) {
         ConfigData cfg = app->config->readConfigFile();
         passthroughMode = cfg.midiPassthrough;
@@ -1320,7 +1304,7 @@ void MidiContext::pollInput(MidiInput &input, uint64_t now) {
                     continue;
                 }
 
-                uint8_t mode = resolveSoundMode(cachedMidiMap, mapping->sfxPath);
+                uint8_t mode = midiSoundMode(cachedMidiMap, mapping->sfxPath);
                 int holdMode = (mode == SOUNDBOARD_MODE_HOLD) ? 1 : 0;
 
                 int triggerRc = RET_ERR;

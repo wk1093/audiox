@@ -35,6 +35,7 @@ or `mode=keyboard`.
 | Bind a knob to a volume | [Volume](./volume) |
 | Map a parameter, bypass note, or effect LED | [Effects](./effects) |
 | Bind a named automation to a channel/note | [Scripts](./macros) |
+| Copy or move a binding to a virtual button, slider, or knob | [Controls](./controls) |
 | Expose USB MIDI or keyboard to the computer | [Config](./config) |
 
 Connecting a MIDI controller does not automatically forward it to a host computer.

@@ -683,6 +683,164 @@
   });
   on('POST', '/api/effect/midi_light/delete', ({ body }) => { delete S.effectLights[form(body).id]; return ok({ id: form(body).id }); });
 
+  // Virtual controls share the device protocol, without replaying MIDI messages.
+  const controlHolds = new Map();
+  function controlRevision(c) {
+    let hash = 2166136261;
+    const add = byte => { hash = Math.imul(hash ^ byte, 16777619) >>> 0; };
+    [c.kind, c.action, c.eventKind, c.channel, c.number].forEach(add);
+    for (const text of [c.target, c.param]) { new TextEncoder().encode(text).forEach(add); add(0); }
+    return hash || 1;
+  }
+  function controlTarget(c) {
+    if (c.action === 0) return S.sounds.some(s => s.name === c.target);
+    if ([1, 2].includes(c.action)) {
+      const fx = findFx(c.target);
+      return !!fx && (c.action === 2 || specFor(fx.type).some(p => p[0] === c.param));
+    }
+    if (c.action === 3) return things().some(t => t.id === c.target);
+    if (c.action === 4) {
+      const script = S.scripts.find(s => String(s.id) === c.target);
+      return !!script && !!(script.event_mask & (c.eventKind === 2 ? 4 : c.eventKind === 1 ? 3 : 128));
+    }
+    if (c.action === 5) return ['stop_all', 'sampler_toggle', 'passthrough_toggle', 'sustain_toggle'].includes(c.target);
+    return c.action === 6 && S.scenes.some(s => s.id === c.target);
+  }
+  function controlValue(c) {
+    const fx = findFx(c.target);
+    if (c.action === 1 && fx) {
+      const p = specFor(fx.type).find(p => p[0] === c.param);
+      return p ? clamp((paramValue(fx, c.param) - p[2]) / (p[3] - p[2]), 0, 1) : 0;
+    }
+    if (c.action === 2) return fx?.midiHook === 1 ? Number(S.activeInstrument === c.target) : Number(!!fx?.enabled);
+    if (c.action === 3) return clamp((S.gains[c.target] ?? 1) / 2, 0, 1);
+    if (c.action === 5) return Number(c.target === 'sampler_toggle' ? S.samplerActive :
+      c.target === 'passthrough_toggle' ? S.passthroughOnly : c.target === 'sustain_toggle' ? S.sustain : false);
+    return c.value || 0;
+  }
+  function releaseControl(id) {
+    const hold = controlHolds.get(id);
+    if (!hold) return;
+    const c = hold.control;
+    if (c.action === 1 && findFx(c.target)) {
+      const p = specFor(findFx(c.target).type).find(p => p[0] === c.param);
+      if (p) findFx(c.target).params[c.param] = p[2];
+    }
+    if (c.action === 0) for (let i = voices.length - 1; i >= 0; --i) if (voices[i].controlId === id) voices.splice(i, 1);
+    c.value = 0;
+    const current = S.controls.find(c => c.id === id);
+    if (current) current.value = 0;
+    controlHolds.delete(id);
+  }
+  function expireControls() {
+    for (const [id, hold] of controlHolds) if (Date.now() >= hold.expires) releaseControl(id);
+  }
+  setInterval(expireControls, 250);
+  function controlBindings() {
+    const list = [];
+    const add = (source, c, remove) => list.push({ id: 0, kind: 0, page: 0, x: 0, y: 0, width: 4, height: 2,
+      eventKind: 0, channel: 0, number: 0, param: '', ...c, source, remove });
+    for (const m of S.mappings) add(`sound:${m.note}:${m.sfx}`, { name: m.sfx, action: 0, target: m.sfx },
+      () => { S.mappings = S.mappings.filter(other => other !== m); });
+    for (const m of S.actions) add(`global:${m.note}:${m.action}:${m.channel || 0}`,
+      { name: m.action, action: 5, target: m.action }, () => { S.actions = S.actions.filter(other => other !== m); });
+    for (const m of S.ccVolumes) add(`volume:${m.cc}:${m.id}`, { name: m.id, action: 3, target: m.id, kind: 1 },
+      () => { S.ccVolumes = S.ccVolumes.filter(other => other !== m); });
+    for (const [id, parameters] of Object.entries(S.effectCc)) for (const [param, cc] of Object.entries(parameters))
+      add(`effect_cc:${cc}:${id}:${param}`, { name: `${id} ${param}`, action: 1, target: id, param, kind: 1 },
+        () => { delete S.effectCc[id][param]; });
+    for (const [id, note] of Object.entries(S.effectToggle))
+      add(`effect_note:${note}:${id}`, { name: `${id} toggle`, action: 2, target: id }, () => { delete S.effectToggle[id]; });
+    for (const script of S.scripts.filter(s => s.midi_enabled)) add(`script:${script.id}:${script.channel}:${script.note}`,
+      { name: script.name, action: 4, target: String(script.id), channel: script.channel, number: script.note,
+        eventKind: script.event_mask & 3 ? 1 : 2, kind: script.event_mask & 3 ? 0 : 1 },
+      () => { script.midi_enabled = false; });
+    return list;
+  }
+  on('GET', '/api/controls', () => {
+    expireControls();
+    return reply({ controls: S.controls.map(c => ({ ...c, revision: controlRevision(c), value: controlValue(c), available: controlTarget(c) })),
+      bindings: controlBindings().map(({ remove, ...c }) => c) });
+  });
+  function saveControl(body, importing) {
+    const f = form(body);
+    const source = importing && controlBindings().find(b => b.source === unhex(f.source_hex));
+    if (importing && !source) return fail('MIDI mapping changed. Refresh before copying or moving it.', 409);
+    const c = source ? { ...source } : { id: Number(f.id), action: Number(f.action),
+      target: unhex(f.target_hex), param: unhex(f.param_hex), eventKind: Number(f.eventKind), channel: Number(f.channel), number: Number(f.number) };
+    for (const key of ['kind', 'page', 'x', 'y', 'width', 'height']) c[key] = Number(f[key]);
+    c.name = unhex(f.name_hex);
+    if (c.action === 4 && c.kind !== 0) c.eventKind = 2;
+    if (!c.id) { c.id = 1; while (S.controls.some(other => other.id === c.id)) ++c.id; }
+    else if (!S.controls.some(other => other.id === c.id)) return fail('Control not found.', 404);
+    const candidate = S.controls.filter(other => other.id !== c.id).concat(c);
+    const fits = other => other.page >= 0 && other.page < 8 && other.x >= 0 && other.y >= 0 &&
+      other.width > 0 && other.height > 0 && other.x + other.width <= 12 && other.y + other.height <= 8 &&
+      !candidate.some(b => b.id !== other.id && b.page === other.page && other.x < b.x + b.width &&
+        b.x < other.x + other.width && other.y < b.y + b.height && b.y < other.y + other.height);
+    if (candidate.length > 64 || ![0, 1, 2].includes(c.kind) || ![0, 1, 2, 3, 4, 5, 6].includes(c.action) ||
+        ![c.page, c.x, c.y, c.width, c.height, c.eventKind, c.channel, c.number].every(Number.isInteger) ||
+        c.eventKind < 0 || c.eventKind > 2 || c.channel < 0 || c.channel > 15 || c.number < 0 || c.number > 127 ||
+        !c.name || new TextEncoder().encode(c.name).length > 63 || /[\x00-\x1f\x7f]/.test(c.name) ||
+        !candidate.every(fits) || (c.kind !== 0 && ![1, 3, 4].includes(c.action))) return fail('Invalid control or overlapping layout.');
+    if (!controlTarget(c)) return fail('Control target or script event hook is unavailable.');
+    releaseControl(c.id);
+    delete c.source; delete c.remove;
+    S.controls = candidate;
+    if (source && f.move === '1') source.remove();
+    return reply('Virtual controls saved.');
+  }
+  on('POST', '/api/controls/save', ({ body }) => saveControl(body, false));
+  on('POST', '/api/controls/import', ({ body }) => saveControl(body, true));
+  on('POST', '/api/controls/delete', ({ body }) => {
+    const id = Number(form(body).id);
+    if (!S.controls.some(c => c.id === id)) return fail('Control not found.', 404);
+    releaseControl(id); S.controls = S.controls.filter(c => c.id !== id);
+    return reply('Control deleted.');
+  });
+  on('POST', '/api/controls/event', ({ body }) => {
+    expireControls();
+    const f = form(body), id = Number(f.id), value = Number(f.value), pressed = f.pressed === '1';
+    const c = S.controls.find(c => c.id === id);
+    if (!c) return fail('Control not found.', 404);
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(f.owner || '') || !['0', '1'].includes(f.pressed) ||
+        !Number.isFinite(value) || value < 0 || value > 1) return fail('Invalid control event.');
+    const hold = controlHolds.get(id);
+    if (hold && hold.owner !== f.owner) return fail('This control is held by another screen.', 409);
+    if (!pressed && c.kind === 0) { releaseControl(id); return ok(); }
+    if (Number(f.revision) !== controlRevision(c)) return fail('Control binding changed. Release and press again.', 409);
+    if (hold) { hold.expires = Date.now() + 1500; return ok(); }
+    if (!controlTarget(c)) return fail('Control target is unavailable.', 409);
+    if (c.action === 1) {
+      const fx = findFx(c.target), p = specFor(fx.type).find(p => p[0] === c.param);
+      fx.params[c.param] = p[2] + value * (p[3] - p[2]);
+    } else if (c.action === 2) {
+      const fx = findFx(c.target);
+      if (fx.midiHook === 1) S.activeInstrument = S.activeInstrument === fx.id ? '' : fx.id;
+      else fx.enabled = !fx.enabled;
+    } else if (c.action === 3) S.gains[c.target] = value * 2;
+    else if (c.action === 4) {
+      const script = S.scripts.find(s => String(s.id) === c.target);
+      log('SCRIPT', 'info', `Script ${script.id}: virtual ${c.eventKind ? 'MIDI hook' : 'run hook'} queued (${Math.round(value * 127)})`);
+      if (/sound\.play\("([^"]+)"/.test(script.script)) playSound(RegExp.$1);
+    } else if (c.action === 5) {
+      if (c.target === 'stop_all') voices.splice(0);
+      else if (c.target === 'sampler_toggle') S.samplerActive = !S.samplerActive;
+      else if (c.target === 'passthrough_toggle') S.passthroughOnly = !S.passthroughOnly;
+      else S.sustain = !S.sustain;
+    } else if (c.action === 6) recallScene(S.scenes.find(s => s.id === c.target));
+    else if (c.action === 0) {
+      const holding = S.modes[c.target] === 'hold';
+      if (holding && [...controlHolds.values()].some(h => h.control.action === 0 && S.modes[h.control.target] === 'hold'))
+        return fail('Another held sound is already active.', 409);
+      if (S.samplerActive) S.samplerSelection = c.target;
+      else { playSound(c.target, holding); if (holding) voices[voices.length - 1].controlId = c.id; }
+    }
+    c.value = value;
+    if (c.kind === 0) controlHolds.set(id, { control: { ...c }, owner: f.owner, expires: Date.now() + 1500 });
+    return ok();
+  });
+
   // Plugins
   on('GET', '/api/plugins', () => reply({ plugins: S.plugins }));
   on('GET', '/api/soundfonts', () => reply({ soundfonts: [] }));

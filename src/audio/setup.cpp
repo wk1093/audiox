@@ -495,7 +495,9 @@ int AudioContext::triggerPreloadedSfxPitch(const char *basename, float pitchRati
 }
 
 int AudioContext::startHeldSfx(const char *sfxPath) {
-    return queueSfxByPath(this, sfxPath, 1, 1.0f);
+    const int rc = queueSfxByPath(this, sfxPath, 1, 1.0f);
+    if (rc == RET_OK) heldSfxGeneration.fetch_add(1, std::memory_order_relaxed);
+    return rc;
 }
 
 int AudioContext::reloadSfxBank() {
@@ -623,10 +625,12 @@ uint32_t AudioContext::loadedSfxCount() const {
 }
 
 void AudioContext::stopHeldSfx() {
+    heldSfxGeneration.fetch_add(1, std::memory_order_relaxed);
     pendingSfxHoldStops.fetch_add(1U, std::memory_order_relaxed);
 }
 
 void AudioContext::stopAllSfx() {
+    heldSfxGeneration.fetch_add(1, std::memory_order_relaxed);
     pendingSfxStopAll.fetch_add(1U, std::memory_order_relaxed);
 }
 

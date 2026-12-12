@@ -213,6 +213,7 @@ struct AudioContext {
     std::atomic<uint32_t> deviceGeneration;
     std::mutex rescanMutex;
     std::atomic<uint32_t> pendingSfxHoldStops;
+    std::atomic<uint64_t> heldSfxGeneration{0};
     std::atomic<uint32_t> pendingSfxStopAll;
     AudioSfxClipSlot sfxSlots[AUDIO_SFX_SLOT_COUNT];
     uint64_t sfxBankRevision[AUDIO_SFX_SLOT_COUNT]{};

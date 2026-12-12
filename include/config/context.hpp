@@ -1,4 +1,5 @@
 #pragma once
+#include "config/controls.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -267,6 +268,7 @@ struct MidiMapData {
     uint8_t samplerKeyboardChannel;
     uint8_t samplerRootNote;
     std::vector<MidiDeviceMode> deviceModes;
+    std::vector<VirtualControl> virtualControls;
     uint32_t ccVolumeMappingCount;
     MidiCcVolumeMapping ccVolumeMappings[MIDI_CC_VOLUME_MAPPINGS_MAX];
     uint32_t effectStateCount;
@@ -319,6 +321,7 @@ struct ConfigStore {
     // midi_map.txt: note→sfx mappings + lighting config (separate from config.txt)
     MidiMapData readMidiMapFile() const;
     int writeMidiMapFile(MidiMapData *data);
+    int writeVirtualControls(MidiMapData *data, const MidiMapData *previous = nullptr, bool scriptsChanged = false);
     int purgeMissingSoundMappings(MidiMapData *data);
     int listSoundboardFiles(char (*files)[MIDI_SFX_PATH_MAX], uint32_t capacity, uint32_t *count) const;
 

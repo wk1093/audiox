@@ -59,6 +59,7 @@
         <button class="tab-btn" data-tab="effects">Effects</button>
         <button class="tab-btn" data-tab="volume">Volume</button>
         <button class="tab-btn" data-tab="soundboard">Soundboard</button>
+        <button class="tab-btn" data-tab="controls">Controls</button>
         <button class="tab-btn" data-tab="midi">MIDI</button>
         <button class="tab-btn" data-tab="scripts">Scripts</button>
         <button class="tab-btn" data-tab="config">Config</button>
@@ -202,6 +203,29 @@
     </section>
 
     <!-- Volume page -->
+    <section class="page" data-page="controls">
+      <div class="row wrap">
+        <h2>Virtual controls</h2>
+        <label>Page <select id="controls-page" aria-label="Control page"></select></label>
+        <button id="controls-add">Add control</button>
+        <button id="controls-edit" class="flat" aria-pressed="false">Edit layout</button>
+      </div>
+      <p id="controls-status" class="small" role="status">Buttons, sliders, and knobs share pages and layouts with the touchscreen.</p>
+      <p class="small">Edit layout to drag controls. Select a control while editing to change its size, page, or action.</p>
+      <div id="controls-grid" class="controls-grid" aria-label="Virtual control surface"></div>
+      <p id="controls-empty">This page is empty. Add a control or copy a MIDI mapping below.</p>
+      <details open>
+        <summary>Copy or move a MIDI mapping</summary>
+        <p class="small">Choose one exact mapping. Copy keeps it; Move removes just that binding when you save the new control.</p>
+        <div class="controls-import">
+          <input id="controls-binding-filter" type="search" placeholder="Filter MIDI mappings" aria-label="Filter MIDI mappings">
+          <select id="controls-binding" aria-label="MIDI mapping"></select>
+          <button id="controls-copy">Copy to control</button>
+          <button id="controls-move">Move to control</button>
+        </div>
+      </details>
+    </section>
+
     <section class="page" data-page="volume">
       <div class="vol-layout">
         <div class="vol-header card">
@@ -830,6 +854,35 @@ end)
       <button id="confirm-accept" class="warn">Continue</button>
     </div>
   </dialog>
+  <dialog id="controls-dialog" class="controls-dialog" aria-labelledby="controls-dialog-title">
+    <div class="row"><h2 id="controls-dialog-title">Virtual control</h2><button id="controls-dialog-close" class="flat" autofocus>Cancel</button></div>
+    <p id="control-import-note" class="small" hidden></p>
+    <form id="controls-editor">
+      <div class="controls-fields">
+        <label>Name <input id="control-name" maxlength="63" required></label>
+        <label>Kind <select id="control-kind"><option value="0">Button</option><option value="1">Slider</option><option value="2">Knob</option></select></label>
+        <label>Action <select id="control-action"><option value="0">Sound</option><option value="1">Effect parameter</option><option value="2">Effect toggle</option><option value="3">Volume</option><option value="4">Script</option><option value="5">Global action</option><option value="6">Scene</option></select></label>
+        <label>Target <select id="control-target" required></select></label>
+        <label id="control-param-field">Parameter <select id="control-param"></select></label>
+        <label>Page (1–8) <input id="control-page" type="number" min="1" max="8" required></label>
+        <label>Column (1–12) <input id="control-x" type="number" min="1" max="12" required></label>
+        <label>Row (1–8) <input id="control-y" type="number" min="1" max="8" required></label>
+        <label>Width (cells) <input id="control-width" type="number" min="1" max="12" required></label>
+        <label>Height (cells) <input id="control-height" type="number" min="1" max="8" required></label>
+      </div>
+      <fieldset id="control-script-fields" hidden>
+        <legend>Script event</legend>
+        <div class="controls-fields">
+          <label>Event <select id="control-eventKind"><option value="0">Run</option><option value="1">Note on/off</option><option value="2">Control change</option></select></label>
+          <label>Channel (1–16) <input id="control-channel" type="number" min="1" max="16" required></label>
+          <label>Note / CC (0–127) <input id="control-number" type="number" min="0" max="127" required></label>
+        </div>
+      </fieldset>
+      <p class="small">Buttons are momentary. Toggles and scene recalls run on press. Sliders and knobs retain their value; script sliders/knobs send CC events.</p>
+      <div class="row"><button id="control-save" type="submit">Save control</button><button id="control-delete" class="warn" type="button" hidden>Delete control</button></div>
+    </form>
+  </dialog>
+
   <dialog id="effect-dialog" class="effect-dialog" aria-labelledby="effect-dialog-title" aria-describedby="effect-dialog-status">
     <header class="effect-dialog-header">
       <div>
@@ -874,6 +927,7 @@ end)
   <script src="/logs.js"></script>
   <script src="/plugins.js"></script>
   <script src="/effects.js"></script>
+  <script src="/controls.js"></script>
   <script src="/releases.js"></script>
   <script src="/updates.js"></script>
   <script src="/telemetry.js"></script>

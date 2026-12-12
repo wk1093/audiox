@@ -141,6 +141,7 @@ struct ScriptEvent {
     bool active{false};
     bool initial{false};
     uint32_t desktopSession{0};
+    bool virtualMomentary{false};
 };
 
 // Evaluate text once into an isolated, bounded plan. No actions are executed.

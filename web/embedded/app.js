@@ -91,6 +91,8 @@ if (effectsManager) {
   );
 }
 
+const controlsManager = AudioxControls.create({ api: window.AudioxApi, notify: setStatus });
+
 const builtinEffectTypes = ['gain', 'distortion', 'pitch', 'reverb', 'gate', 'cut',
   'compressor', 'limiter', 'eq', 'multiband', 'noise_reduction',
   'advanced_eq', 'bass_enhancer', 'crossfeed', 'maximizer', 'delay', 'looper', 'harp', 'piano', 'primitive_synth', 'fm_synth', 'soundfont'];
@@ -182,6 +184,8 @@ function setActiveTab(tab) {
     cancelChordLearn();
   }
   state.activeTab = tab;
+  if (tab === 'controls') controlsManager.start();
+  else controlsManager.stop();
   document.querySelectorAll('.tab-btn').forEach((el) => {
     el.classList.toggle('active', el.dataset.tab === tab);
     if (el.dataset.tab === tab) el.setAttribute('aria-current', 'page');

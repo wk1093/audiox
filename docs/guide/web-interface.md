@@ -42,11 +42,18 @@ remains beside the editor.
 | Effects | Manage plugins and open compact shortcuts to effect dialogs | [Effects](./effects) |
 | Volume | Monitor per-channel meters, set node gain, and assign MIDI knobs | [Volume](./volume) |
 | Soundboard | Upload, play, replace, order, and map short audio clips | [Soundboard](./soundboard) |
+| Controls | Create buttons, sliders, and knobs with shared touchscreen pages; copy or move MIDI mappings | [Virtual controls](./controls) |
 | MIDI | Assign global actions, configure pitched sample playback, and set controller lights | [MIDI](./midi) |
 | Scripts | Create named keyboard shortcuts or Lua automations; run them from the web or MIDI | [Scripts](./macros) |
 | Config | Change USB gadget settings and back up or restore your setup | [Config and backups](./config) |
 | System | Inspect device information and logs, restart, shut down, and install firmware | [System](./system) |
 | Desktop | View companion status and manually move Linux audio streams | [Desktop](./desktop) |
+
+## Virtual controls
+
+The **Controls** page creates buttons, sliders, and knobs with shared touchscreen
+pages and layouts. Assign actions directly or copy/move one exact MIDI binding.
+See [Virtual controls](./controls) for editing, script hooks, and release safety.
 
 ## Understand what Save means
 

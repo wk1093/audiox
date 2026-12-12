@@ -124,6 +124,8 @@ static const AudioxPluginMidiV1 descriptor = {
 ```
 
 See `examples/plugins/synth/` for a Karplus-Strong synthesizer example and `examples/plugins/delay/` for a stateful delay plugin with configurable `feedback` and `mix`.
+The [Looper pedal effect](./guide/midi.md#looper-pedal-effect) is built in, not a
+plugin; it requires no package installation.
 
 All strings and the descriptor must remain valid for the module's lifetime.
 Parameter specifications must match the package's order, names, labels, and values.
@@ -307,6 +309,10 @@ The host serves only package assets, not `module.bc`, `axm.txt`, or `.checksums`
 Custom controls run in an opaque-origin iframe with `sandbox="allow-scripts"`
 and a restrictive CSP: no network connections, external resources, form
 submissions, popups, or parent DOM access. Never add `allow-same-origin`.
+Only plugin asset responses permit same-origin framing (`X-Frame-Options:
+SAMEORIGIN` and CSP `frame-ancestors 'self'`); other HTTP responses retain
+`X-Frame-Options: DENY`. Reverse proxies must preserve these per-response policies
+instead of adding a blanket framing ban to plugin assets.
 Script/style URLs are limited to that package's asset directory on the current
 device origin. Like any untrusted webpage, a custom frame can navigate itself;
 the sandbox is not a guarantee against misleading content or tracking.

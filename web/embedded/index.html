@@ -401,6 +401,12 @@ end)
     <section class="page" data-page="midi">
       <div class="midi-layout">
         <section class="card stack">
+          <h2>MIDI Devices</h2>
+          <p class="small">Normal uses soundboard, actions, and channel-based keyboard controls. Synth / Keyboard sends every channel to the selected sampler or active instrument without triggering soundboard controls. Assignments are saved per device connection/USB port.</p>
+          <button id="btn-midi-devices-refresh">Refresh Devices</button>
+          <div id="midi-devices" class="stack" aria-live="polite"></div>
+        </section>
+        <section class="card stack">
           <h2>Actions</h2>
           <p class="small" style="margin:0 0 8px;">Assign MIDI notes to global actions.</p>
           <div class="midi-action-row">

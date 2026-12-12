@@ -113,6 +113,42 @@ int main(int argc, char **argv) {
         const auto initialStatus = supervisor.statusJson();
         {
             std::lock_guard<std::mutex> lock(ctx->effectsMutex);
+            builtin.type = audiox::effects::EFFECT_LOOPER;
+            builtin.midiHook = audiox::effects::MIDI_HOOK_CONTROLLER;
+            audiox::effects::setSlotDefaultsForType(&builtin, builtin.type);
+            ctx->effectStatesSeq.fetch_add(1, std::memory_order_release);
+        }
+        const auto looperLevelIs = [&](float expected) {
+            return std::fabs(ctx->nodeChannelLevels[2][0].load() - expected) < 0.01f;
+        };
+        until([&] { return looperLevelIs(0.09375f); }, service);
+        const auto pedal = [&](uint8_t note) {
+            assert(ctx->sendMidiToEffect("builtin_gain", 0x97, note, 100, 7) == RET_OK);
+            assert(ctx->sendMidiToEffect("builtin_gain", 0x87, note, 0, 7) == RET_OK);
+        };
+        pedal(60);
+        for (unsigned block = 0; block < 30; ++block) {
+            service();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        pedal(60);
+        until([&] { return looperLevelIs(0.1875f); }, service);
+        pedal(61);
+        until([&] { return looperLevelIs(0.09375f); }, service);
+        pedal(60);
+        until([&] { return looperLevelIs(0.1875f); }, service);
+        pedal(62);
+        until([&] { return looperLevelIs(0.09375f); }, service);
+        {
+            std::lock_guard<std::mutex> lock(ctx->effectsMutex);
+            builtin.type = audiox::effects::EFFECT_GAIN;
+            builtin.midiHook = audiox::effects::MIDI_HOOK_OFF;
+            builtin.values[0] = 0.5f;
+            ctx->effectStatesSeq.fetch_add(1, std::memory_order_release);
+        }
+        until([&] { return levelIs(0.09375f); }, service);
+        {
+            std::lock_guard<std::mutex> lock(ctx->effectsMutex);
             effect.values[0] = 1.5f;
             ctx->effectStatesSeq.fetch_add(1, std::memory_order_release);
         }

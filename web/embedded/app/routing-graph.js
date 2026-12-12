@@ -154,7 +154,7 @@ function ensureRoutingGraph() {
     compressor: 'Compressor', limiter: 'Limiter', eq: 'Parametric EQ',
     multiband: 'Multiband Compressor', noise_reduction: 'Noise Reduction',
     advanced_eq: 'Advanced EQ', bass_enhancer: 'Bass Enhancer', crossfeed: 'Crossfeed', maximizer: 'Maximizer',
-    delay: 'Delay', harp: 'Harp Synth', piano: 'Piano Synth',
+    delay: 'Delay', looper: 'Looper', harp: 'Harp Synth', piano: 'Piano Synth',
     primitive_synth: 'Primitive Synth', fm_synth: 'FM Synth', soundfont: 'SoundFont Synth',
   };
   for (const [type, label] of Object.entries(advancedEffects)) {
@@ -232,7 +232,7 @@ function ensureRoutingGraph() {
               title: 'Delete Audio Mixer?', label: 'Delete mixer',
             })) return;
             try {
-              await deleteRoutingHelper();
+              await deleteRoutingHelper(routingViewId(node));
               await loadRoutingThingsWithOptions({ silent: true, force: true });
               await loadRoutingFile();
               setStatus('Audio Mixer deleted', 'ok');
@@ -294,11 +294,11 @@ function ensureRoutingGraph() {
       state.graph.remove(node);
       state.internalGraphMutation = false;
       createRoutingHelper()
-        .then(async () => {
+        .then(async (created) => {
           await loadRoutingThingsWithOptions({ silent: true, force: true });
           await loadRoutingFile();
           if (pos) {
-            state.positions.routing_helper = pos;
+            state.positions[created.id] = pos;
           }
           rebuildRoutingGraph();
           setStatus('Audio Mixer created', 'ok');

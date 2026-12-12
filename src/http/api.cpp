@@ -2510,6 +2510,57 @@ static void upsertEffectStateFromRuntime(MidiMapData *map,
 	map->effectParamCount = writeCount;
 }
 
+static int handleMidiDevices(HttpServer *server, int cfd, const char *method,
+                             const char *body, size_t body_len) {
+	if (!server->app || !server->app->midi) {
+		static const char error[] = "MIDI unavailable\n";
+		return server->sendResponse(cfd, "503 Service Unavailable", "text/plain", error, sizeof(error) - 1);
+	}
+	auto &midi = *server->app->midi;
+	if (strcmp(method, "POST") == 0) {
+		char id[512]{};
+		std::string hex, mode;
+		bool valid = body && body_len <= 1100 && !memchr(body, '\0', body_len);
+		bool hasHex = false, hasMode = false;
+		if (valid) {
+			std::string_view fields(body, body_len);
+			while (!fields.empty()) {
+				const size_t separator = fields.find('&');
+				const auto field = fields.substr(0, separator);
+				const size_t equals = field.find('=');
+				const auto key = field.substr(0, equals);
+				if (equals == std::string_view::npos) { valid = false; break; }
+				if (key == "id_hex" && !hasHex) { hex = field.substr(equals + 1); hasHex = true; }
+				else if (key == "mode" && !hasMode) { mode = field.substr(equals + 1); hasMode = true; }
+				else { valid = false; break; }
+				if (separator == std::string_view::npos) break;
+				fields.remove_prefix(separator + 1);
+			}
+		}
+		if (!valid || !scriptHexDecode(hex.c_str(), id, sizeof(id)) || !id[0] ||
+			(mode != "normal" && mode != "keyboard")) {
+			static const char error[] = "Expected hex-encoded device id_hex and mode=normal or keyboard\n";
+			return server->sendResponse(cfd, "400 Bad Request", "text/plain", error, sizeof(error) - 1);
+		}
+		if (midi.setDeviceMode(id, mode == "keyboard") != RET_OK) {
+			static const char error[] = "Could not save MIDI device mode; reconnect the device and try again\n";
+			return server->sendResponse(cfd, "409 Conflict", "text/plain", error, sizeof(error) - 1);
+		}
+	} else if (strcmp(method, "GET") != 0) return sendMethodNotAllowed(server, cfd);
+	std::string out = "{\"devices\":[";
+	bool first = true;
+	for (const auto &input : midi.inputs) {
+		if (input.fd < 0) continue;
+		if (!first) out += ",";
+		first = false;
+		out += "{\"id\":\"" + audiox::json::escape(input.id) + "\",\"name\":\"" +
+			audiox::json::escape(input.name) + "\",\"path\":\"" + audiox::json::escape(input.path) +
+			"\",\"mode\":\"" + (input.keyboard ? "keyboard" : "normal") + "\"}";
+	}
+	out += "]}\n";
+	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out.data(), out.size());
+}
+
 static int handleMidiSamplerMode(HttpServer *server, int cfd, const char *method) {
 	if (!server || !server->app || !method) return -1;
 	if (strcmp(method, "GET") != 0 && strcmp(method, "POST") != 0)
@@ -2529,9 +2580,7 @@ static int handleMidiSamplerMode(HttpServer *server, int cfd, const char *method
 }
 
 static bool effectSupportsMidi(const audiox::effects::SlotParams &params) {
-	return audiox::effects::isBuiltinMidiInstrument(params.type) ||
-		   audiox::plugin::supportsMidi(params.type) ||
-		   (params.pluginHost && params.pluginHost->supportsMidi());
+	return audiox::effects::isMidiCapableSlot(params);
 }
 
 static int handleMidiSamplerInstrument(HttpServer *server,
@@ -2565,7 +2614,8 @@ static int handleMidiSamplerInstrument(HttpServer *server,
 				static const char nf[] = "effect not found\n";
 				return server->sendResponse(cfd, "404 Not Found", "text/plain; charset=utf-8", nf, sizeof(nf) - 1);
 			}
-			if (!effectSupportsMidi(params) || params.midiHook == audiox::effects::MIDI_HOOK_OFF) {
+			if (!effectSupportsMidi(params) || params.type == audiox::effects::EFFECT_LOOPER ||
+				params.midiHook == audiox::effects::MIDI_HOOK_OFF) {
 				static const char bad[] = "effect is not hooked to the MIDI keyboard channel\n";
 				return server->sendResponse(cfd, "409 Conflict", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
 			}
@@ -3307,7 +3357,8 @@ static int handleEffects(HttpServer *server,
 		}
 		const bool midiCapable = effectSupportsMidi(params);
 		const bool midiActive = params.enabled &&
-			((params.midiHook == audiox::effects::MIDI_HOOK_ALWAYS && midiCapable) ||
+			(((params.midiHook == audiox::effects::MIDI_HOOK_ALWAYS ||
+			   params.midiHook == audiox::effects::MIDI_HOOK_CONTROLLER) && midiCapable) ||
 			 (params.midiHook == audiox::effects::MIDI_HOOK_INSTRUMENT && server->app->midi &&
 			  strcmp(server->app->midi->activeInstrumentId, slots[i].thingId) == 0));
 		n = snprintf(out + off,
@@ -3361,8 +3412,8 @@ static int handleEffectMidiHook(HttpServer *server,
 	}
 	char *ep = NULL;
 	long hook = strtol(hookBuf, &ep, 10);
-	if (!ep || *ep != '\0' || hook < 0 || hook > 2) {
-		static const char bad[] = "hook must be 0, 1, or 2\n";
+	if (!ep || *ep != '\0' || hook < 0 || hook > audiox::effects::MIDI_HOOK_CONTROLLER) {
+		static const char bad[] = "hook must be 0, 1, 2, or 3\n";
 		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
 	}
 	audiox::effects::SlotParams params = {};
@@ -3372,6 +3423,10 @@ static int handleEffectMidiHook(HttpServer *server,
 	}
 	if (hook > 0 && !effectSupportsMidi(params)) {
 		static const char bad[] = "effect does not support MIDI channel hooks\n";
+		return server->sendResponse(cfd, "409 Conflict", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+	}
+	if (hook == audiox::effects::MIDI_HOOK_INSTRUMENT && params.type == audiox::effects::EFFECT_LOOPER) {
+		static const char bad[] = "looper is an effect, not a MIDI instrument\n";
 		return server->sendResponse(cfd, "409 Conflict", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
 	}
 	if (server->app->audio->setEffectMidiHook(idBuf, (uint8_t)hook) != RET_OK ||
@@ -5077,7 +5132,8 @@ static int handleRoutingHelper(HttpServer *server,
 							   int cfd,
 							   const char *method,
 							   const char *path,
-							   bool enabled) {
+							   bool enabled,
+							   const char *body, size_t body_len) {
 	(void)path;
 	if (!server || !server->app || !server->app->config || !server->app->audio || !method) {
 		return -1;
@@ -5087,14 +5143,24 @@ static int handleRoutingHelper(HttpServer *server,
 	}
 
 	RouterConfig router = server->app->config->router();
-	router.setRoutingHelper(enabled);
-	int rc = server->app->audio->reloadRoutingGraph();
+	char requested[64] = "routing_helper";
+	if (enabled) {
+		AudioGraphThingInfo things[AUDIO_GRAPH_MAX_THINGS]{};
+		if (server->app->audio->copyRoutingThings(things, AUDIO_GRAPH_MAX_THINGS) >= AUDIO_GRAPH_MAX_THINGS) {
+			static const char error[] = "Routing node capacity reached\n";
+			return server->sendResponse(cfd, "409 Conflict", "text/plain", error, sizeof(error) - 1);
+		}
+	}
+	if (!enabled && body) (void)body_get_value(body, body_len, "id", requested, sizeof(requested));
+	std::string id = requested;
+	int rc = router.updateRoutingHelper(enabled, id);
+	if (rc == RET_OK) rc = server->app->audio->reloadRoutingGraph();
 	if (rc == RET_ERR) {
 		static const char err[] = "{\"ok\":false,\"error\":\"routing helper update failed\"}\n";
 		return server->sendResponse(cfd, "500 Internal Server Error", "application/json; charset=utf-8", err, sizeof(err) - 1);
 	}
-	static const char ok[] = "{\"ok\":true}\n";
-	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", ok, sizeof(ok) - 1);
+	const std::string ok = "{\"ok\":true,\"id\":\"" + id + "\"}\n";
+	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", ok.data(), ok.size());
 }
 
 static int handleBluetoothPair(HttpServer *server,
@@ -6530,8 +6596,9 @@ static int handlePlugins(HttpServer *server, int cfd, const char *method, const 
             "Content-Security-Policy: sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' " +
             source + "; style-src 'unsafe-inline' " + source +
             "; connect-src 'none'; img-src data:; form-action 'none'; "
-            "base-uri 'none'; frame-src 'none'\r\n";
-        return server->sendResponseWithHeaders(cfd, "200 OK", mime, asset.data(), asset.size(), nullptr, policy.c_str());
+            "base-uri 'none'; frame-src 'none'; frame-ancestors 'self'\r\n";
+        return server->sendResponseWithHeaders(cfd, "200 OK", mime, asset.data(), asset.size(),
+            nullptr, policy.c_str(), true);
     }
     return reply("404 Not Found", "unknown plugin endpoint\n");
 }
@@ -7024,11 +7091,11 @@ int handleApiRequest(HttpServer *server,
 	}
 
 	if (strcmp(path, HTTP_ROUTING_HELPER_CREATE_PATH) == 0) {
-		return handleRoutingHelper(server, cfd, method, path, true);
+		return handleRoutingHelper(server, cfd, method, path, true, body, body_len);
 	}
 
 	if (strcmp(path, HTTP_ROUTING_HELPER_DELETE_PATH) == 0) {
-		return handleRoutingHelper(server, cfd, method, path, false);
+		return handleRoutingHelper(server, cfd, method, path, false, body, body_len);
 	}
 
 	if (strcmp(path, HTTP_BLUETOOTH_DEVICES_PATH) == 0) {
@@ -7208,6 +7275,8 @@ int handleApiRequest(HttpServer *server,
 	if (strcmp(path, HTTP_MIDI_SAMPLER_CONFIG_PATH) == 0) {
 		return handleMidiSamplerConfig(server, cfd, method, path, body, body_len);
 	}
+	if (strcmp(path, HTTP_API_PREFIX "midi/devices") == 0)
+		return handleMidiDevices(server, cfd, method, body, body_len);
 	if (strcmp(path, HTTP_MIDI_SAMPLER_MODE_PATH) == 0) {
 		return handleMidiSamplerMode(server, cfd, method);
 	}

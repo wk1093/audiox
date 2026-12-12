@@ -8,7 +8,7 @@ DECLARE(0); DECLARE(1); DECLARE(2); DECLARE(3); DECLARE(4); DECLARE(5);
 DECLARE(6); DECLARE(7); DECLARE(8); DECLARE(9); DECLARE(10);
 DECLARE(11); DECLARE(12); DECLARE(13); DECLARE(14);
 DECLARE(15); DECLARE(16); DECLARE(17); DECLARE(18); DECLARE(19);
-DECLARE(20);
+DECLARE(20); DECLARE(21);
 #undef DECLARE
 
 using namespace audiox::graph;
@@ -58,7 +58,7 @@ static void processStereoNode(Block *block, BlockNode &node) {
     bool silent = true;
     for (unsigned channel = 0; channel < linked; ++channel)
         silent = silent && silentInput(block, node.inputs[channel]);
-    if (silent && ((*node.silentChannels & bits) == bits ||
+    if (silent && ((node.params.type != EFFECT_LOOPER && (*node.silentChannels & bits) == bits) ||
                    !builtinNeedsSilentProcessing(node.params, node.states[0]))) {
         for (unsigned channel = 0; channel < linked; ++channel) node.outputs[channel] = block->silence;
         *node.silentChannels |= bits;
@@ -90,6 +90,9 @@ static void processStereoNode(Block *block, BlockNode &node) {
             break;
         case EFFECT_SOUNDFONT:
             audiox_dsp_20(node.inputs[0], node.outputStorage[0], BUFFER_FRAMES, p, node.states[0], &io);
+            break;
+        case EFFECT_LOOPER:
+            audiox_dsp_21(node.inputs[0], node.outputStorage[0], BUFFER_FRAMES, p, node.states[0], &io);
             break;
         default: break;
         }

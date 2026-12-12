@@ -118,6 +118,33 @@ const pluginFx = {
   plugin_ui: true, plugin_status: 'ready',
 };
 
+test('built-in looper has pedal buttons and MIDI mappings without plugin or instrument UI', async () => {
+  const params = { pedal: 0, stop: 0, clear: 0, pedal_note: 60, stop_note: 61, clear_note: 62, feedback: 1, level: 1 };
+  const fx = { id: 'fx_4', type: 'looper', enabled: true, midi_capable: true, midi_hook: 3, params,
+    param_meta: Object.keys(params).map(name => ({ name, label: name, min: 0,
+      max: name.endsWith('_note') ? 127 : name === 'level' ? 2 : 1, default: params[name] })) };
+  const f = fixture({ effects: [fx] });
+  await f.effects.loadEffects();
+  assert.equal(f.effects.isPluginEffect(fx), false);
+  assert.equal(f.effects.typeLabel(fx), 'Looper');
+  assert.equal(find(f.panel, el => el.tagName === 'IFRAME'), undefined);
+  const hook = find(f.panel, el => el.getAttribute('aria-label') === 'MIDI channel hook for Looper 4');
+  assert.ok(hook);
+  assert.deepEqual(hook.children.map(el => el.value), ['2', '3', '0']);
+  const pedal = find(f.panel, el => el.tagName === 'BUTTON' && el.textContent === 'Record / Play / Overdub');
+  const pressed = pedal.listeners.click();
+  await new Promise(setImmediate);
+  await f.flush();
+  await pressed;
+  const values = f.calls.filter(call => call.url === '/api/effect/set')
+    .map(call => new URLSearchParams(call.body).get('value'));
+  assert.deepEqual(values, ['1', '0']);
+  assert.equal(pedal.disabled, false);
+  f.state.fail = { url: '/api/effect/set', status: 503, text: 'offline' };
+  await pedal.listeners.click();
+  assert.ok(f.notices.some(([message]) => /Looper.*failed.*offline/.test(message)));
+});
+
 test('plugin templates use a separate category and retain creation and catalog lifecycle', () => {
   const registered = {};
   const window = { LiteGraph: { registered_node_types: registered,

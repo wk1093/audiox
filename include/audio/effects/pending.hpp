@@ -11,6 +11,7 @@
 #include "audio/effects/bass_enhancer.hpp"
 #include "audio/effects/stereo.hpp"
 #include "audio/effects/delay.hpp"
+#include "audio/effects/looper.hpp"
 #include "audio/effects/harp.hpp"
 #include "audio/effects/piano.hpp"
 #include "audio/effects/primitive_synth.hpp"
@@ -57,6 +58,7 @@ inline bool builtinHasPendingAudio(uint8_t type, const void *memory, float thres
     case EFFECT_CROSSFEED: return crossfeedHasPendingAudio(*static_cast<const CrossfeedState *>(memory), threshold);
     case EFFECT_MAXIMIZER: return maximizerHasPendingAudio(*static_cast<const MaximizerState *>(memory), threshold);
     case EFFECT_DELAY: return delayHasPendingAudio(*static_cast<const DelayState *>(memory), threshold);
+    case EFFECT_LOOPER: return looperHasPendingAudio(*static_cast<const LooperState *>(memory));
     case EFFECT_HARP: return harpHasPendingAudio(*static_cast<const HarpState *>(memory), threshold);
     case EFFECT_PIANO: return pianoHasPendingAudio(*static_cast<const PianoState *>(memory), threshold);
     case EFFECT_PRIMITIVE_SYNTH:
@@ -70,6 +72,9 @@ inline bool builtinHasPendingAudio(uint8_t type, const void *memory, float thres
 }
 
 inline bool builtinNeedsSilentProcessing(const SlotParams &params, const void *memory) {
+    if (params.type == EFFECT_LOOPER)
+        return params.values[0] >= 0.5f || params.values[1] >= 0.5f || params.values[2] >= 0.5f ||
+            (memory && looperHasPendingAudio(*static_cast<const LooperState *>(memory)));
     if (builtinHasPendingAudio(params.type, memory, 1.0e-12f)) return true;
     if (!memory) return false;
     switch (params.type) {

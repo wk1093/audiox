@@ -675,3 +675,25 @@ test('stereo connections resolve to backend edges or split/merge bindings', () =
   assert.deepEqual(routing.resolveRoutingConnection({ ...ctx, advanced: true },
     { id: 'mic', slot: 1 }, { id: 'fx', slot: 0 }).edges, [route('mic', 'fx', 1, 0)]);
 });
+test('routing serializes every mixer and creates/deletes by independent IDs', async () => {
+  const { apiContext } = require('./support/api-context.js');
+  const vm = require('node:vm');
+  const source = require('./support/app-source.js').appSource();
+  const calls = [];
+  const context = apiContext({
+    state: {
+      nodes: [{ id: 'routing_helper' }, { id: 'routing_helper_2' }, { id: 'fx_1' }],
+      edges: [], dormantEdges: [],
+    },
+    fetch: async (url, options) => {
+      calls.push({ url, ...options });
+      return { ok: true, text: async () => '{"ok":true,"id":"routing_helper_3"}' };
+    },
+  });
+  vm.runInContext(source.slice(source.indexOf('function formatRoutingText('),
+    source.indexOf('async function createEffectFromTemplate(')), context);
+  assert.match(context.formatRoutingText(), /node=routing_helper\nnode=routing_helper_2\n/);
+  assert.equal((await context.createRoutingHelper()).id, 'routing_helper_3');
+  await context.deleteRoutingHelper('routing_helper_2');
+  assert.equal(calls.at(-1).body, 'id=routing_helper_2');
+});

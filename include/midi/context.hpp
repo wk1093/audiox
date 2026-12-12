@@ -6,15 +6,26 @@
 #include "config/context.hpp"
 #include "scripting/context.hpp"
 
+struct MidiInput {
+    int fd{-1};
+    char path[256]{};
+    char id[512]{};
+    char name[128]{};
+    bool keyboard{false};
+    uint8_t runningStatus{0};
+    uint8_t dataBuf[2]{};
+    int dataHave{0};
+    int dataNeed{0};
+    MidiStream stream;
+    bool toggleDown[16][128]{};
+    bool sustain[16]{};
+};
+
 struct MidiContext {
     Audiox *app;
     int fd;
     int connected;
     char devPath[256];
-    uint8_t runningStatus;
-    uint8_t dataBuf[2];
-    int dataHave;
-    int dataNeed;
     uint64_t nextProbeMs;
     uint32_t lastNoteSeq;
     uint8_t lastNote;
@@ -39,18 +50,21 @@ struct MidiContext {
     uint8_t samplerSelectedValid;
     char samplerSelectedSfx[MIDI_SFX_PATH_MAX];
     char activeInstrumentId[64]{};
-    MidiStream usbStream;
     uint64_t nextUsbConfigMs{0};
     uint8_t passthroughMode{0};
     bool passthroughOnly{false};
-    bool passthroughToggleDown[16][128]{};
     bool keyboardEnabled{false};
     ScriptContext scripts{*this};
+    std::vector<MidiInput> inputs;
 
     MidiContext(Audiox *context);
 
     void poll();
     void disconnect();
+    void pollInput(MidiInput &input, uint64_t now);
+    void closeInput(MidiInput &input);
+    void releaseKeyboardNotes(MidiInput &input);
+    int setDeviceMode(const char *id, bool keyboard);
 
     // Send 3-byte raw MIDI message to the connected device.
     void sendRawMidi(uint8_t b0, uint8_t b1, uint8_t b2);
@@ -65,6 +79,7 @@ struct MidiContext {
     void refreshLightingFromState();
     void toggleSamplerMode();
     void dispatchKeyboardMidi(uint8_t status, uint8_t data0, uint8_t data1);
+    void dispatchAlwaysMidi(uint8_t status, uint8_t data0, uint8_t data1, bool controllerOnly = false);
     void setSustain(bool enabled);
     void toggleSustain();
     void setActiveInstrument(const char *effectId);

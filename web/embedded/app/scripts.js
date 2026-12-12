@@ -15,7 +15,7 @@ async function loadScriptDeviceChoices(type) {
   const devices = bluetooth ? data.devices : data.things;
   if (!Array.isArray(devices)) throw new Error('Invalid device discovery response');
   return devices.filter(item => item && (bluetooth ? item.paired && typeof item.address === 'string' :
-    typeof item.id === 'string' && !item.id.startsWith('fx_') && item.id !== 'routing_helper'))
+    typeof item.id === 'string' && !item.id.startsWith('fx_') && !isRoutingHelperId(item.id)))
     .map(item => ({ value: bluetooth ? item.address : item.id,
       label: item.name || (bluetooth ? item.address : item.id) }));
 }

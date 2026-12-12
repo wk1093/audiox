@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <vector>
+#include <algorithm>
 #include <string>
 #include <fcntl.h>
 #include <unistd.h>
@@ -18,10 +19,11 @@ static constexpr const char *ROUTING_SCHEMA_HEADER = "# audiox routing v";
 
 static void trimRouteText(char *text);
 
-static bool loadRoutingHelper() {
+static std::vector<std::string> loadRoutingHelpers() {
+    std::vector<std::string> helpers;
     FILE *fp = fopen(ROUTING_REAL_FILE_PATH, "r");
     if (!fp) {
-        return false;
+        return helpers;
     }
     ConfigTextSchemaStatus schema =
         checkConfigTextSchema(fp, ROUTING_SCHEMA_HEADER, ROUTING_SCHEMA_VERSION);
@@ -29,21 +31,22 @@ static bool loadRoutingHelper() {
         schema == ConfigTextSchemaStatus::Invalid ||
         schema == ConfigTextSchemaStatus::IoError) {
         fclose(fp);
-        return false;
+        return helpers;
     }
 
     char line[ROUTE_TEXT_MAX];
-    bool enabled = false;
     while (fgets(line, sizeof(line), fp)) {
         trimRouteText(line);
-        if (strcmp(line, "node=routing_helper") == 0 ||
-            strcmp(line, "helper=routing_helper") == 0) {
-            enabled = true;
-            break;
+        const char *id = strncmp(line, "node=", 5) == 0 ? line + 5 :
+                         strncmp(line, "helper=", 7) == 0 ? line + 7 : "";
+        if (isRoutingHelperId(id) &&
+            std::find(helpers.begin(), helpers.end(), id) == helpers.end() &&
+            helpers.size() < 32) {
+            helpers.emplace_back(id);
         }
     }
     fclose(fp);
-    return enabled;
+    return helpers;
 }
 
 static void trimRouteText(char *text) {
@@ -121,7 +124,7 @@ static int saveRoutes(const std::vector<std::string> &routes) {
                ROUTING_REAL_FILE_PATH);
         return RET_ERR;
     }
-    bool helperEnabled = loadRoutingHelper();
+    const auto helpers = loadRoutingHelpers();
     audiox::AtomicConfigFile output(ROUTING_REAL_FILE_PATH);
     FILE *fp = output.get();
     if (!fp) {
@@ -130,9 +133,7 @@ static int saveRoutes(const std::vector<std::string> &routes) {
     }
 
     fprintf(fp, "# audiox routing v%u\n", ROUTING_SCHEMA_VERSION);
-    if (helperEnabled) {
-        fprintf(fp, "node=routing_helper\n");
-    }
+    for (const auto &id : helpers) fprintf(fp, "node=%s\n", id.c_str());
     for (size_t i = 0; i < routes.size() && i < ROUTE_COUNT_MAX; ++i) {
         fprintf(fp, "edge=%s\n", routes[i].c_str());
     }
@@ -264,15 +265,51 @@ void RouterConfig::replaceAllRoutes(const char *const *routes, size_t count) {
 }
 
 bool RouterConfig::hasRoutingHelper() const {
-    return loadRoutingHelper();
+    return !loadRoutingHelpers().empty();
 }
 
 void RouterConfig::setRoutingHelper(bool enabled) {
     (void)saveRoutingHelper(enabled);
 }
 
+std::vector<std::string> RouterConfig::routingHelpers() const {
+    return loadRoutingHelpers();
+}
+
+int RouterConfig::updateRoutingHelper(bool create, std::string &id) {
+    auto helpers = loadRoutingHelpers();
+    std::vector<std::string> routes;
+    if (loadRoutes(&routes) != RET_OK) return RET_ERR;
+    if (create) {
+        if (helpers.size() >= 32) return RET_ERR;
+        unsigned number = 1;
+        do { id = "routing_helper_" + std::to_string(number++); }
+        while (std::find(helpers.begin(), helpers.end(), id) != helpers.end());
+        helpers.push_back(id);
+    } else {
+        auto found = std::find(helpers.begin(), helpers.end(), id);
+        if (found == helpers.end()) return RET_ERR;
+        helpers.erase(found);
+        routes.erase(std::remove_if(routes.begin(), routes.end(), [&](const std::string &route) {
+            const auto first = route.find(',');
+            const auto second = route.find(',', first == std::string::npos ? first : first + 1);
+            return route.substr(0, first) == id ||
+                (first != std::string::npos && route.substr(first + 1, second - first - 1) == id);
+        }), routes.end());
+    }
+    return replaceSceneRoutes(routes, helpers);
+}
+
 int RouterConfig::replaceSceneRoutes(const std::vector<std::string> &routes, bool helper) {
+    return replaceSceneRoutes(routes, helper ? std::vector<std::string>{"routing_helper"} :
+                                               std::vector<std::string>{});
+}
+
+int RouterConfig::replaceSceneRoutes(const std::vector<std::string> &routes,
+                                    const std::vector<std::string> &helpers) {
     if (routes.size() > ROUTE_COUNT_MAX) return RET_ERR;
+    if (helpers.size() > 32) return RET_ERR;
+    for (const auto &id : helpers) if (!isRoutingHelperId(id.c_str())) return RET_ERR;
     const auto schema = checkConfigTextFileSchema(ROUTING_REAL_FILE_PATH,
         ROUTING_SCHEMA_HEADER, ROUTING_SCHEMA_VERSION);
     if (schema == ConfigTextSchemaStatus::Unsupported || schema == ConfigTextSchemaStatus::Invalid ||
@@ -284,7 +321,7 @@ int RouterConfig::replaceSceneRoutes(const std::vector<std::string> &routes, boo
         return RET_ERR;
     }
     fprintf(fp, "# audiox routing v%u\n", ROUTING_SCHEMA_VERSION);
-    if (helper) fprintf(fp, "node=routing_helper\n");
+    for (const auto &id : helpers) fprintf(fp, "node=%s\n", id.c_str());
     for (const auto &route : routes) fprintf(fp, "edge=%s\n", route.c_str());
     if (output.commit() == 0) return RET_OK;
     printf("[CONFIG] [WARN] cannot save scene routing: %s\n", strerror(errno));

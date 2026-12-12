@@ -497,8 +497,10 @@ size_t AudioContext::copyRoutingThings(AudioGraphThingInfo *out, size_t cap) con
     size_t count = 0;
     appendThing(out, cap, &count, "soundboard_out", "Soundboard", 0, 2);
     RouterConfig router = app && app->config ? app->config->router() : RouterConfig();
-    if (router.hasRoutingHelper()) {
-        appendThing(out, cap, &count, "routing_helper", "Audio Mixer", 2, 2);
+    for (const auto &id : router.routingHelpers()) {
+        char label[96];
+        snprintf(label, sizeof(label), "Audio Mixer%s", id == "routing_helper" ? "" : id.c_str() + 14);
+        appendThing(out, cap, &count, id.c_str(), label, 2, 2);
     }
     AudioEffectSlotState fxStates[32] = {};
     int fxCount = listEffects(fxStates, sizeof(fxStates) / sizeof(fxStates[0]));
@@ -752,9 +754,9 @@ int AudioContext::reloadRoutingGraph() {
     const uint16_t droppedPaths = audiox::graph::expandRoutingHelper(&next);
     if (droppedPaths > 0) {
         skipped += droppedPaths;
-        next.skippedEdgeCount = static_cast<uint16_t>(skipped);
+        next.skippedEdgeCount = static_cast<uint16_t>(std::min(skipped, int(UINT16_MAX)));
         snprintf(next.status, sizeof(next.status),
-                 "routing helper capacity: %u active paths, %u skipped path(s); %u total skipped",
+                 "routing helper capacity/cycles: %u active paths, %u skipped path(s); %u total skipped",
                  (unsigned)next.edgeCount, (unsigned)droppedPaths, (unsigned)next.skippedEdgeCount);
     }
 

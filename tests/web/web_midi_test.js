@@ -5,6 +5,61 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = require('./support/app-source.js').appSource();
 
+test('MIDI device modes list independently, save encoded identities, and restore failed changes', async () => {
+  const calls = [], notices = [], elements = new Map();
+  let fail = false, devices = [
+    { id: 'usb:1-2&D0', name: '<Keyboard>', path: '/dev/snd/midiC2D0', mode: 'keyboard' },
+    { id: 'usb:1-3:D0', name: 'Pads', path: '/dev/snd/midiC3D0', mode: 'normal' },
+  ];
+  const element = () => ({
+    children: [], dataset: {}, append(...items) { this.children.push(...items); },
+    replaceChildren() { this.children = []; },
+    setAttribute(name, value) { this[name] = value; },
+    addEventListener(name, callback) { this[name] = callback; },
+    set innerHTML(value) { throw new Error(`Unsafe HTML: ${value}`); },
+  });
+  const context = apiContext({
+    TextEncoder,
+    document: { createElement: element, getElementById(id) {
+      if (!elements.has(id)) elements.set(id, element());
+      return elements.get(id);
+    } },
+    AudioxUI: { resolve() {} },
+    setStatus: (...args) => notices.push(args),
+    fetch: async (url, options) => {
+      calls.push({ url, ...options });
+      assert.equal(url, '/api/midi/devices');
+      if (fail) return { ok: false, status: 409, text: async () => 'Device disconnected' };
+      return { ok: true, text: async () => JSON.stringify({ devices }) };
+    },
+  });
+  vm.runInContext(source.slice(source.indexOf('let midiDevicesPending'),
+    source.indexOf('async function loadMidiActions(')), context);
+  vm.runInContext(source.slice(source.indexOf('function chordHexEncode('),
+    source.indexOf('function chordHexDecode(')), context);
+  await context.loadMidiDevices();
+  const container = elements.get('midi-devices');
+  assert.equal(container.children.length, 2);
+  assert.equal(container.children[0].children[0].textContent, '<Keyboard> (/dev/snd/midiC2D0)');
+  const select = container.children[0].children[1];
+  assert.equal(select.value, 'keyboard');
+  await context.loadMidiDevices();
+  assert.equal(container.children[0].children[1], select);
+  select.value = 'normal';
+  await select.change();
+  assert.equal(calls.at(-1).body, 'id_hex=7573623a312d32264430&mode=normal');
+  fail = true;
+  select.value = 'keyboard';
+  await select.change();
+  assert.equal(select.value, 'normal');
+  assert.equal(select.disabled, false);
+  assert.match(notices.at(-1)[0], /Device disconnected/);
+  fail = false;
+  devices = [];
+  await context.loadMidiDevices();
+  assert.equal(container.textContent, 'No MIDI devices connected.');
+});
+
 test('passthrough-only status, binding and toggle use the MIDI API and surface errors', async () => {
   const elements = new Map(), calls = [], notices = [];
   let active = false, fail = false;

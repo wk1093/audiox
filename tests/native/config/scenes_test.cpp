@@ -81,6 +81,7 @@ int main() {
         audio.setThingGain("soundboard_out", 0.75f);
         // Live MIDI/HTTP changes must win over the older persisted parameter.
         assert(audio.setEffectParam("fx_1", "gain", 0.6f) == RET_OK);
+        assert(audio.setEffectMidiHook("fx_1", audiox::effects::MIDI_HOOK_CONTROLLER) == RET_OK);
         Scene clean;
         clean.id = "clean";
         clean.name = "Clean \"voice\"";
@@ -96,6 +97,8 @@ int main() {
         assert(loaded.name == clean.name && loaded.routes == clean.routes);
         assert(loaded.volumes[0].gain == 0.75f);
         assert(loaded.effects[0].enabled == 1 && loaded.params[0].value == 0.6f);
+        assert(loaded.effects[0].hasMidiHook &&
+            loaded.effects[0].midiHook == audiox::effects::MIDI_HOOK_CONTROLLER);
         const std::string disk = read("config/scenes/clean.scene");
         assert(disk.find("audiox-scenes 1\n") == 0);
         failSync = true;
@@ -110,6 +113,9 @@ int main() {
         assert(!store.save(invalid, error));
         invalid = clean;
         invalid.volumes[0].gain = std::numeric_limits<float>::quiet_NaN();
+        assert(!store.save(invalid, error));
+        invalid = clean;
+        invalid.effects[0].midiHook = audiox::effects::MIDI_HOOK_CONTROLLER + 1;
         assert(!store.save(invalid, error));
         invalid = clean;
         invalid.params.clear();
@@ -149,6 +155,24 @@ int main() {
         audio.processingThreadRun.store(0);
         assert(!audio.sceneMuted.load() && read("config/config.txt") == oldConfig);
 
+        {
+            char looperId[64];
+            assert(audio.createEffect("looper", looperId, sizeof(looperId)) == RET_OK);
+            assert(audio.setEffectParam(looperId, "pedal_note", 72) == RET_OK);
+            Scene looperScene;
+            looperScene.id = "looper";
+            looperScene.name = "Looper";
+            assert(capture(&app, looperScene, error));
+            assert(store.save(looperScene, error));
+            assert(store.read(looperScene.id, loaded, error));
+            assert(recall(&app, loaded, error));
+            audiox::effects::SlotParams looper{};
+            assert(audio.getEffectParams(looperId, &looper) == RET_OK);
+            assert(looper.type == audiox::effects::EFFECT_LOOPER && looper.values[3] == 72 &&
+                looper.midiHook == audiox::effects::MIDI_HOOK_CONTROLLER && !looper.pluginHost);
+            assert(audio.deleteEffect(looperId) == RET_OK);
+            assert(store.remove(looperScene.id, error));
+        }
         char pitchId[64];
         assert(audio.createEffect("pitch", pitchId, sizeof(pitchId)) == RET_OK);
         assert(audio.setEffectParam(pitchId, "quality", 1.6f) == RET_OK);
@@ -179,13 +203,16 @@ int main() {
         audio.setThingGain("soundboard_out", 0.2f);
         audio.setThingGain("orphan_gain", 1.5f);
         auto router = config.router();
-        assert(router.replaceSceneRoutes({"soundboard_out," + std::string(secondId) + ",0,0"}, true) == RET_OK);
+        assert(router.replaceSceneRoutes({"soundboard_out," + std::string(secondId) + ",0,0"},
+            std::vector<std::string>{"routing_helper", "routing_helper_2"}) == RET_OK);
         Scene live;
         live.id = "live";
         live.name = "Live";
         assert(capture(&app, live, error));
         assert(live.effects.size() == 2 && live.helper);
         assert(store.save(live, error));
+        assert(store.read(live.id, loaded, error));
+        assert(loaded.helpers == live.helpers && loaded.helpers.size() == 2);
         // Backup carries the scene inventory, but not interrupted writes or notes.
         write("config/scenes/clean.scene.pending", "incomplete");
         write("config/scenes/notes.txt", "not scene configuration");
@@ -221,6 +248,7 @@ int main() {
         assert(!router.hasRoutingHelper());
         audiox::effects::SlotParams params{};
         assert(audio.getEffectParams("fx_1", &params) == RET_OK && params.values[0] == 0.6f);
+        assert(params.midiHook == audiox::effects::MIDI_HOOK_CONTROLLER);
         assert(read("config/config.txt") == oldConfig);
         assert(recall(&app, live, error));
         assert(audio.effectStates.size() == 2 && router.hasRoutingHelper());

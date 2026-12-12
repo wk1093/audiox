@@ -91,6 +91,19 @@ the same `edge=` lines.
 
 ## Channel paths and saved syntax
 
+### Multiple audio mixers
+
+Use **Add > utility > Audio Mixer** repeatedly for independent two-channel buses
+(up to 32, within the overall graph-node capacity). Connect several sources to a
+mixer and its outputs to one or more destinations. Mixers can be chained; each
+channel follows only its matching input/output channel. Right-click a mixer to
+delete only that mixer and its connections.
+
+Saved files declare `node=routing_helper_1`, `node=routing_helper_2`, etc.;
+legacy `node=routing_helper` remains supported. Mixer inventories are preserved
+by route edits, backups, and scenes. Expanded paths share the graph's 128-edge
+capacity; excess paths and cyclic helper paths produce explicit routing warnings.
+
 A route is directed. Its channels are written as
 `edge=source,destination,source-channel,destination-channel`. For example:
 
@@ -118,7 +131,7 @@ edge=fx_1,usb_gadget_out,1,1
 | `soundboard_out` | Source (outputs) | Soundboard audio. |
 | `bt_<MAC>_in` | Source (outputs) | Audio received from one paired Bluetooth device, such as a phone. |
 | `bt_<MAC>_out` | Destination (inputs) | Audio sent to one paired Bluetooth headphone or speaker. |
-| `routing_helper` | Two inputs and two outputs | Optional two-channel pass-through node. |
+| `routing_helper`, `routing_helper_N` | Two inputs and two outputs | Independent two-channel mixer buses. |
 | `fx_1`, `fx_2`, … | Processing node | Effect IDs assigned when effects are created. |
 | `alsa_<stable-card-id>_devN_in` | Source (outputs) | Capture channels from a detected ALSA device. |
 | `alsa_<stable-card-id>_devN_out` | Destination (inputs) | Playback channels to a detected ALSA device. |

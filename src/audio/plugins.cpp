@@ -47,6 +47,12 @@ void AudioContext::attachPlugin(
 }
 
 void AudioContext::retirePlugin(const char *id) {
+    auto looper = looperHosts.find(id);
+    if (looper != looperHosts.end()) {
+        retiredLoopers.push_back({effectStatesSeq.load(std::memory_order_relaxed) + 1,
+                                 std::move(looper->second)});
+        looperHosts.erase(looper);
+    }
     auto font = soundfontHosts.find(id);
     if (font != soundfontHosts.end()) {
         retiredSoundfonts.push_back({effectStatesSeq.load(std::memory_order_relaxed) + 1,
@@ -67,6 +73,7 @@ void AudioContext::retirePlugin(const char *id) {
 void AudioContext::pollPlugins() {
     std::vector<std::unique_ptr<audiox::plugin::PluginHost>> expired;
     std::vector<std::shared_ptr<audiox::effects::SoundFontState>> expiredFonts;
+    std::vector<std::shared_ptr<audiox::effects::LooperState>> expiredLoopers;
     std::vector<std::pair<std::string, std::string>> faults;
     {
         std::lock_guard<std::mutex> lock(effectsMutex);
@@ -81,6 +88,14 @@ void AudioContext::pollPlugins() {
         }
         const uint32_t observed =
             pluginObservedSeq.load(std::memory_order_acquire);
+        retiredLoopers.erase(
+            std::remove_if(retiredLoopers.begin(), retiredLoopers.end(),
+                [&](RetiredLooper &loop) {
+                    if (processingThreadStarted && static_cast<int32_t>(observed - loop.sequence) < 0)
+                        return false;
+                    expiredLoopers.push_back(std::move(loop.state));
+                    return true;
+                }), retiredLoopers.end());
         retiredSoundfonts.erase(
             std::remove_if(retiredSoundfonts.begin(), retiredSoundfonts.end(),
                 [&](RetiredSoundFont &font) {

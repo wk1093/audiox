@@ -48,8 +48,8 @@ function parseRoutingText(text) {
 
 function formatRoutingText() {
   const out = ['# audiox routing v1'];
-  if (state.nodes.some((node) => node.id === 'routing_helper')) {
-    out.push('node=routing_helper');
+  for (const node of state.nodes) {
+    if (isRoutingHelperId(node.id)) out.push(`node=${node.id}`);
   }
   for (const edge of [...state.edges, ...state.dormantEdges]) {
     out.push(`edge=${edge.src},${edge.dst},${edge.srcChannel},${edge.dstChannel}`);
@@ -105,16 +105,24 @@ function isRoutingHelperNode(node) {
   return String(node?.properties?.nodeKind || '') === 'routing_helper';
 }
 
+function isRoutingHelperId(id) {
+  return /^routing_helper(?:_[0-9]+)?$/.test(String(id || ''));
+}
+
 async function createRoutingHelper() {
   const res = await apiFetch('/api/routing/helper/create', { method: 'POST' });
   const txt = await res.text();
   if (!res.ok) {
     throw new Error(`Audio Mixer creation failed: ${res.status} ${txt.trim()}`);
   }
+  return JSON.parse(txt);
 }
 
-async function deleteRoutingHelper() {
-  const res = await apiFetch('/api/routing/helper/delete', { method: 'POST' });
+async function deleteRoutingHelper(id) {
+  const res = await apiFetch('/api/routing/helper/delete', {
+    method: 'POST', headers: { 'Content-Type': 'text/plain' },
+    body: `id=${encodeURIComponent(id)}`,
+  });
   const txt = await res.text();
   if (!res.ok) {
     throw new Error(`Audio Mixer deletion failed: ${res.status} ${txt.trim()}`);
@@ -414,6 +422,7 @@ function startRoutingThingsPolling() {
     if (state.activeTab === 'midi' && !document.hidden) {
       loadPassthroughOnly();
       loadSustainState();
+      loadMidiDevices();
     }
   }, 1000);
 }

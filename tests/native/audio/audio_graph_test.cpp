@@ -438,6 +438,37 @@ int main() {
         assert(audio->reloadRoutingGraph() == RET_OK);
         assert(audio->routingGraph.edgeCount == 0 && audio->routingGraph.skippedEdgeCount == 0);
 
+        writeFile("config/routing.txt", "# audiox routing v1\n");
+        auto router = config.router();
+        std::string firstMixer, secondMixer;
+        assert(router.updateRoutingHelper(true, firstMixer) == RET_OK);
+        assert(router.updateRoutingHelper(true, secondMixer) == RET_OK && firstMixer != secondMixer);
+        const std::vector<std::string> multiRoutes = {
+            std::string(sources[0]) + "," + firstMixer + ",0,0",
+            firstMixer + "," + secondMixer + ",0,1",
+            secondMixer + "," + sinks[0] + ",1,0",
+            std::string(sources[1]) + "," + secondMixer + ",0,0",
+            secondMixer + "," + sinks[1] + ",0,0",
+        };
+        assert(router.replaceSceneRoutes(multiRoutes, router.routingHelpers()) == RET_OK);
+        assert(audio->reloadRoutingGraph() == RET_OK && audio->routingGraph.edgeCount == 2);
+        assert(strcmp(audio->routingGraph.edges[0].src, sources[0]) == 0);
+        assert(strcmp(audio->routingGraph.edges[0].dst, sinks[0]) == 0);
+        assert(strcmp(audio->routingGraph.edges[1].src, sources[1]) == 0);
+        assert(strcmp(audio->routingGraph.edges[1].dst, sinks[1]) == 0);
+        const char *kept[] = {multiRoutes[0].c_str(), multiRoutes[1].c_str(), multiRoutes[2].c_str()};
+        router.replaceAllRoutes(kept, 3);
+        assert(router.routingHelpers().size() == 2);
+        assert(router.updateRoutingHelper(false, firstMixer) == RET_OK);
+        assert(router.routingHelpers() == std::vector<std::string>{secondMixer});
+        assert(router.getRouteCount() == 1);
+        assert(router.updateRoutingHelper(false, firstMixer) == RET_ERR);
+        auto cycle = multiRoutes;
+        cycle.push_back(secondMixer + "," + firstMixer + ",1,0");
+        assert(router.replaceSceneRoutes(cycle, {firstMixer, secondMixer}) == RET_OK);
+        assert(audio->reloadRoutingGraph() == RET_WARN);
+        assert(audio->routingGraph.edgeCount == 2 && audio->routingGraph.skippedEdgeCount > 0);
+
         const std::string futureRouting = "# audiox routing v2\nedge=preserve,me,0,0\n";
         writeFile("config/routing.txt", futureRouting);
         assert(config.router().getRouteCount() == -1);

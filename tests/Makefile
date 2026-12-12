@@ -14,6 +14,15 @@ test-native: test-config-storage test-audio-runtime test-builtin-effects test-au
 	test-boot-recovery test-config-backup test-system-logs test-system test-gadget-setup test-mdns \
 	test-gadget-volume test-diagnostics test-midi-usb test-script test-script-storage test-script-docs test-watchdog test-resolve-modules test-build-dependencies test-storage-expand test-device-health test-hardware-telemetry test-hardware-power-button
 
+.PHONY: test-looper
+test-native: test-looper
+test-looper: $(OUT_DIR)/host/audiox-looper-test
+	$(call run_test,test-looper,"$<")
+
+$(OUT_DIR)/host/audiox-looper-test: tests/native/audio/looper_test.cpp src/audio/effects/looper.cpp include/audio/effects/looper.hpp
+	@mkdir -p "$(dir $@)"
+	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Iinclude "$<" src/audio/effects/looper.cpp -o "$@" -lm
+
 test-storage-expand: $(OUT_DIR)/host/audiox-storage-expand-test
 	$(call run_test,test-storage-expand,"$<")
 
@@ -146,6 +155,7 @@ AUDIO_EFFECT_SRCS = \
 	src/audio/effects/pitch.cpp \
 	src/audio/effects/reverb.cpp \
 	src/audio/effects/delay.cpp \
+	src/audio/effects/looper.cpp \
 	src/audio/effects/harp.cpp \
 	src/audio/effects/piano.cpp \
 	src/audio/effects/primitive_synth.cpp \
@@ -398,7 +408,7 @@ $(OUT_DIR)/host/audiox-soundboard-config-test: $(SOUNDBOARD_CONFIG_TEST_SRCS) te
 	$(call step_msg,TESTCC,$@)
 	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Wno-format-truncation -Wno-unused-parameter -Iinclude -I$(HOST_LUA_INCLUDE_DIR) \
 		-DROOT_MOUNT_POINT='"."' -ffunction-sections -fdata-sections \
-		-Wl,--gc-sections -o "$@" $(SOUNDBOARD_CONFIG_TEST_SRCS) src/audio/graph.cpp src/audio/hotplug.cpp src/config/router.cpp \
+		-Wl,--gc-sections -Wl,--wrap=opendir -o "$@" $(SOUNDBOARD_CONFIG_TEST_SRCS) src/audio/graph.cpp src/audio/hotplug.cpp src/config/router.cpp \
 		$(HOST_LUA_STATIC_LIB) $(shell pkg-config --cflags --libs alsa) -pthread -lm
 
 test-boot-recovery: $(OUT_DIR)/host/audiox-boot-recovery-test

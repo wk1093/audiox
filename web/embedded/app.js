@@ -85,7 +85,7 @@ if (effectsManager) {
 
 const builtinEffectTypes = ['gain', 'distortion', 'pitch', 'reverb', 'gate', 'cut',
   'compressor', 'limiter', 'eq', 'multiband', 'noise_reduction',
-  'advanced_eq', 'bass_enhancer', 'crossfeed', 'maximizer', 'delay', 'harp', 'piano', 'primitive_synth', 'fm_synth', 'soundfont'];
+  'advanced_eq', 'bass_enhancer', 'crossfeed', 'maximizer', 'delay', 'looper', 'harp', 'piano', 'primitive_synth', 'fm_synth', 'soundfont'];
 const pluginTemplateIds = new Set();
 
 function pluginTemplateNodeType(id) {
@@ -285,6 +285,7 @@ async function initializeGraphFromConfig() {
   await loadMappings();
   await loadMidiActions();
   await loadPassthroughOnly();
+  await loadMidiDevices();
   await loadSustainState();
   await loadSamplerConfig();
   await loadRoutingThings();
@@ -650,6 +651,7 @@ document.getElementById('btn-sb-clear-sampler-toggle').addEventListener('click',
 });
 
 document.getElementById('btn-passthrough-only').addEventListener('click', () => loadPassthroughOnly(true));
+document.getElementById('btn-midi-devices-refresh').addEventListener('click', loadMidiDevices);
 document.getElementById('btn-assign-passthrough-toggle').addEventListener('click', async () => {
   cancelChordLearn();
   const target = '__action_passthrough_toggle__';

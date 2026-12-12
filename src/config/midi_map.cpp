@@ -465,6 +465,7 @@ static int parseEffectStateLine(const char *value,
         strcmp(parts[1], "crossfeed") != 0 &&
         strcmp(parts[1], "maximizer") != 0 &&
         strcmp(parts[1], "delay") != 0 &&
+        strcmp(parts[1], "looper") != 0 &&
         strcmp(parts[1], "harp") != 0 &&
         strcmp(parts[1], "piano") != 0 &&
         strcmp(parts[1], "primitive_synth") != 0 &&
@@ -477,6 +478,8 @@ static int parseEffectStateLine(const char *value,
     memset(state, 0, sizeof(*state));
     copyBounded(state->effectId, sizeof(state->effectId), parts[0]);
     copyBounded(state->type, sizeof(state->type), parts[1]);
+    if (!strcmp(parts[1], "plugin_looper"))
+        copyBounded(state->type, sizeof(state->type), "looper");
     state->enabled = (enabled != 0) ? 1U : 0U;
     state->gain = gain;
     state->drive = drive;
@@ -960,6 +963,27 @@ static int readMidiMapPath(const char *path, MidiMapData *out, bool scriptsOnly 
             } else {
                 printf("[CONFIG] [WARN] Invalid or excess key_chord entry\n");
             }
+        } else if (strcmp(key, "device_mode") == 0) {
+            const char *comma = strrchr(value, ',');
+            if (!comma || (strcmp(comma + 1, "normal") != 0 && strcmp(comma + 1, "keyboard") != 0) ||
+                data.deviceModes.size() >= 32) {
+                printf("[CONFIG] [WARN] invalid MIDI device mode\n");
+                continue;
+            }
+            MidiDeviceMode mode;
+            std::string encoded(value, comma - value);
+            if (!scriptHexDecode(encoded.c_str(), mode.id, sizeof(mode.id)) || !mode.id[0]) {
+                printf("[CONFIG] [WARN] invalid MIDI device identity\n");
+                continue;
+            }
+            mode.keyboard = strcmp(comma + 1, "keyboard") == 0;
+            if (std::any_of(data.deviceModes.begin(), data.deviceModes.end(), [&](const MidiDeviceMode &saved) {
+                return strcmp(saved.id, mode.id) == 0;
+            })) {
+                printf("[CONFIG] [WARN] duplicate MIDI device identity\n");
+                continue;
+            }
+            data.deviceModes.push_back(mode);
         } else if (strcmp(key, "sampler_keyboard_channel") == 0) {
             long v = strtol(value, NULL, 10);
             if (v >= 0 && v <= 15) {
@@ -1024,7 +1048,7 @@ static int readMidiMapPath(const char *path, MidiMapData *out, bool scriptsOnly 
                 *comma = '\0';
                 char *ep = NULL;
                 long hookVal = strtol(comma + 1, &ep, 10);
-                if (ep && *ep == '\0' && hookVal >= 0 && hookVal <= 2) {
+                if (ep && *ep == '\0' && hookVal >= 0 && hookVal <= audiox::effects::MIDI_HOOK_CONTROLLER) {
                     for (uint32_t i = 0; i < data.effectStateCount; ++i) {
                         if (!strcmp(data.effectStates[i].effectId, value)) {
                             data.effectStates[i].midiHook = (uint8_t)hookVal;
@@ -1306,6 +1330,10 @@ static int writeMidiMapPath(const char *path, MidiMapData *data, bool scriptsOnl
     fprintf(fd, "sampler_keyboard_enabled=%u\n", (unsigned)data->samplerKeyboardEnabled);
     fprintf(fd, "sampler_keyboard_channel=%u\n", (unsigned)data->samplerKeyboardChannel);
     fprintf(fd, "sampler_root_note=%u\n", (unsigned)data->samplerRootNote);
+    for (const auto &mode : data->deviceModes) {
+        fprintf(fd, "device_mode=%s,%s\n", scriptHexEncode(mode.id).c_str(),
+                mode.keyboard ? "keyboard" : "normal");
+    }
 
     uint32_t cvCount = data->ccVolumeMappingCount;
     if (cvCount > MIDI_CC_VOLUME_MAPPINGS_MAX) {
@@ -1555,6 +1583,7 @@ void midiEffectDisplayName(const MidiMapData &map, const char *id, const char *t
                         !strcmp(type, "crossfeed") ? "Crossfeed" :
                         !strcmp(type, "maximizer") ? "Maximizer" :
                         !strcmp(type, "delay") ? "Delay" :
+                        !strcmp(type, "looper") || !strcmp(type, "plugin_looper") ? "Looper" :
                         !strcmp(type, "harp") ? "Harp Synth" :
                         !strcmp(type, "piano") ? "Piano Synth" :
                         !strcmp(type, "primitive_synth") ? "Primitive Synth" :
@@ -1638,6 +1667,23 @@ MidiMapData ConfigStore::readMidiMapFile() const {
 int ConfigStore::writeMidiMapFile(MidiMapData *data) {
     if (!data) {
         return RET_ERR;
+    }
+    if (data->deviceModes.size() > 32) {
+        printf("[CONFIG] [WARN] MIDI device mode capacity exceeded\n");
+        return RET_ERR;
+    }
+    for (size_t i = 0; i < data->deviceModes.size(); ++i) {
+        const auto &mode = data->deviceModes[i];
+        if (!mode.id[0] || strnlen(mode.id, sizeof(mode.id)) == sizeof(mode.id) || mode.keyboard > 1) {
+            printf("[CONFIG] [WARN] invalid MIDI device mode\n");
+            return RET_ERR;
+        }
+        for (size_t j = 0; j < i; ++j) {
+            if (strcmp(mode.id, data->deviceModes[j].id) == 0) {
+                printf("[CONFIG] [WARN] duplicate MIDI device identity\n");
+                return RET_ERR;
+            }
+        }
     }
     ConfigTextSchemaStatus midiSchema =
         checkConfigTextFileSchema(MIDI_MAP_REAL_FILE_PATH, "# audiox midi map v",

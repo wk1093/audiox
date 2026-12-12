@@ -24,6 +24,75 @@ async function loadMappings() {
   }
 }
 
+let midiDevicesPending = false;
+let midiDeviceSaves = 0;
+async function loadMidiDevices() {
+  if (midiDevicesPending || midiDeviceSaves) return;
+  midiDevicesPending = true;
+  try {
+    const res = await apiFetch('/api/midi/devices', { method: 'GET' });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`${res.status} ${text.trim()}`);
+    const data = JSON.parse(text);
+    if (!Array.isArray(data.devices) || data.devices.some(device =>
+      typeof device.id !== 'string' || typeof device.name !== 'string' ||
+      typeof device.path !== 'string' || !['normal', 'keyboard'].includes(device.mode))) {
+      throw new Error('Invalid MIDI device list.');
+    }
+    const container = document.getElementById('midi-devices');
+    if (container.dataset.signature === text) return;
+    container.replaceChildren();
+    container.dataset.signature = text;
+    if (!data.devices.length) container.textContent = 'No MIDI devices connected.';
+    for (const device of data.devices) {
+      const label = document.createElement('label');
+      const title = document.createElement('span');
+      title.textContent = `${device.name} (${device.path})`;
+      const select = document.createElement('select');
+      select.setAttribute('aria-label', `${device.name} MIDI mode`);
+      for (const [value, name] of [['normal', 'Normal'], ['keyboard', 'Synth / Keyboard']]) {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = name;
+        select.append(option);
+      }
+      select.value = device.mode;
+      select.addEventListener('change', async () => {
+        select.disabled = true;
+        ++midiDeviceSaves;
+        try {
+          await saveMidiDeviceMode(device.id, select.value);
+          device.mode = select.value;
+          container.dataset.signature = '';
+        } catch (error) {
+          select.value = device.mode;
+          setStatus(`MIDI device mode save failed: ${midiLoadErrorDetail(error)}`, 'warn', 'midi-devices');
+        } finally {
+          select.disabled = false;
+          --midiDeviceSaves;
+        }
+      });
+      label.append(title, select);
+      container.append(label);
+    }
+    AudioxUI.resolve('midi-devices');
+  } catch (error) {
+    setStatus(`MIDI devices load failed: ${midiLoadErrorDetail(error)}`, 'warn', 'midi-devices');
+  } finally {
+    midiDevicesPending = false;
+  }
+}
+
+async function saveMidiDeviceMode(id, mode) {
+  const res = await apiFetch('/api/midi/devices', {
+    method: 'POST', headers: { 'Content-Type': 'text/plain' },
+    body: `id_hex=${chordHexEncode(id)}&mode=${mode}`,
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`${res.status} ${text.trim()}`);
+  setStatus('MIDI device mode saved', 'ok', 'midi-devices');
+}
+
 function midiLoadErrorDetail(error) {
   if (error instanceof TypeError) return 'Check the device connection and try again.';
   if (error instanceof SyntaxError) return 'The device returned an invalid response.';
@@ -386,7 +455,7 @@ async function loadSamplerInstrumentSelector() {
     const fxData = JSON.parse(await fxRes.text());
     const active = String(instData?.active_instrument || '');
     const effects = Array.isArray(fxData?.effects) ? fxData.effects : [];
-    const instruments = effects.filter((fx) => fx?.midi_capable && Number(fx?.midi_hook) === 1);
+    const instruments = effects.filter((fx) => fx?.type !== 'looper' && fx?.midi_capable && Number(fx?.midi_hook) === 1);
 
     selectEl.innerHTML = '';
     const samplerOpt = document.createElement('option');

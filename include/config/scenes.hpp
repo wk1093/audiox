@@ -12,6 +12,7 @@ struct Scene {
     int channel = -1;
     int note = -1;
     bool helper = false;
+    std::vector<std::string> helpers;
     std::vector<std::string> routes;
     std::vector<VolumeEntry> volumes;
     std::vector<MidiEffectState> effects;

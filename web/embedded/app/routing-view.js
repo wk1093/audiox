@@ -335,7 +335,7 @@ function rebuildRoutingGraph() {
     node.title = shortNodeTitle(thing.label);
     node.size = [260, 60];
     const isEffect = isEffectThingId(thing.id);
-    const isHelper = thing.id === 'routing_helper';
+    const isHelper = isRoutingHelperId(thing.id);
     node.properties = {
       thingId: thing.id,
       nodeKind: isEffect ? 'effect' : (isHelper ? 'routing_helper' : 'device'),

@@ -7,6 +7,7 @@
 #include "audio/effects/primitive_synth.hpp"
 #include "audio/effects/fm_synth.hpp"
 #include "audio/effects/native.hpp"
+#include "audio/effects/looper.hpp"
 #include "audio/plugin_registry.hpp"
 #include "audio/alsa_pcm.h"
 #include "audio/stress_test.hpp"
@@ -1372,6 +1373,10 @@ static bool dispatchMidiToGraph(RuntimeGraph *rt,
                 rt->silentEffectChannels[node] = 0;
                 delivered = true;
             }
+        } else if (params.type == audiox::effects::EFFECT_LOOPER) {
+            audiox::effects::looperMidiEvent(params.looperState, status, data0, data1);
+            rt->silentEffectChannels[node] = 0;
+            delivered = params.looperState != nullptr;
         } else if (params.type == audiox::effects::EFFECT_HARP) {
             auto *state = static_cast<audiox::effects::HarpState *>(
                 audiox::effects::compiledStateFor(id, 0, params.type, true));
@@ -2146,7 +2151,8 @@ static void processNode(AudioContext *ctx, RuntimeGraph *rt, uint16_t nodeIndex)
         if (channels >= 2 && audiox::effects::isStereoLinkedType(params.type)) {
             constexpr uint16_t bits = 3;
             if (channelIsSilent(rt, nodeIndex, 0) && channelIsSilent(rt, nodeIndex, 1) &&
-                ((rt->silentEffectChannels[nodeIndex] & bits) == bits ||
+                ((params.type != audiox::effects::EFFECT_LOOPER &&
+                  (rt->silentEffectChannels[nodeIndex] & bits) == bits) ||
                  !audiox::effects::slotNeedsSilentProcessing(thing.id, 0, params))) {
                 rt->outputs[nodeIndex][0] = rt->outputs[nodeIndex][1] = rt->silence;
                 rt->silentEffectChannels[nodeIndex] |= bits;
@@ -2168,7 +2174,8 @@ static void processNode(AudioContext *ctx, RuntimeGraph *rt, uint16_t nodeIndex)
         for (uint8_t channel = 0; channel < channels; ++channel) {
             const uint16_t bit = 1U << channel;
             if (channelIsSilent(rt, nodeIndex, channel) &&
-                ((rt->silentEffectChannels[nodeIndex] & bit) ||
+                ((params.type != audiox::effects::EFFECT_LOOPER &&
+                  (rt->silentEffectChannels[nodeIndex] & bit)) ||
                  !audiox::effects::slotNeedsSilentProcessing(thing.id, channel, params))) {
                 rt->outputs[nodeIndex][channel] = rt->silence;
                 rt->silentEffectChannels[nodeIndex] |= bit;
@@ -2493,7 +2500,7 @@ static void rebuildRuntimeGraph(AudioContext *ctx,
             rt->sourceNodes[rt->sourceNodeCount++] = i;
         }
         if ((rt->nodeKind[i] == NODE_EFFECT || rt->nodeKind[i] == NODE_PASS) &&
-            strcmp(rt->snapshot.things[i].id, "routing_helper") != 0 &&
+            !isRoutingHelperId(rt->snapshot.things[i].id) &&
             rt->processNodeCount < AUDIO_GRAPH_MAX_THINGS) {
             rt->processNodes[rt->processNodeCount++] = i;
         }
@@ -2709,10 +2716,9 @@ static void prepareNativeBlock(AudioContext *ctx, RuntimeGraph *rt, audiox::grap
         if (node.plugin || !params.enabled || node.blocked) continue;
         audiox::effects::clampSlotParams(&node.params);
         for (unsigned channel = 0; channel < node.channels; ++channel) {
-            if (params.type == audiox::effects::EFFECT_SOUNDFONT)
-                node.states[channel] = params.soundfontState;
-            else if (initialize || changed)
-                node.states[channel] = audiox::effects::compiledStateFor(thing.id, channel, params.type);
+            if (initialize || changed || params.type == audiox::effects::EFFECT_SOUNDFONT ||
+                params.type == audiox::effects::EFFECT_LOOPER)
+                node.states[channel] = audiox::effects::slotStateFor(thing.id, channel, params);
         }
         if (params.type == audiox::effects::EFFECT_PITCH)
             node.plan = &audiox::effects::getPitchPlan();

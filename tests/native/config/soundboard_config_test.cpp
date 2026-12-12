@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
 #include <fstream>
 #include <linux/input.h>
@@ -32,6 +33,12 @@ static bool midiPathPresent = true;
 static constexpr const char *testMidiPath = "/audiox-test-midi-device";
 static int limitedWriteFd = -1;
 static size_t limitedWriteSize = SIZE_MAX;
+
+extern "C" DIR *__real_opendir(const char *);
+extern "C" DIR *__wrap_opendir(const char *path) {
+    if (strcmp(path, "/dev/snd") == 0) { errno = ENOENT; return nullptr; }
+    return __real_opendir(path);
+}
 
 extern "C" ssize_t write(int fd, const void *buffer, size_t count) {
     if (fd == limitedWriteFd && count > limitedWriteSize) count = limitedWriteSize;
@@ -130,6 +137,126 @@ std::string readScriptsConfig() {
     std::ifstream file("config/scripts.txt");
     assert(file);
     return std::string(std::istreambuf_iterator<char>(file), {});
+}
+
+void testMultipleMidiInputs() {
+    auto app = std::make_unique<Audiox>();
+    ConfigStore config(app.get());
+    auto audio = std::make_unique<AudioContext>(app.get());
+    auto midi = std::make_unique<MidiContext>(app.get());
+    char synth[64]{};
+    assert(audio->createEffect("harp", synth, sizeof(synth)) == RET_OK);
+    midi->setActiveInstrument(synth);
+    auto map = std::make_unique<MidiMapData>(config.readMidiMapFile());
+    map->chordCount = 0;
+    map->samplerKeyboardEnabled = 0;
+    map->actionMappingCount = 1;
+    map->actionMappings[0] = {42, MIDI_ACTION_STOP_ALL, 0};
+    map->effectCcMappingCount = 1;
+    map->effectCcMappings[0].cc = 51;
+    strcpy(map->effectCcMappings[0].effectId, synth);
+    strcpy(map->effectCcMappings[0].param, "gain");
+    assert(config.writeMidiMapFile(map.get()) == RET_OK);
+    midi->cachedMidiMap = *map;
+    midi->nextProbeMs = midi->nextMidiMapReloadMs = UINT64_MAX;
+    int normal[2], keyboard[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, normal) == 0);
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, keyboard) == 0);
+    MidiInput controller, keys;
+    controller.fd = normal[0];
+    strcpy(controller.id, "test:normal");
+    strcpy(controller.path, "test-normal");
+    strcpy(controller.name, "Controller");
+    keys.fd = keyboard[0];
+    strcpy(keys.id, "test:keyboard");
+    strcpy(keys.path, "test-keyboard");
+    strcpy(keys.name, "Keyboard");
+    midi->inputs = {controller, keys};
+    midi->fd = normal[0];
+    midi->connected = 1;
+    assert(midi->setDeviceMode(keys.id, true) == RET_OK);
+    auto saved = std::make_unique<MidiMapData>();
+    *saved = config.readMidiMapFile();
+    assert(saved->deviceModes.size() == 1 && saved->deviceModes[0].keyboard);
+    assert(strcmp(saved->deviceModes[0].id, keys.id) == 0);
+    assert(midi->setDeviceMode("missing", true) == RET_ERR);
+    auto server = std::make_unique<HttpServer>(app.get());
+    auto deviceRequest = [&](const char *method, const char *body) {
+        int sockets[2];
+        assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+        assert(handleMidiDevices(server.get(), sockets[0], method, body, strlen(body)) == 0);
+        assert(shutdown(sockets[0], SHUT_WR) == 0);
+        std::string response;
+        char bytes[1024];
+        ssize_t count;
+        while ((count = read(sockets[1], bytes, sizeof(bytes))) > 0) response.append(bytes, count);
+        close(sockets[0]);
+        close(sockets[1]);
+        return response;
+    };
+    assert(deviceRequest("GET", "").find("\"mode\":\"keyboard\"") != std::string::npos);
+    assert(deviceRequest("POST", "id_hex=746573743a6b6579626f617264&mode=invalid").find("400 Bad Request") != std::string::npos);
+    assert(deviceRequest("POST", "id_hex=6d697373696e67&mode=keyboard").find("409 Conflict") != std::string::npos);
+    assert(deviceRequest("POST", "id_hex=746573743a6b6579626f617264&mode=keyboard").find("200 OK") != std::string::npos);
+    audio->midiQueueRead.store(audio->midiQueueWrite.load());
+    auto feed = [&](int socket, std::initializer_list<uint8_t> bytes) {
+        assert(write(socket, bytes.begin(), bytes.size()) == static_cast<ssize_t>(bytes.size()));
+        midi->poll();
+    };
+    feed(normal[1], {0x90, 42});
+    feed(keyboard[1], {0x99, 42, 100});
+    feed(normal[1], {100});
+    feed(keyboard[1], {0x9f, 50, 80});
+    const auto start = audio->midiQueueRead.load(), end = audio->midiQueueWrite.load();
+    assert(end - start == 2);
+    assert(audio->midiQueue[start % AudioContext::kMidiQueueCap].status == 0x99);
+    assert(audio->midiQueue[(start + 1) % AudioContext::kMidiQueueCap].status == 0x9f);
+    assert(midi->lastNote == 50 && midi->inputs[0].runningStatus == 0x90);
+    audiox::effects::SlotParams before{}, after{};
+    assert(audio->getEffectParams(synth, &before) == RET_OK);
+    feed(keyboard[1], {0xb7, 51, 0});
+    assert(audio->getEffectParams(synth, &after) == RET_OK && before.values[0] == after.values[0]);
+    feed(normal[1], {0xb3, 51, 0});
+    assert(audio->getEffectParams(synth, &after) == RET_OK && after.values[0] == 0);
+    audio->midiQueueRead.store(audio->midiQueueWrite.load());
+    assert(audio->setEffectMidiHook(synth, audiox::effects::MIDI_HOOK_ALWAYS) == RET_OK);
+    midi->setActiveInstrument("");
+    audio->midiQueueRead.store(audio->midiQueueWrite.load());
+    feed(normal[1], {0x9b, 70, 100});
+    assert(audio->midiQueueWrite.load() == audio->midiQueueRead.load());
+    const std::string hookBody = std::string("id=") + synth + "&hook=3";
+    int hookSockets[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, hookSockets) == 0);
+    assert(handleEffectMidiHook(server.get(), hookSockets[0], "POST", hookBody.data(), hookBody.size()) == 0);
+    char hookResponse[1024];
+    const auto hookLength = read(hookSockets[1], hookResponse, sizeof(hookResponse));
+    assert(hookLength > 0 && std::string(hookResponse, hookLength).find("200 OK") != std::string::npos);
+    close(hookSockets[0]);
+    close(hookSockets[1]);
+    feed(normal[1], {0x9b, 70, 100});
+    assert(audio->midiQueueWrite.load() - audio->midiQueueRead.load() == 1);
+    assert(audio->midiQueue[audio->midiQueueRead.load() % AudioContext::kMidiQueueCap].status == 0x9b);
+    touch("sfx/midi-device-test.wav");
+    assert(audio->reloadSfxBank() == RET_OK);
+    midi->samplerModeActive = 0;
+    midi->samplerSelectedValid = 1;
+    strcpy(midi->samplerSelectedSfx, "midi-device-test.wav");
+    midi->cachedMidiMap.samplerRootNote = 60;
+    const auto triggered = audio->sfxTriggerSeq.load();
+    feed(keyboard[1], {0x9f, 72, 100});
+    assert(audio->sfxTriggerSeq.load() == triggered + 1);
+    assert(std::fabs(audio->sfxQueue[(audio->sfxQueueWrite.load() - 1) % AUDIO_SFX_QUEUE_CAP].pitchRatio - 2.0f) < 1e-6f);
+    assert(midi->setDeviceMode(keys.id, false) == RET_OK);
+    *saved = config.readMidiMapFile();
+    assert(saved->deviceModes.size() == 1 && !saved->deviceModes[0].keyboard);
+    midi->closeInput(midi->inputs[1]);
+    assert(midi->fd == normal[0] && midi->connected);
+    feed(normal[1], {0xb3, 51, 127});
+    assert(midi->lastCc == 51 && midi->lastCcValue == 127);
+    midi->disconnect();
+    close(normal[1]);
+    close(keyboard[1]);
+    assert(unlink("sfx/midi-device-test.wav") == 0);
 }
 
 } // namespace
@@ -725,6 +852,37 @@ int main() {
             return response;
         };
         const auto savedBeforeBuiltinCount = config.readMidiMapFile().effectStateCount;
+        {
+            const auto created = pluginRequest("POST", "/api/effect/create", "type=looper");
+            assert(created.find("200 OK") != std::string::npos);
+            const auto idStart = created.find("\"id\":\"");
+            assert(idStart != std::string::npos);
+            const std::string id = created.substr(idStart + 6, created.find('"', idStart + 6) - idStart - 6);
+            audiox::effects::SlotParams looper{};
+            assert(audio.getEffectParams(id.c_str(), &looper) == RET_OK);
+            assert(looper.type == audiox::effects::EFFECT_LOOPER && !looper.pluginHost);
+            assert(looper.midiHook == audiox::effects::MIDI_HOOK_CONTROLLER);
+            const auto metadata = pluginRequest("GET", "/api/effects", "");
+            assert(metadata.find("\"type\":\"looper\"") != std::string::npos);
+            assert(metadata.find("\"midi_hook\":3") != std::string::npos);
+            assert(pluginRequest("POST", "/api/midi/sampler_instrument", "id=" + id).find("409 Conflict") != std::string::npos);
+            assert(pluginRequest("POST", "/api/effect/midi_hook", "id=" + id + "&hook=1").find("409 Conflict") != std::string::npos);
+            assert(pluginRequest("POST", "/api/effect/set", "id=" + id + "&param=pedal_note&value=72").find("200 OK") != std::string::npos);
+            auto legacy = std::make_unique<MidiMapData>(config.readMidiMapFile());
+            for (uint32_t index = 0; index < legacy->effectStateCount; ++index) {
+                auto &state = legacy->effectStates[index];
+                if (id != state.effectId) continue;
+                strcpy(state.type, "plugin_looper");
+                state.midiHook = audiox::effects::MIDI_HOOK_INSTRUMENT;
+                state.hasMidiHook = 1;
+            }
+            assert(config.writeMidiMapFile(legacy.get()) == RET_OK);
+            audio.loadEffectsFromConfig();
+            assert(audio.getEffectParams(id.c_str(), &looper) == RET_OK && looper.values[3] == 72 &&
+                looper.type == audiox::effects::EFFECT_LOOPER &&
+                looper.midiHook == audiox::effects::MIDI_HOOK_CONTROLLER);
+            assert(pluginRequest("POST", "/api/effect/delete", "id=" + id).find("200 OK") != std::string::npos);
+        }
         for (const char *type : {"pitch", "compressor", "limiter", "eq", "multiband", "noise_reduction",
                                  "advanced_eq", "bass_enhancer", "crossfeed", "maximizer",
                                  "delay", "harp", "piano"}) {
@@ -928,6 +1086,9 @@ int main() {
             assert(restored.pluginHost && restored.values[0] == 1.6f);
             assert(pluginRequest("POST", "/api/effect/delete", "id=fx_1234").find("200 OK") != std::string::npos);
             const std::string ui = pluginRequest("GET", ("/api/plugins/" + id + "/assets/index.html").c_str(), "");
+            assert(ui.find("X-Frame-Options: SAMEORIGIN\r\n") != std::string::npos);
+            assert(ui.find("X-Frame-Options: DENY") == std::string::npos);
+            assert(ui.find("frame-ancestors 'self'") != std::string::npos);
             assert(ui.find("sandbox allow-scripts") != std::string::npos);
             assert(ui.find("connect-src 'none'") != std::string::npos);
             const std::string created = pluginRequest("POST", "/api/effect/create", "type=" + id);
@@ -1258,6 +1419,15 @@ int main() {
         midi.fd = midiInput[0];
         midi.connected = 1;
         strcpy(midi.devPath, testMidiPath);
+        auto trackMidiInput = [&](int inputFd) {
+            MidiInput input;
+            input.fd = inputFd;
+            strcpy(input.path, testMidiPath);
+            strcpy(input.id, "test-controller");
+            strcpy(input.name, "Test Controller");
+            midi.inputs = {input};
+        };
+        trackMidiInput(midi.fd);
         midi.nextProbeMs = 1000;
         midi.nextMidiMapReloadMs = 5000;
         testNowMs = 1000;
@@ -1798,6 +1968,7 @@ int main() {
         midi.fd = midiInput[0];
         midi.connected = 1;
         midi.nextProbeMs = UINT64_MAX;
+        trackMidiInput(midi.fd);
         midi.nextMidiMapReloadMs = UINT64_MAX;
         midi.scripts.usb.keyboardFd = usbKeyboard[0];
         midi.scripts.usb.nextProbeMs = UINT64_MAX;
@@ -2185,6 +2356,7 @@ int main() {
         assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, automationInput) == 0);
         midi.fd = automationInput[0];
         midi.connected = 1;
+        trackMidiInput(midi.fd);
         midi.nextProbeMs = 9000;
         const uint8_t automationNote[] = {0x95, 66, 80};
         assert(write(automationInput[1], automationNote, sizeof(automationNote)) == 3);
@@ -3006,6 +3178,7 @@ int main() {
     }
 
     {
+        testMultipleMidiInputs();
         const std::string futureConfig = "config_version=2\nusb_sample_rate=96000\n";
         FILE *future = fopen("config/config.txt", "w");
         assert(future);

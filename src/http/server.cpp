@@ -3245,7 +3245,8 @@ int HttpServer::sendResponse(int cfd,
 
 int HttpServer::sendResponseWithHeaders(int cfd, const char *status, const char *content_type,
                                        const void *body_data, size_t body_size,
-                                       const char *download_name, const char *headers) const {
+                                       const char *download_name, const char *headers,
+                                       bool allowSameOriginFrame) const {
     if (!canRespond(cfd) || !status || !content_type) {
         return -1;
     }
@@ -3272,7 +3273,6 @@ int HttpServer::sendResponseWithHeaders(int cfd, const char *status, const char 
     char hdr[2048];
     static constexpr char securityHeaders[] =
         "X-Content-Type-Options: nosniff\r\n"
-        "X-Frame-Options: DENY\r\n"
         "Referrer-Policy: no-referrer\r\n";
     int hlen = snprintf(hdr,
                         sizeof(hdr),
@@ -3281,6 +3281,7 @@ int HttpServer::sendResponseWithHeaders(int cfd, const char *status, const char 
                         "Content-Length: %zu\r\n"
                         "%s"
                         "%s"
+                        "X-Frame-Options: %s\r\n"
                         "%s"
                         "Connection: close\r\n\r\n",
                         status,
@@ -3288,6 +3289,7 @@ int HttpServer::sendResponseWithHeaders(int cfd, const char *status, const char 
                         body_size,
                         disposition,
                         securityHeaders,
+                        allowSameOriginFrame ? "SAMEORIGIN" : "DENY",
                         headers ? headers : "");
     if (hlen <= 0 || (size_t)hlen >= sizeof(hdr)) {
         return -1;

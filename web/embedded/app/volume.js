@@ -214,7 +214,7 @@ function renderVolGrid() {
   if (!volGridEl) return;
   volumeMeters.clear();
   volGridEl.innerHTML = '';
-  const audioVolumes = state.volumes.filter(vol => vol.id !== 'routing_helper');
+  const audioVolumes = state.volumes.filter(vol => !isRoutingHelperId(vol.id));
   const effects = audioVolumes.filter(vol => isEffectThingId(vol.id));
   const visibleVolumes = audioVolumes.filter(vol => state.volShowEffects || !isEffectThingId(vol.id));
   const effectSummary = document.getElementById('vol-effect-summary');

@@ -1,13 +1,28 @@
 # MIDI controllers and USB passthrough
 
-AudioX uses a selected raw-MIDI controller for soundboard pads, global actions,
+AudioX opens connected raw-MIDI controllers for soundboard pads, global actions,
 effect bypass, volume/effect CC control, and script triggers. The controller
 must appear as a compatible ALSA raw-MIDI device. Proprietary drivers or LED
 protocols may not be supported.
 
-AudioX selects the controller automatically, preferring USB devices and
-excluding its own gadget MIDI endpoint. The WebUI has no controller selector
-or multi-controller patchbay.
+AudioX discovers multiple controllers automatically, excluding its own gadget
+MIDI endpoint. Under **MIDI > MIDI Devices**, assign each device:
+
+- **Normal** (default): existing soundboard/actions/scripts/CC mappings and the
+  configured sampler keyboard channel.
+- **Synth / Keyboard**: all channels play the selected sampler sound or active
+  instrument, regardless of Keyboard Enabled. Soundboard/actions/scripts and
+  volume/effect CC mappings are not triggered by this device. CC and pitch bend
+  go to the instrument; sample playback remains one-shot.
+
+Assignments persist in the MIDI map and backups. Device identity uses its
+hardware connection path and raw-MIDI port, not the changing ALSA card number.
+Keep identical keyboards on their assigned USB ports; moving a device to another
+port may require reassigning it. Sample and instrument selection remain shared
+between keyboards. The first Normal controller is the LED/Lua MIDI-output target.
+Keyboard-mode devices are not forwarded to the USB host, including in Passthrough Only.
+GET `/api/midi/devices` lists connected devices; POST accepts `id_hex=...&mode=normal`
+or `mode=keyboard`.
 
 ## What goes on each page?
 
@@ -119,7 +134,39 @@ as the sampler:
 
 - On **Effects**, any MIDI-capable effect exposes **Keyboard MIDI** (`Instrument (Toggle)`, `Always Follow`, or `Off`).
 - In **Instrument (Toggle)** mode (the default for synths), mapping a pad under **Instrument Toggle** lets you switch the keyboard channel to that synth with one button press, disabling any previously active synth. Pressing that synth's pad again or pressing **Sampler Toggle** disables all synths and switches the keyboard back to the soundboard sampler.
-- In **Always Follow** mode, an effect receives keyboard-channel MIDI messages alongside whichever instrument or sampler is active.
+- In **Always Follow** mode, an effect receives keyboard-channel MIDI alongside
+  the active instrument/sampler, preserving Normal mode's existing behavior.
+- In **Controller (All Channels)** mode, an effect receives MIDI notes, CCs, and pitch bend
+  from all Normal controller channels and Synth / Keyboard devices, alongside
+  whichever instrument or sampler is active. Passthrough Only suppresses Normal
+  devices' local MIDI hooks.
+
+## Looper pedal effect
+
+Add the built-in **Looper** from **Routing > Add > effects**, then route the source
+through it. No plugin installation is required. It is an audio effect, not a
+synthesizer, and never appears in the sampler's instrument selector.
+Its MIDI hook defaults to **Controller (All Channels)**.
+Scenes preserve this MIDI hook setting and the looper's parameter mappings.
+Saved `plugin_looper` instances load as built-in loopers, retaining their IDs and
+mappings. If its old package is installed, it can be removed from Plugins.
+
+The default MIDI notes are **60** (record/play/overdub), **61** (stop), and
+**62** (clear), on any channel. Change **Pedal MIDI Note**, **Stop MIDI Note**,
+and **Clear MIDI Note** on the effect card to match your controller. Each press
+must be followed by note-off (or note-on with velocity zero). Alternatively, use
+the effect parameter **MIDI Learn** controls to map momentary CCs to **Record /
+Play / Overdub**, **Stop**, and **Clear**: send 127 on press and 0 on release.
+Avoid assigning these notes to other soundboard/actions unless both should fire.
+
+Press the pedal to record live input, press again to play the loop, again to
+overdub, and again to return to playback. Stop preserves the recording; pressing
+the pedal resumes it from the start. Clear erases it. Each instance records up
+to **60 seconds**, then automatically plays; live input stays audible throughout.
+Overdub Feedback controls retained audio, and Loop Level controls playback.
+The effect card provides the same three buttons, without a plugin iframe. Loops are held in memory, not
+saved in scenes or across reload/restart; disabling or resetting an effect can
+clear its history. Recording uses about 22 MiB per stereo instance at 48 kHz.
 
 ## Controller lighting
 
@@ -166,7 +213,7 @@ Choose **Save Config**, then **System > Restart Device** (recommended).
 **Reload Config** is unreliable: it disconnects all USB gadget functions,
 including networking, and can cause instability requiring a reboot.
 
-Forwarding is **one way: selected controller to USB host**. Host MIDI is not
+Forwarding is **one way: Normal controllers to USB host**. Host MIDI is not
 routed back into AudioX, to controller LEDs, or to local script triggers.
 Lua's `midi.*` functions send to the **controller**, not this host endpoint.
 

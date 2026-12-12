@@ -776,6 +776,7 @@ int main() {
     assert(responseText.find("\"error\":\"bad \\\"request\\\"\\u000a\"") != std::string::npos);
     assert(responseText.find("X-Test-Header: preserved") != std::string::npos);
     assert(responseText.find("X-Content-Type-Options: nosniff") != std::string::npos);
+    assert(responseText.find("X-Frame-Options: DENY\r\n") != std::string::npos);
     close(responsePair[0]);
     close(responsePair[1]);
 

@@ -153,7 +153,7 @@ static int midiStatusDataLen(uint8_t status) {
     return 2;
 }
 
-static int midiParseByte(MidiContext *midi,
+static int midiParseByte(MidiInput *midi,
                          uint8_t byte,
                          uint8_t *status,
                          uint8_t *d0,
@@ -371,10 +371,6 @@ MidiContext::MidiContext(Audiox *context)
       fd(-1),
       connected(0),
       devPath(),
-      runningStatus(0),
-      dataBuf(),
-      dataHave(0),
-      dataNeed(0),
       nextProbeMs(0),
       lastNoteSeq(0),
       lastNote(0),
@@ -417,29 +413,24 @@ void MidiContext::disconnect() {
     scripts.controllerPendingSize = 0;
     scripts.controllerOutputFailed = false;
     scripts.usb.closeDevices();
-    usbStream = {};
-    memset(passthroughToggleDown, 0, sizeof(passthroughToggleDown));
-    if (fd >= 0) {
-        int stream = 0;
-        (void)ioctl(fd, _IOW('W', 0x30, int), &stream);
-        close(fd);
-    }
+    const bool tracked = std::any_of(inputs.begin(), inputs.end(),
+        [&](const MidiInput &input) { return input.fd == fd; });
+    if (fd >= 0 && !tracked) close(fd);
+    for (auto &input : inputs) closeInput(input);
+    inputs.clear();
     fd = -1;
 
     if (connected) {
         printf("[MIDI] DISCONNECTED\n");
     }
     connected = 0;
-    runningStatus = 0;
-    dataHave = 0;
-    dataNeed = 0;
     devPath[0] = '\0';
     heldNote = 255;
     holdActive = 0;
     for (int i = 0; i < 128; ++i) {
         ledStateByNote[i] = 255;
     }
-    if (wasConnected) {
+    if (wasConnected && !tracked) {
         ScriptEvent event{};
         event.kind = ScriptEventKind::DeviceDisconnect;
         event.pressed = false;
@@ -562,6 +553,14 @@ bool MidiContext::isInstrumentHooked(const char *effectId) const {
 
 void MidiContext::setActiveInstrument(const char *effectId) {
     const char *next = (effectId && effectId[0]) ? effectId : "";
+    if (next[0] && app && app->audio) {
+        audiox::effects::SlotParams params{};
+        if (app->audio->getEffectParams(next, &params) == RET_OK &&
+            params.type == audiox::effects::EFFECT_LOOPER) {
+            printf("[MIDI] [WARN] looper is an effect, not a MIDI instrument\n");
+            return;
+        }
+    }
     if (strcmp(activeInstrumentId, next) == 0) {
         if (next[0] && app && app->audio) {
             (void)app->audio->setEffectEnabled(next, 1U);
@@ -624,6 +623,12 @@ void MidiContext::dispatchKeyboardMidi(uint8_t msgStatus, uint8_t msgD0, uint8_t
     if (activeInstrumentId[0]) {
         (void)app->audio->sendMidiToEffect(activeInstrumentId, msgStatus, msgD0, msgD1, msgCh);
     }
+    dispatchAlwaysMidi(msgStatus, msgD0, msgD1);
+}
+
+void MidiContext::dispatchAlwaysMidi(uint8_t msgStatus, uint8_t msgD0, uint8_t msgD1, bool controllerOnly) {
+    if (!app || !app->audio) return;
+    const uint8_t msgCh = msgStatus & 15u;
     AudioEffectSlotState fxList[AUDIO_GRAPH_MAX_THINGS] = {};
     const int fxCount = app->audio->listEffects(fxList, AUDIO_GRAPH_MAX_THINGS);
     for (int fi = 0; fi < fxCount; ++fi) {
@@ -631,7 +636,8 @@ void MidiContext::dispatchKeyboardMidi(uint8_t msgStatus, uint8_t msgD0, uint8_t
         audiox::effects::SlotParams p = {};
         if (app->audio->getEffectParams(fxList[fi].thingId, &p) == RET_OK &&
             p.enabled &&
-            p.midiHook == audiox::effects::MIDI_HOOK_ALWAYS) {
+            (p.midiHook == audiox::effects::MIDI_HOOK_CONTROLLER ||
+             (!controllerOnly && p.midiHook == audiox::effects::MIDI_HOOK_ALWAYS))) {
             (void)app->audio->sendMidiToEffect(fxList[fi].thingId, msgStatus, msgD0, msgD1, msgCh);
         }
     }
@@ -844,28 +850,19 @@ void MidiContext::poll() {
         }
     }
 
-    if (fd < 0) {
-        if (now < nextProbeMs) {
-            return;
-        }
-
+    if (now >= nextProbeMs) {
         nextProbeMs = now + AUDIOX_DEVICE_POLL_INTERVAL_MS;
+        for (auto &input : inputs) {
+            if (input.fd >= 0 && access(input.path, F_OK) != 0) closeInput(input);
+        }
+        inputs.erase(std::remove_if(inputs.begin(), inputs.end(),
+            [](const MidiInput &input) { return input.fd < 0; }), inputs.end());
         MidiCandidate candidates[32];
         size_t count = midiCollectCandidates(candidates, 32);
-
-        int sawUsb = 0;
         for (size_t i = 0; i < count; ++i) {
-            if (candidates[i].isUsb) {
-                sawUsb = 1;
-                break;
-            }
-        }
-
-        for (size_t i = 0; i < count; ++i) {
-            if (sawUsb && !candidates[i].isUsb) {
-                continue;
-            }
-
+            if (std::any_of(inputs.begin(), inputs.end(), [&](const MidiInput &input) {
+                return strcmp(input.path, candidates[i].path) == 0;
+            })) continue;
             int maybeFd = open(candidates[i].path, O_RDWR | O_NONBLOCK);
             if (maybeFd < 0) {
                 // Fall back to read-only if the device doesn't support write.
@@ -875,67 +872,96 @@ void MidiContext::poll() {
                 }
             }
 
-            fd = maybeFd;
-            connected = 1;
-            runningStatus = 0;
-            dataHave = 0;
-            dataNeed = 0;
-            copyBounded(devPath, sizeof(devPath), candidates[i].path);
+            MidiInput input;
+            input.fd = maybeFd;
+            copyBounded(input.path, sizeof(input.path), candidates[i].path);
+            char sysfs[PATH_MAX], resolved[PATH_MAX];
+            const char *node = strrchr(input.path, '/') + 1;
+            snprintf(sysfs, sizeof(sysfs), "/sys/class/sound/%s/device", node);
+            if (realpath(sysfs, resolved)) {
+                char *sound = strstr(resolved, "/sound/");
+                if (sound) *sound = '\0';
+                const char *port = strchr(node, 'D');
+                int length = snprintf(input.id, sizeof(input.id), "%s:%s", resolved, port ? port : node);
+                if (length < 0 || static_cast<size_t>(length) >= sizeof(input.id)) {
+                    printf("[MIDI] [WARN] device identity too long: %s\n", input.path);
+                    close(maybeFd);
+                    continue;
+                }
+            } else {
+                printf("[MIDI] [WARN] cannot identify %s: %s\n", input.path, strerror(errno));
+                close(maybeFd);
+                continue;
+            }
+            snprintf(sysfs, sizeof(sysfs), "/sys/class/sound/card%d/id", candidates[i].cardIndex);
+            FILE *name = fopen(sysfs, "r");
+            if (name) {
+                if (fgets(input.name, sizeof(input.name), name)) input.name[strcspn(input.name, "\r\n")] = '\0';
+                fclose(name);
+            }
+            if (!input.name[0]) copyBounded(input.name, sizeof(input.name), node);
+            for (const auto &mode : cachedMidiMap.deviceModes) {
+                if (strcmp(input.id, mode.id) == 0) input.keyboard = mode.keyboard;
+            }
+            inputs.push_back(input);
             printf("[MIDI] CONNECTED %s%s (mappings=%u, mapped_vel=%u play_vel=%u)\n",
                    candidates[i].path,
                    candidates[i].isUsb ? " (USB)" : "",
                    (unsigned)cachedMidiMap.mappingCount,
                    (unsigned)cachedMidiMap.globalLight.mappedVel,
                    (unsigned)cachedMidiMap.globalLight.playingVel);
-            refreshAllLighting();
             ScriptEvent event{};
             event.kind = ScriptEventKind::DeviceConnect;
-            copyBounded(event.device, sizeof(event.device), devPath);
+            copyBounded(event.device, sizeof(event.device), input.path);
             scripts.dispatchMacroEvent(event);
-            return;
-        }
-
-        return;
-    }
-
-    if (now >= nextProbeMs) {
-        nextProbeMs = now + AUDIOX_DEVICE_POLL_INTERVAL_MS;
-        if (access(devPath, F_OK) != 0) {
-            disconnect();
-            return;
         }
     }
+    connected = std::any_of(inputs.begin(), inputs.end(), [](const MidiInput &input) { return input.fd >= 0; });
+    if (fd < 0) {
+        for (const auto &input : inputs) {
+            if (input.fd >= 0 && !input.keyboard) {
+                fd = input.fd;
+                copyBounded(devPath, sizeof(devPath), input.path);
+                refreshAllLighting();
+                break;
+            }
+        }
+    }
+    for (auto &input : inputs) if (input.fd >= 0) pollInput(input, now);
+}
 
+void MidiContext::pollInput(MidiInput &input, uint64_t now) {
     struct pollfd pfd;
     memset(&pfd, 0, sizeof(pfd));
-    pfd.fd = fd;
+    pfd.fd = input.fd;
     pfd.events = POLLIN | POLLERR | POLLHUP;
     int prc = ::poll(&pfd, 1, 0);
     if (prc > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
-        disconnect();
+        closeInput(input);
         nextProbeMs = now + AUDIOX_DEVICE_POLL_INTERVAL_MS;
         return;
     }
 
     uint8_t buf[128];
     for (unsigned batch = 0; batch < 16; ++batch) {
-        ssize_t n = read(fd, buf, sizeof(buf));
+        ssize_t n = read(input.fd, buf, sizeof(buf));
         if (n > 0) {
             for (ssize_t i = 0; i < n; ++i) {
                 bool capturedToggle = false;
-                usbStream.feed(buf[i], [&](const uint8_t *message, size_t length) {
+                input.stream.feed(buf[i], [&](const uint8_t *message, size_t length) {
+                    if (input.keyboard) return;
                     uint8_t kind = message[0] & 0xf0;
                     uint8_t channel = message[0] & 15;
                     uint8_t number = length > 1 ? message[1] : 0;
                     const bool noteEvent = length == 3 && (kind == 0x80 || kind == 0x90);
                     if ((kind == 0x80 || kind == 0x90 || kind == 0xa0) &&
                         (resolveMappedAction(cachedMidiMap, number, channel) == MIDI_ACTION_PASSTHROUGH_TOGGLE ||
-                         passthroughToggleDown[channel][number])) {
+                         input.toggleDown[channel][number])) {
                         capturedToggle = true;
                         if (noteEvent) {
                             const bool pressed = kind == 0x90 && message[2] != 0;
-                            const bool wasDown = passthroughToggleDown[channel][number];
-                            passthroughToggleDown[channel][number] = pressed;
+                            const bool wasDown = input.toggleDown[channel][number];
+                            input.toggleDown[channel][number] = pressed;
                             if (pressed && !wasDown) setPassthroughOnly(!passthroughOnly);
                         }
                         return;
@@ -995,10 +1021,10 @@ void MidiContext::poll() {
                 uint8_t status = 0;
                 uint8_t d0 = 0;
                 uint8_t d1 = 0;
-                if (!midiParseByte(this, buf[i], &status, &d0, &d1)) {
+                if (!midiParseByte(&input, buf[i], &status, &d0, &d1)) {
                     continue;
                 }
-                if (capturedToggle || passthroughOnly) continue;
+                if (!input.keyboard && (capturedToggle || passthroughOnly)) continue;
 
                 const uint8_t kind = (uint8_t)(status & 0xF0);
                 const uint8_t channel = (uint8_t)(status & 0x0F);
@@ -1006,6 +1032,33 @@ void MidiContext::poll() {
                 int isNoteOff = (kind == 0x80) || (kind == 0x90 && d1 == 0);
                 int isCc = (kind == 0xB0);
                 int isPitchBend = (kind == 0xE0);
+
+                if (!input.keyboard && (!cachedMidiMap.samplerKeyboardEnabled ||
+                    channel != (cachedMidiMap.samplerKeyboardChannel & 15u)) &&
+                    (isNoteOn || isNoteOff || isCc || isPitchBend)) {
+                    dispatchAlwaysMidi(status, d0, d1, true);
+                }
+
+                if (input.keyboard) {
+                    if (isNoteOn || isNoteOff) input.toggleDown[channel][d0] = isNoteOn;
+                    if (isCc && d0 == 64) input.sustain[channel] = d1 >= 64;
+                    if (isNoteOn) {
+                        ++lastNoteSeq;
+                        lastNote = d0;
+                        lastVelocity = d1;
+                        lastChannel = channel;
+                    }
+                    if (isNoteOn || isNoteOff || isCc || isPitchBend) dispatchKeyboardMidi(status, d0, d1);
+                    if (isNoteOn && !activeInstrumentId[0] && samplerSelectedValid && app->audio) {
+                        char path[256];
+                        if (buildAbsoluteSfxPath(samplerSelectedSfx, path, sizeof(path)) != RET_OK ||
+                            app->audio->triggerSfxPitch(path, audiox::processing::semitoneToPitchRatio(
+                                int(d0) - int(cachedMidiMap.samplerRootNote))) != RET_OK) {
+                            printf("[MIDI] [WARN] keyboard sample trigger failed: %s note=%u\n", input.path, d0);
+                        }
+                    }
+                    continue;
+                }
 
                 auto dispatchKeyboardChannelMidi = [&](uint8_t msgStatus, uint8_t msgD0, uint8_t msgD1) {
                     if (!app->audio || !cachedMidiMap.samplerKeyboardEnabled ||
@@ -1302,7 +1355,7 @@ void MidiContext::poll() {
         }
 
         if (n == 0) {
-            disconnect();
+            closeInput(input);
             nextProbeMs = now + AUDIOX_DEVICE_POLL_INTERVAL_MS;
             return;
         }
@@ -1311,8 +1364,85 @@ void MidiContext::poll() {
             break;
         }
 
-        disconnect();
+        if (errno == EINTR) continue;
+        printf("[MIDI] [WARN] read %s failed: %s\n", input.path, strerror(errno));
+        closeInput(input);
         nextProbeMs = now + AUDIOX_DEVICE_POLL_INTERVAL_MS;
         return;
     }
+}
+
+void MidiContext::releaseKeyboardNotes(MidiInput &input) {
+    if (!input.keyboard) return;
+    for (unsigned ch = 0; ch < 16; ++ch) {
+        if (input.sustain[ch]) dispatchKeyboardMidi(0xB0u | ch, 64, 0);
+        for (unsigned note = 0; note < 128; ++note) {
+            if (input.toggleDown[ch][note]) dispatchKeyboardMidi(0x80u | ch, note, 0);
+        }
+    }
+    memset(input.sustain, 0, sizeof(input.sustain));
+    memset(input.toggleDown, 0, sizeof(input.toggleDown));
+}
+
+void MidiContext::closeInput(MidiInput &input) {
+    if (input.fd < 0) return;
+    releaseKeyboardNotes(input);
+    if (input.fd == fd) {
+        scripts.stopMacros();
+        (void)scripts.flushControllerMidi();
+        scripts.controllerPendingSize = 0;
+        scripts.controllerOutputFailed = false;
+        fd = -1;
+        devPath[0] = '\0';
+        if (holdActive && app && app->audio) app->audio->stopHeldSfx();
+        holdActive = 0;
+    }
+    close(input.fd);
+    input.fd = -1;
+    connected = std::any_of(inputs.begin(), inputs.end(), [](const MidiInput &device) { return device.fd >= 0; });
+    if (!connected) scripts.usb.closeDevices();
+    printf("[MIDI] DISCONNECTED %s\n", input.path);
+    ScriptEvent event{};
+    event.kind = ScriptEventKind::DeviceDisconnect;
+    event.pressed = false;
+    copyBounded(event.device, sizeof(event.device), input.path);
+    scripts.dispatchMacroEvent(event);
+}
+
+int MidiContext::setDeviceMode(const char *id, bool keyboard) {
+    if (!app || !app->config || !id || !id[0]) return RET_ERR;
+    auto found = std::find_if(inputs.begin(), inputs.end(), [&](const MidiInput &input) {
+        return input.fd >= 0 && strcmp(input.id, id) == 0;
+    });
+    if (found == inputs.end()) return RET_ERR;
+    auto map = app->config->readMidiMapFile();
+    size_t index = 0;
+    while (index < map.deviceModes.size() && strcmp(map.deviceModes[index].id, id) != 0) ++index;
+    if (index >= 32) return RET_ERR;
+    if (index == map.deviceModes.size()) map.deviceModes.emplace_back();
+    copyBounded(map.deviceModes[index].id, sizeof(map.deviceModes[index].id), id);
+    map.deviceModes[index].keyboard = keyboard;
+    if (app->config->writeMidiMapFile(&map) != RET_OK) return RET_ERR;
+    cachedMidiMap = map;
+    if (found->keyboard != keyboard) {
+        releaseKeyboardNotes(*found);
+        if (found->fd == fd) {
+            scripts.stopMacros();
+            if (holdActive && app->audio) app->audio->stopHeldSfx();
+            holdActive = 0;
+            for (unsigned note = 0; note < 128; ++note)
+                sendLightNote(note, cachedMidiMap.globalLight.channel, 0);
+            (void)scripts.flushControllerMidi();
+            scripts.controllerPendingSize = 0;
+            scripts.controllerOutputFailed = false;
+            fd = -1;
+            devPath[0] = '\0';
+        }
+        found->keyboard = keyboard;
+        found->stream = {};
+        found->runningStatus = 0;
+        found->dataHave = 0;
+        memset(found->toggleDown, 0, sizeof(found->toggleDown));
+    }
+    return RET_OK;
 }

@@ -733,7 +733,7 @@ bool AudioContext::resolveMidiSoundTarget(const char *sfxPath,
     if (!effectId.empty()) {
         audiox::effects::SlotParams params = {};
         if (getEffectParams(effectId.c_str(), &params) != RET_OK ||
-            !audiox::effects::isMidiCapableSlot(params)) {
+            !audiox::effects::isMidiCapableSlot(params) || params.type == audiox::effects::EFFECT_LOOPER) {
             return false;
         }
         if (outEffectId && outSz > 0) snprintf(outEffectId, outSz, "%s", effectId.c_str());
@@ -754,7 +754,7 @@ bool AudioContext::resolveMidiSoundTarget(const char *sfxPath,
     if (!active.empty()) {
         audiox::effects::SlotParams params = {};
         if (getEffectParams(active.c_str(), &params) == RET_OK &&
-            audiox::effects::isMidiCapableSlot(params)) {
+            audiox::effects::isMidiCapableSlot(params) && params.type != audiox::effects::EFFECT_LOOPER) {
             if (outEffectId && outSz > 0) snprintf(outEffectId, outSz, "%s", active.c_str());
             if (outEnabled) *outEnabled = params.enabled != 0U;
             return true;
@@ -1148,6 +1148,7 @@ int AudioContext::setEffectType(const char *thingId, uint8_t type) {
     params.midiHook = audiox::effects::defaultMidiHookForType(type);
     params.pluginHost = nullptr;
     params.soundfontState = nullptr;
+    params.looperState = nullptr;
     params.soundfont[0] = '\0';
     audiox::effects::setSlotDefaultsForType(&params, type);
     std::unique_ptr<audiox::plugin::PluginHost> host;
@@ -1276,13 +1277,18 @@ int AudioContext::persistEffectBypass(const char *effectId) {
 }
 
 int AudioContext::setEffectMidiHook(const char *thingId, uint8_t midiHook) {
-    if (!thingId || !thingId[0] || midiHook > audiox::effects::MIDI_HOOK_ALWAYS) {
+    if (!thingId || !thingId[0] || midiHook > audiox::effects::MIDI_HOOK_CONTROLLER) {
         return RET_ERR;
     }
 
     std::lock_guard<std::mutex> lock(effectsMutex);
     auto it = effectStates.find(thingId);
     if (it == effectStates.end()) {
+        return RET_ERR;
+    }
+    if (it->second.type == audiox::effects::EFFECT_LOOPER &&
+        midiHook == audiox::effects::MIDI_HOOK_INSTRUMENT) {
+        printf("[LOOPER] [WARN] looper cannot be selected as a MIDI instrument\n");
         return RET_ERR;
     }
     it->second.midiHook = midiHook;

@@ -107,7 +107,8 @@ struct HttpServer {
                      const char *download_name = nullptr) const;
     int sendResponseWithHeaders(int cfd, const char *status, const char *content_type,
                                 const void *body, size_t body_len,
-                                const char *download_name, const char *headers) const;
+                                const char *download_name, const char *headers,
+                                bool allowSameOriginFrame = false) const;
 
     int sendFilePath(int cfd,
                      const char *path,

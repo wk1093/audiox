@@ -22,6 +22,7 @@
 #include "audio/effects/fm_synth.hpp"
 #include "audio/effects/slot.hpp"
 #include "audio/effects/soundfont.hpp"
+#include "audio/effects/looper.hpp"
 #include "soundfont_fixture.hpp"
 #include <filesystem>
 #include <fstream>
@@ -32,7 +33,7 @@ DECLARE(0); DECLARE(1); DECLARE(2); DECLARE(3); DECLARE(4); DECLARE(5);
 DECLARE(6); DECLARE(7); DECLARE(8); DECLARE(9); DECLARE(10);
 DECLARE(11); DECLARE(12); DECLARE(13); DECLARE(14);
 DECLARE(15); DECLARE(16); DECLARE(17); DECLARE(18); DECLARE(19);
-DECLARE(20);
+DECLARE(20); DECLARE(21);
 #undef DECLARE
 
 using namespace audiox::graph;
@@ -144,7 +145,38 @@ static void testDirectGraph(NativeGraph &graph) {
             for (unsigned frame = 0; frame < 128; ++frame)
                 assert(std::fabs(fixture->inputs[4][0][frame] - expected[frame]) < 1.0e-5f);
         }
-        puts("Direct compiled fan-in -> gain -> distortion graph matches reference without routing or DSP callbacks");
+        std::string error;
+        auto looper = createLooper(SAMPLE_RATE, error);
+        assert(looper);
+        auto &looperNode = fixture->block.nodes[2];
+        looperNode.params.type = EFFECT_LOOPER;
+        looperNode.params.enabled = 1;
+        const float looperParams[]{0, 0, 0, 72, 61, 62, 1, 1};
+        std::copy_n(looperParams, 8, looperNode.params.values);
+        looperNode.states[0] = looper.get();
+        fixture->block.nodes[3].params.enabled = 0;
+        for (auto &channel : fixture->source) std::fill_n(channel, 128, 0);
+        fixture->clear();
+        assert(graph.execute(schedule.generation, &fixture->block, forbidden, forbidden));
+        assert(fixture->silent[2] == 1 && looper->mode == LooperState::Empty);
+        looperNode.params.values[0] = 1;
+        fixture->clear();
+        assert(graph.execute(schedule.generation, &fixture->block, forbidden, forbidden));
+        assert(looper->mode == LooperState::Recording && looper->length == 128);
+        looperNode.params.values[0] = 0;
+        fixture->clear();
+        assert(graph.execute(schedule.generation, &fixture->block, forbidden, forbidden));
+        assert(looper->length == 256);
+        looperNode.params.values[0] = 1;
+        fixture->clear();
+        assert(graph.execute(schedule.generation, &fixture->block, forbidden, forbidden));
+        assert(looper->mode == LooperState::Playing && looper->length == 256);
+        looperNode.params.values[0] = 0;
+        looperNode.params.values[2] = 1;
+        fixture->clear();
+        assert(graph.execute(schedule.generation, &fixture->block, forbidden, forbidden));
+        assert(looper->mode == LooperState::Empty && looper->length == 0);
+        puts("Direct compiled routing/DSP and looper controls work, including cached silent input");
     }
 static void testDsp(NativeGraph &graph, Schedule &schedule) {
         using namespace audiox::effects;
@@ -167,6 +199,7 @@ static void testDsp(NativeGraph &graph, Schedule &schedule) {
             PrimitiveSynthState primitiveSynth{};
             FmSynthState fmSynth{};
             std::shared_ptr<SoundFontState> soundfont;
+            std::shared_ptr<LooperState> looper;
             void *get(unsigned type) {
                 switch (type) {
                 case 2:
@@ -205,6 +238,8 @@ static void testDsp(NativeGraph &graph, Schedule &schedule) {
                     return &fmSynth;
                 case 20:
                     return soundfont.get();
+                case 21:
+                    return looper.get();
                 default:
                     return nullptr;
                 }
@@ -215,7 +250,7 @@ static void testDsp(NativeGraph &graph, Schedule &schedule) {
                                    audiox_dsp_8, audiox_dsp_9, audiox_dsp_10, audiox_dsp_11,
                                    audiox_dsp_12, audiox_dsp_13, audiox_dsp_14,
                                    audiox_dsp_15, audiox_dsp_16, audiox_dsp_17,
-                                   audiox_dsp_18, audiox_dsp_19, audiox_dsp_20};
+                                   audiox_dsp_18, audiox_dsp_19, audiox_dsp_20, audiox_dsp_21};
         static_assert(sizeof(reference) / sizeof(reference[0]) == kBuiltinDspCount);
         const float parameters[kBuiltinDspCount][9]{{3},
                                       {1, 4, .35f, 1},
@@ -237,11 +272,17 @@ static void testDsp(NativeGraph &graph, Schedule &schedule) {
                                       {0.7f, 0.6f, 1.5f, 220, 0.25f, 0.35f, 1, 1.0f},
                                       {0.7f, 3, 0.35f, 8, 220, 0.65f, 180, 8500, 0.15f},
                                       {0.7f, 2.0f, 2.4f, 0.15f, 420, 4, 650, 0.35f, 250},
-                                      {0.7f, 1}};
+                                      {0.7f, 1}, {0, 0, 0, 72, 61, 62, 1, 1}};
         PitchPlan plan;
         for (unsigned type = 0; type < kBuiltinDspCount; ++type) {
             auto original = std::make_unique<States>();
             auto compiled = std::make_unique<States>();
+            if (type == EFFECT_LOOPER) {
+                std::string error;
+                original->looper = createLooper(SAMPLE_RATE, error);
+                compiled->looper = createLooper(SAMPLE_RATE, error);
+                assert(original->looper && compiled->looper);
+            }
             if (type == EFFECT_SOUNDFONT) {
                 std::string error;
                 original->soundfont = loadSoundFont("Test.sf2", error);
@@ -265,6 +306,14 @@ static void testDsp(NativeGraph &graph, Schedule &schedule) {
             }
             const bool stereo = isStereoLinkedType(uint8_t(type));
             for (unsigned block = 0; block < 160; ++block) {
+                if (type == EFFECT_LOOPER && (block == 0 || block == 20 || block == 40 ||
+                                              block == 60 || block == 100 || block == 120 || block == 140)) {
+                    const uint8_t note = block == 100 ? 61 : block == 140 ? 62 : 72;
+                    for (auto *state : {original->looper.get(), compiled->looper.get()}) {
+                        looperMidiEvent(state, 0x97, note, 100);
+                        looperMidiEvent(state, 0x87, note, 0);
+                    }
+                }
                 if (type == EFFECT_SOUNDFONT && (block == 1 || block == 100)) {
                     for (auto *state : {original->soundfont.get(), compiled->soundfont.get()})
                         soundFontMidiEvent(state, params, 19, block == 1 ? 0x90 : 0x80, 72, 100);

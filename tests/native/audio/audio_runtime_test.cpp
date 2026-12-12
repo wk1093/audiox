@@ -1650,6 +1650,23 @@ int main(int argc, char **argv) {
     closeAllStreams(helperRuntime.get(), helperCapture.get());
     puts("Expanded helper paths render through the runtime without a second expansion");
 
+    AudioGraphState chainedHelpers{};
+    auto chainEdge = [&](const char *source, const char *destination) {
+        auto &edge = chainedHelpers.edges[chainedHelpers.edgeCount++];
+        strcpy(edge.src, source);
+        strcpy(edge.dst, destination);
+    };
+    chainEdge("soundboard_out", "routing_helper_0");
+    for (unsigned i = 0; i < 24; ++i) {
+        const auto source = "routing_helper_" + std::to_string(i);
+        const auto destination = "routing_helper_" + std::to_string(i + 1);
+        chainEdge(source.c_str(), destination.c_str());
+        chainEdge(source.c_str(), destination.c_str());
+    }
+    chainEdge("routing_helper_24", "test_out");
+    assert(audiox::graph::expandRoutingHelper(&chainedHelpers) == UINT16_MAX);
+    assert(chainedHelpers.edgeCount == AUDIO_GRAPH_MAX_EDGES);
+
     // MIDI event queue routes to hooked harp slot and wakes an idle channel.
     const char *harpId = "fx_harp";
     {

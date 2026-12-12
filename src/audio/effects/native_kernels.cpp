@@ -11,6 +11,7 @@
 #include "audio/effects/bass_enhancer.hpp"
 #include "audio/effects/stereo.hpp"
 #include "audio/effects/delay.hpp"
+#include "audio/effects/looper.hpp"
 #include "audio/effects/harp.hpp"
 #include "audio/effects/piano.hpp"
 #include "audio/effects/primitive_synth.hpp"
@@ -88,5 +89,9 @@ KERNEL(19) {
 KERNEL(20) {
     processSoundFont(plan ? *static_cast<const StereoIo *>(plan) : StereoIo{{in, in}, {out, out}},
                      frames, p, static_cast<SoundFontState *>(state));
+}
+KERNEL(21) {
+    processLooper(plan ? *static_cast<const StereoIo *>(plan) : StereoIo{{in, in}, {out, out}},
+                  frames, p, static_cast<LooperState *>(state));
 }
 #undef KERNEL

@@ -347,6 +347,12 @@ struct AudioContext {
         std::shared_ptr<audiox::effects::SoundFontState> state;
     };
     std::vector<RetiredSoundFont> retiredSoundfonts;
+    std::unordered_map<std::string, std::shared_ptr<audiox::effects::LooperState>> looperHosts;
+    struct RetiredLooper {
+        uint32_t sequence;
+        std::shared_ptr<audiox::effects::LooperState> state;
+    };
+    std::vector<RetiredLooper> retiredLoopers;
     std::atomic<uint32_t> pluginObservedSeq{0};
 
     AudioContext(Audiox *context);

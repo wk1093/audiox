@@ -17,6 +17,7 @@
 #include "audio/effects/bass_enhancer.hpp"
 #include "audio/effects/stereo.hpp"
 #include "audio/effects/delay.hpp"
+#include "audio/effects/looper.hpp"
 #include "audio/effects/harp.hpp"
 #include "audio/effects/piano.hpp"
 #include "audio/effects/primitive_synth.hpp"
@@ -218,6 +219,16 @@ constexpr EffectParamSpec kSoundFontParams[] = {
     {"gain", "Output Gain", 0, 4, 0.7f},
     {"preset", "Preset Index", 0, 4095, 0},
 };
+constexpr EffectParamSpec kLooperParams[] = {
+    {"pedal", "Record / Play / Overdub", 0, 1, 0},
+    {"stop", "Stop", 0, 1, 0},
+    {"clear", "Clear", 0, 1, 0},
+    {"pedal_note", "Pedal MIDI Note", 0, 127, 60},
+    {"stop_note", "Stop MIDI Note", 0, 127, 61},
+    {"clear_note", "Clear MIDI Note", 0, 127, 62},
+    {"feedback", "Overdub Feedback", 0, 1, 1},
+    {"level", "Loop Level", 0, 2, 1},
+};
 
 constexpr EffectTypeSpec kTypeSpecs[] = {
     {EFFECT_GAIN, kGainParams, kGainParamCount},
@@ -241,6 +252,7 @@ constexpr EffectTypeSpec kTypeSpecs[] = {
     {EFFECT_PRIMITIVE_SYNTH, kPrimitiveSynthParams, 9},
     {EFFECT_FM_SYNTH, kFmSynthParams, 9},
     {EFFECT_SOUNDFONT, kSoundFontParams, 2},
+    {EFFECT_LOOPER, kLooperParams, 8},
 };
 
 inline float clampValue(float value, float minValue, float maxValue) {
@@ -339,6 +351,8 @@ uint8_t effectTypeFromString(const char *text) {
     if (!text) {
         return EFFECT_GAIN;
     }
+    if (!strcmp(text, "looper") || !strcmp(text, "plugin_looper"))
+        return EFFECT_LOOPER;
     if (audiox::plugin::validTypeName(text))
         return audiox::plugin::reserveType(text);
     if (strcmp(text, "gain") == 0) {
@@ -436,6 +450,8 @@ const char *effectTypeToString(uint8_t type) {
         return "fm_synth";
     case EFFECT_SOUNDFONT:
         return "soundfont";
+    case EFFECT_LOOPER:
+        return "looper";
     case EFFECT_GAIN:
     default:
         return "gain";
@@ -444,6 +460,7 @@ const char *effectTypeToString(uint8_t type) {
 bool isBuiltinEffectType(uint8_t type) { return type <= EFFECT_BUILTIN_LAST; }
 
 uint8_t defaultMidiHookForType(uint8_t type) {
+    if (type == EFFECT_LOOPER) return MIDI_HOOK_CONTROLLER;
     if (isBuiltinMidiInstrument(type) || audiox::plugin::supportsMidi(type)) {
         return MIDI_HOOK_INSTRUMENT;
     }
@@ -457,6 +474,7 @@ bool isIntegerEffectParam(uint8_t type, uint8_t index) {
     case EFFECT_PIANO: return index == 6;
     case EFFECT_PRIMITIVE_SYNTH: return index == 1;
     case EFFECT_SOUNDFONT: return index == 1;
+    case EFFECT_LOOPER: return index < 6;
     case EFFECT_ADVANCED_EQ:
         return index == 1 || (index >= kAdvancedEqFirstBandParam &&
                               (index - kAdvancedEqFirstBandParam) % kAdvancedEqParamsPerBand == 0);
@@ -570,9 +588,11 @@ void clampSlotParams(SlotParams *params) {
     }
 
     params->enabled = params->enabled ? 1U : 0U;
-    if (params->midiHook > MIDI_HOOK_ALWAYS) {
+    if (params->midiHook > MIDI_HOOK_CONTROLLER) {
         params->midiHook = MIDI_HOOK_OFF;
     }
+    if (params->type == EFFECT_LOOPER && params->midiHook == MIDI_HOOK_INSTRUMENT)
+        params->midiHook = MIDI_HOOK_CONTROLLER;
     if (!isBuiltinEffectType(params->type) && !audiox::plugin::isPluginType(params->type)) {
         params->type = EFFECT_GAIN;
     }
@@ -600,14 +620,12 @@ bool slotHasPendingAudio(const char *effectId, uint8_t channel, const SlotParams
     if (audiox::plugin::isPluginType(params.type))
         return params.pluginHost && params.pluginHost->hasPendingAudio(threshold);
     if (!isBuiltinEffectType(params.type)) return true;
-    return builtinHasPendingAudio(params.type, params.type == EFFECT_SOUNDFONT ? params.soundfontState :
-        compiledStateFor(effectId, channel, params.type, false), threshold);
+    return builtinHasPendingAudio(params.type, slotStateFor(effectId, channel, params, false), threshold);
 }
 
 bool slotNeedsSilentProcessing(const char *effectId, uint8_t channel, const SlotParams &params) {
     if (slotHasPendingAudio(effectId, channel, params)) return true;
-    return builtinNeedsSilentProcessing(params, params.type == EFFECT_SOUNDFONT ? params.soundfontState :
-        compiledStateFor(effectId, channel, params.type, false));
+    return builtinNeedsSilentProcessing(params, slotStateFor(effectId, channel, params, false));
 }
 
 void resetSlotAudio(const char *effectId, uint8_t channel) {
@@ -641,6 +659,8 @@ void prepareSlotAudio(const char *effectId, uint8_t channel, const SlotParams &p
     auto *active = activeSlots.find(effectId, channel);
     if (active->type != params.type || (active->enabled && !params.enabled)) {
         resetSlotAudio(effectId, channel);
+        if (channel == 0 && active->type == EFFECT_LOOPER && params.type == EFFECT_LOOPER &&
+            active->enabled && !params.enabled) resetLooper(params.looperState);
         if (channel == 0 && active->type == EFFECT_SOUNDFONT && active->enabled && !params.enabled)
             resetSoundFont(params.soundfontState);
     }
@@ -670,6 +690,13 @@ void *compiledStateFor(const char *effectId, uint8_t channel, uint8_t type, bool
     case EFFECT_FM_SYNTH: return fmSynthStates.find(effectId, 0, create);
     default: return nullptr;
     }
+
+}
+
+void *slotStateFor(const char *effectId, uint8_t channel, const SlotParams &params, bool create) {
+    if (params.type == EFFECT_SOUNDFONT) return params.soundfontState;
+    if (params.type == EFFECT_LOOPER) return params.looperState;
+    return compiledStateFor(effectId, channel, params.type, create);
 }
 
 void processSlot(const char *effectId, uint8_t channel, const SlotParams &params, const float *in,
@@ -700,12 +727,14 @@ void processSlot(const char *effectId, uint8_t channel, const SlotParams &params
         memset(out, 0, sizeof(float) * frames);
         return;
     }
-    void *state = clamped.type == EFFECT_SOUNDFONT ? clamped.soundfontState :
-        compiledStateFor(effectId, channel, clamped.type);
+    void *state = slotStateFor(effectId, channel, clamped);
     const void *plan = clamped.type == EFFECT_PITCH ? &getPitchPlan() : nullptr;
     compiledDsp->entries[clamped.type](in, out, frames, clamped.values, state, plan);
 #else
     switch (clamped.type) {
+    case EFFECT_LOOPER:
+        processLooper(StereoIo{{in, in}, {out, out}}, frames, clamped.values, clamped.looperState);
+        return;
     case EFFECT_SOUNDFONT:
         processSoundFont(StereoIo{{in, in}, {out, out}}, frames, clamped.values, clamped.soundfontState);
         return;
@@ -798,7 +827,7 @@ void processSlot(const char *effectId, uint8_t channel, const SlotParams &params
 }
 
 bool isMidiCapableSlot(const SlotParams &params) {
-    return isBuiltinMidiInstrument(params.type) ||
+    return params.type == EFFECT_LOOPER || isBuiltinMidiInstrument(params.type) ||
            audiox::plugin::supportsMidi(params.type) ||
            (params.pluginHost && params.pluginHost->supportsMidi());
 }
@@ -823,10 +852,11 @@ void processStereoSlot(const char *effectId, const SlotParams &params, const flo
         return;
     }
     compiledDsp->entries[clamped.type](in[0], out[0], frames, clamped.values,
-                                       clamped.type == EFFECT_SOUNDFONT ? clamped.soundfontState :
-                                       compiledStateFor(effectId, 0, clamped.type), &io);
+                                       slotStateFor(effectId, 0, clamped), &io);
 #else
-    if (clamped.type == EFFECT_CROSSFEED)
+    if (clamped.type == EFFECT_LOOPER)
+        processLooper(io, frames, clamped.values, clamped.looperState);
+    else if (clamped.type == EFFECT_CROSSFEED)
         processCrossfeed(io, frames, clamped.values, crossfeedStates.find(effectId, 0));
     else if (clamped.type == EFFECT_MAXIMIZER)
         processMaximizer(io, frames, clamped.values, maximizerStates.find(effectId, 0));

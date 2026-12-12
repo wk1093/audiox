@@ -145,7 +145,7 @@
     compressor: 'Compressor', limiter: 'Limiter', eq: 'Parametric EQ',
     multiband: 'Multiband Compressor', noise_reduction: 'Noise Reduction',
     advanced_eq: 'Advanced EQ', bass_enhancer: 'Bass Enhancer', crossfeed: 'Crossfeed', maximizer: 'Maximizer',
-    delay: 'Delay', harp: 'Harp Synth', piano: 'Piano Synth (WIP)',
+    delay: 'Delay', looper: 'Looper', harp: 'Harp Synth', piano: 'Piano Synth (WIP)',
     primitive_synth: 'Primitive Synth', fm_synth: 'FM Synth', soundfont: 'SoundFont Synth',
   };
   const advancedEqFilters = ['Off', 'Peak', 'Low Shelf', 'High Shelf', 'Low Pass', 'High Pass', 'Band Pass', 'Notch', 'All Pass'];
@@ -184,6 +184,22 @@
   }
 
   function parameterHelp(name, type) {
+    if (type === 'looper') {
+      const descriptions = {
+        pedal: 'Record, play, overdub, then return to playback. Send 1 on press and 0 on release.',
+        stop: 'Stop playback without erasing the loop. Release before pressing again.',
+        clear: 'Erase the recorded loop. Release before pressing again.',
+        pedal_note: 'MIDI note for record/play/overdub, on any channel.',
+        stop_note: 'MIDI note for stop, on any channel.',
+        clear_note: 'MIDI note for clear, on any channel.',
+        feedback: 'How much existing audio is retained while overdubbing.',
+        level: 'Playback level of the recorded loop; live input remains audible.',
+      };
+      return { unit: '', description: descriptions[name] || '',
+        ...(name.endsWith('_note') ? { type: 'integer', step: 1, precision: 0 } :
+          ['pedal', 'stop', 'clear'].includes(name) ? { type: 'boolean', step: 1, precision: 0 } :
+            { step: 0.01, precision: 2 }) };
+    }
     const help = {
       __proto__: null,
       level: ['Level', 'x', 'Multiplies the signal level. 1 is unchanged; 0 silences it.'],
@@ -896,6 +912,27 @@
       try { await loadFonts(); } catch (error) { report(error); }
     }
 
+    appendLooperSection(card, fx) {
+      const section = document.createElement('div');
+      section.className = 'fx-map-row';
+      for (const [param, label] of [['pedal', 'Record / Play / Overdub'], ['stop', 'Stop'], ['clear', 'Clear']]) {
+        const button = document.createElement('button');
+        button.textContent = label;
+        button.addEventListener('click', async () => {
+          button.disabled = true;
+          try {
+            await this.setParam(fx.id, param, 1);
+            await new Promise(resolve => setTimeout(resolve, 250));
+            await this.setParam(fx.id, param, 0);
+          } catch (error) {
+            this.setStatus(`Looper ${label} failed: ${error}`, 'warn');
+          } finally { button.disabled = false; }
+        });
+        section.appendChild(button);
+      }
+      card.appendChild(section);
+    }
+
     renderPanel() {
       if (!this.panelEl) {
         return;
@@ -939,6 +976,7 @@
         card.appendChild(typeLabel);
         if (this.isPluginEffect(fx)) this.appendPluginSection(card, fx);
         if (fx.type === 'soundfont') this.appendSoundFontSection(card, fx);
+        if (fx.type === 'looper') this.appendLooperSection(card, fx);
 
         const renameRow = document.createElement('div');
         renameRow.className = 'fx-name-row';
@@ -1001,7 +1039,9 @@
           hookMeta.textContent = 'Keyboard MIDI';
           const hookSelect = document.createElement('select');
           hookSelect.setAttribute('aria-label', `MIDI channel hook for ${effectName(fx)}`);
-          for (const [val, text] of [['1', 'Instrument (Toggle)'], ['2', 'Always Follow'], ['0', 'Off']]) {
+          for (const [val, text] of [['1', 'Instrument (Toggle)'], ['2', 'Always Follow'],
+            ['3', 'Controller (All Channels)'], ['0', 'Off']]) {
+            if (fx.type === 'looper' && val === '1') continue;
             const opt = document.createElement('option');
             opt.value = val;
             opt.textContent = text;

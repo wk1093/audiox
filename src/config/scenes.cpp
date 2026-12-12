@@ -75,6 +75,12 @@ bool readPath(const std::string &path, const std::string &id, Scene &out, std::s
             if (helped || !(fields >> flag) || (flag != 0 && flag != 1)) return fail(error, "invalid scene helper");
             scene.helper = flag;
             helped = true;
+        } else if (tag == "mixer") {
+            if (!(fields >> value) || !isRoutingHelperId(value.c_str()) ||
+                scene.helpers.size() >= 32 ||
+                std::find(scene.helpers.begin(), scene.helpers.end(), value) != scene.helpers.end())
+                return fail(error, "invalid scene mixer");
+            scene.helpers.push_back(value);
         } else if (tag == "route") {
             if (!(fields >> value) || !decode(value, decoded)) return fail(error, "invalid scene route");
             scene.routes.push_back(decoded);
@@ -93,12 +99,24 @@ bool readPath(const std::string &path, const std::string &id, Scene &out, std::s
                 return fail(error, "invalid scene effect");
             copy(effect.effectId, decoded);
             copy(effect.type, type);
+            if (type == "plugin_looper") copy(effect.type, "looper");
             if (name != "-" && (!decode(name, decoded) || !textValid(decoded, 63)))
                 return fail(error, "invalid effect name");
             if (name != "-") copy(effect.name, decoded);
             effect.enabled = enabled;
             effect.gain = effect.drive = effect.clip = effect.output = 1.0f;
             scene.effects.push_back(effect);
+        } else if (tag == "midi_hook") {
+            unsigned hook;
+            if (!(fields >> value >> hook) || !decode(value, decoded) ||
+                hook > effects::MIDI_HOOK_CONTROLLER)
+                return fail(error, "invalid scene MIDI hook");
+            auto effect = std::find_if(scene.effects.begin(), scene.effects.end(),
+                [&](const auto &e) { return decoded == e.effectId; });
+            if (effect == scene.effects.end() || effect->hasMidiHook)
+                return fail(error, "invalid scene MIDI hook");
+            effect->midiHook = hook;
+            effect->hasMidiHook = 1;
         } else if (tag == "soundfont") {
             std::string id;
             if (!(fields >> value >> id) || !decode(value, decoded))
@@ -154,6 +172,15 @@ bool validate(const Scene &scene, std::string &error, bool requireAvailable) {
     if (!((scene.channel == -1 && scene.note == -1) ||
           (scene.channel >= 0 && scene.channel <= 15 && scene.note >= 0 && scene.note <= 127)))
         return fail(error, "invalid scene MIDI binding");
+    if (scene.helpers.size() > 32) return fail(error, "scene mixer capacity exceeded");
+    for (const auto &effect : scene.effects)
+        if (effect.hasMidiHook && effect.midiHook > effects::MIDI_HOOK_CONTROLLER)
+            return fail(error, "invalid scene MIDI hook");
+    for (size_t i = 0; i < scene.helpers.size(); ++i) {
+        if (!isRoutingHelperId(scene.helpers[i].c_str())) return fail(error, "invalid scene mixer");
+        for (size_t j = 0; j < i; ++j)
+            if (scene.helpers[i] == scene.helpers[j]) return fail(error, "duplicate scene mixer");
+    }
     if (scene.routes.size() > AUDIO_GRAPH_MAX_EDGES || scene.volumes.size() > VOLUME_ENTRIES_MAX ||
         scene.effects.size() > MIDI_EFFECT_STATES_MAX || scene.params.size() > MIDI_EFFECT_PARAMS_MAX)
         return fail(error, "scene capacity exceeded");
@@ -283,10 +310,12 @@ bool Store::save(const Scene &scene, std::string &error) const {
     fprintf(fp, "audiox-scenes 1\nname %s\nmidi %d %d\nhelper %d\n",
         encode(scene.name).c_str(), scene.channel, scene.note, scene.helper ? 1 : 0);
     for (const auto &route : scene.routes) fprintf(fp, "route %s\n", encode(route).c_str());
+    for (const auto &id : scene.helpers) fprintf(fp, "mixer %s\n", id.c_str());
     for (const auto &v : scene.volumes) fprintf(fp, "volume %s %.9g\n", encode(v.thingId).c_str(), double(v.gain));
     for (const auto &e : scene.effects) {
         fprintf(fp, "effect %s %s %u %s\n", encode(e.effectId).c_str(), e.type, e.enabled,
             e.name[0] ? encode(e.name).c_str() : "-");
+        if (e.hasMidiHook) fprintf(fp, "midi_hook %s %u\n", encode(e.effectId).c_str(), e.midiHook);
         if (e.soundfont[0])
             fprintf(fp, "soundfont %s %s\n", encode(e.effectId).c_str(), encode(e.soundfont).c_str());
     }
@@ -314,7 +343,8 @@ bool capture(Audiox *app, Scene &scene, std::string &error) {
     int count = router.getRouteCount();
     if (count < 0) return fail(error, "cannot read routing");
     scene.routes.clear();
-    scene.helper = router.hasRoutingHelper();
+    scene.helpers = router.routingHelpers();
+    scene.helper = !scene.helpers.empty();
     for (int i = 0; i < count; ++i) {
         char route[256]{};
         router.getRoute(i, route, sizeof(route));
@@ -342,6 +372,8 @@ bool capture(Audiox *app, Scene &scene, std::string &error) {
             copy(state.type, effects::effectTypeToString(params.type));
             copy(state.soundfont, params.soundfont);
             state.enabled = params.enabled;
+            state.midiHook = params.midiHook;
+            state.hasMidiHook = 1;
             state.gain = state.drive = state.clip = state.output = 1.0f;
             for (uint32_t i = 0; i < map.effectStateCount && i < MIDI_EFFECT_STATES_MAX; ++i)
                 if (entry.first == map.effectStates[i].effectId) copy(state.name, map.effectStates[i].name);
@@ -377,6 +409,10 @@ bool recall(Audiox *app, const Scene &scene, std::string &error) {
         params.type = effects::effectTypeFromString(effect.type);
         params.enabled = effect.enabled;
         effects::setSlotDefaultsForType(&params, params.type);
+        if (effect.hasMidiHook) params.midiHook = effect.midiHook;
+        if (params.type == effects::EFFECT_LOOPER &&
+            (!effect.hasMidiHook || params.midiHook == effects::MIDI_HOOK_INSTRUMENT))
+            params.midiHook = effects::MIDI_HOOK_CONTROLLER;
         for (const auto &parameter : scene.params)
             if (!strcmp(parameter.effectId, effect.effectId))
                 (void)effects::setSlotParamValue(&params, parameter.param, parameter.value);
@@ -425,7 +461,7 @@ bool recall(Audiox *app, const Scene &scene, std::string &error) {
     }
     auto router = app->config->router();
     std::vector<std::string> oldRoutes;
-    const bool oldHelper = router.hasRoutingHelper();
+    const auto oldHelpers = router.routingHelpers();
     int oldCount = router.getRouteCount();
     if (oldCount < 0) { audio.sceneMuted.store(false); return fail(error, "cannot read routing"); }
     for (int i = 0; i < oldCount; ++i) {
@@ -441,11 +477,12 @@ bool recall(Audiox *app, const Scene &scene, std::string &error) {
     }
     bool ok = app->config->writeMidiMapFile(&map) == RET_OK;
     if (ok) ok = app->config->writeVolumesFile(scene.volumes.data(), scene.volumes.size()) == RET_OK;
-    if (ok) ok = router.replaceSceneRoutes(scene.routes, scene.helper) == RET_OK;
+    if (ok) ok = router.replaceSceneRoutes(scene.routes, scene.helpers.empty() && scene.helper ?
+        std::vector<std::string>{"routing_helper"} : scene.helpers) == RET_OK;
     if (!ok) {
         (void)app->config->writeMidiMapFile(&previous);
         (void)app->config->writeVolumesFile(oldVolumes, oldVolumeCount);
-        (void)router.replaceSceneRoutes(oldRoutes, oldHelper);
+        (void)router.replaceSceneRoutes(oldRoutes, oldHelpers);
         audio.sceneMuted.store(false, std::memory_order_release);
         return fail(error, "cannot persist recalled setup; previous setup restored");
     }

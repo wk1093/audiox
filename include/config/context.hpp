@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <ctime>
 #include <memory>
 #include <mutex>
@@ -108,9 +109,24 @@ struct RouterConfig {
     void replaceAllRoutes(const char *const *routes, size_t count);
     bool hasRoutingHelper() const;
     void setRoutingHelper(bool enabled);
+    std::vector<std::string> routingHelpers() const;
+    int updateRoutingHelper(bool create, std::string &id);
     int replaceSceneRoutes(const std::vector<std::string> &routes, bool helper);
+    int replaceSceneRoutes(const std::vector<std::string> &routes, const std::vector<std::string> &helpers);
 };
 
+struct MidiDeviceMode {
+    char id[512]{};
+    uint8_t keyboard{0};
+};
+
+inline bool isRoutingHelperId(const char *id) {
+    if (!id) return false;
+    if (strcmp(id, "routing_helper") == 0) return true;
+    if (strncmp(id, "routing_helper_", 15) != 0 || !id[15]) return false;
+    for (const char *p = id + 15; *p; ++p) if (*p < '0' || *p > '9') return false;
+    return strlen(id) < 64;
+}
 
 enum UpdateChannel : uint8_t {
     UPDATE_CHANNEL_DEFAULT = 0,
@@ -250,6 +266,7 @@ struct MidiMapData {
     uint8_t samplerKeyboardEnabled;
     uint8_t samplerKeyboardChannel;
     uint8_t samplerRootNote;
+    std::vector<MidiDeviceMode> deviceModes;
     uint32_t ccVolumeMappingCount;
     MidiCcVolumeMapping ccVolumeMappings[MIDI_CC_VOLUME_MAPPINGS_MAX];
     uint32_t effectStateCount;

@@ -31,6 +31,8 @@ function fixture(gain = 1, volumes = [{ id: 'phone', name: 'Phone', gain }]) {
   });
   vm.runInContext(source.slice(source.indexOf('function isEffectThingId('),
     source.indexOf('function isRoutingHelperNode(')), context);
+  vm.runInContext(source.slice(source.indexOf('function isRoutingHelperId('),
+    source.indexOf('async function createRoutingHelper(')), context);
   vm.runInContext(source.slice(source.indexOf('function ccForThing('),
     source.indexOf('\nasync function ', source.indexOf('function renderVolGrid('))), context);
   context.renderVolGrid();

@@ -11,7 +11,7 @@
     cut: 'Mute', compressor: 'Compressor', limiter: 'Limiter', eq: 'Parametric EQ',
     multiband: 'Multiband Compressor', noise_reduction: 'Noise Reduction',
     advanced_eq: 'Advanced EQ', bass_enhancer: 'Bass Enhancer', crossfeed: 'Crossfeed', maximizer: 'Maximizer',
-    delay: 'Delay', harp: 'Harp Synth', piano: 'Piano Synth (WIP)',
+    delay: 'Delay', looper: 'Looper', harp: 'Harp Synth', piano: 'Piano Synth (WIP)',
     primitive_synth: 'Primitive Synth', fm_synth: 'FM Synth', soundfont: 'SoundFont Synth',
   };
 
@@ -76,7 +76,7 @@
   ].forEach(([tag, level, line]) => log(tag, level, line));
 
   // ---------------------------------------------------------------- routing model
-  const routingHasHelper = () => /^node=routing_helper\s*$/m.test(S.routingText);
+  const routingHelpers = () => [...S.routingText.matchAll(/^node=(routing_helper(?:_[0-9]+)?)\s*$/gm)].map(match => match[1]);
   const effectNumber = (id) => Number(String(id).replace(/^fx_/, ''));
   const plugin = (type) => S.plugins.find((p) => p.id === type);
   const effectLabel = (fx) => fx.name || `${plugin(fx.type)?.name || typeLabels[fx.type] || 'Gain'} ${effectNumber(fx.id)}`;
@@ -103,7 +103,7 @@
 
   function things() {
     const list = [S.devices[0]];
-    if (routingHasHelper()) list.push({ id: 'routing_helper', name: 'Audio Mixer', inputs: 2, outputs: 2 });
+    for (const id of routingHelpers()) list.push({ id, name: 'Audio Mixer', inputs: 2, outputs: 2 });
     for (const fx of S.effects) {
       const channels = fx.type === 'cut' ? clamp(Math.round(paramValue(fx, 'channels')), 1, 16) : 2;
       list.push({ id: fx.id, name: effectLabel(fx), inputs: channels, outputs: channels });
@@ -381,7 +381,7 @@
   }
 
   // ---------------------------------------------------------------- JSON views
-  const isMidiCapable = (fx) => fx.type === 'harp' || fx.type === 'piano' ||
+  const isMidiCapable = (fx) => fx.type === 'looper' || fx.type === 'harp' || fx.type === 'piano' ||
     fx.type === 'primitive_synth' || fx.type === 'fm_synth' || fx.type === 'soundfont' || !!plugin(fx.type)?.midi;
   function effectJson(fx) {
     const spec = specFor(fx.type);
@@ -389,8 +389,9 @@
     const ccs = S.effectCc[fx.id] || {};
     const [enabledVel, bypassedVel] = S.effectLights[fx.id] || [0, 0];
     const midiCapable = isMidiCapable(fx);
-    const midiHook = fx.midiHook ?? (midiCapable ? 1 : 0);
-    const midiActive = fx.enabled && (midiHook === 2 || (midiHook === 1 && S.activeInstrument === fx.id));
+    const midiHook = fx.midiHook ?? (fx.type === 'looper' ? 3 : midiCapable ? 1 : 0);
+    const midiActive = fx.enabled && (midiHook === 2 || midiHook === 3 ||
+      (midiHook === 1 && S.activeInstrument === fx.id));
     return {
       id: fx.id, name: effectLabel(fx), custom_name: fx.name || '', type: fx.type, enabled: fx.enabled,
       params: Object.fromEntries(spec.map(([name]) => [name, paramValue(fx, name)])),
@@ -578,13 +579,20 @@
       skippedEdges: skipped, status: skipped ? `${skipped} edge(s) reference missing things or channels` : 'ok' });
   });
   on('POST', '/api/routing/helper/create', () => {
-    if (!routingHasHelper()) setRoutingText(S.routingText.replace(/^(# audiox routing v1\n)?/, '# audiox routing v1\nnode=routing_helper\n'));
-    return ok();
+    const ids = routingHelpers();
+    if (ids.length >= 32) return fail('Mixer capacity reached');
+    let number = 1;
+    while (ids.includes(`routing_helper_${number}`)) ++number;
+    const id = `routing_helper_${number}`;
+    setRoutingText(S.routingText.replace(/^(# audiox routing v1\n)?/, `# audiox routing v1\nnode=${id}\n`));
+    return reply({ ok: true, id });
   });
-  on('POST', '/api/routing/helper/delete', () => {
-    dropEdgesFor('routing_helper');
-    setRoutingText(S.routingText.replace(/^node=routing_helper\s*\n/m, ''));
-    return ok();
+  on('POST', '/api/routing/helper/delete', ({ body }) => {
+    const id = form(body).id || 'routing_helper';
+    if (!routingHelpers().includes(id)) return fail('Mixer not found');
+    dropEdgesFor(id);
+    setRoutingText(S.routingText.split('\n').filter(line => line.trim() !== `node=${id}`).join('\n'));
+    return reply({ ok: true, id });
   });
 
   // Effects
@@ -715,6 +723,19 @@
   });
 
   // MIDI
+  const midiDevices = [
+    { id: 'demo:controller', name: 'Akai MPD218', path: '/dev/snd/midiC2D0', mode: 'normal' },
+    { id: 'demo:keyboard', name: 'USB Keyboard', path: '/dev/snd/midiC3D0', mode: 'keyboard' },
+  ];
+  on('GET', '/api/midi/devices', () => reply({ devices: midiDevices }));
+  on('POST', '/api/midi/devices', ({ body }) => {
+    const { id_hex, mode } = form(body);
+    const id = unhex(id_hex);
+    const device = midiDevices.find(item => item.id === id);
+    if (!device || !['normal', 'keyboard'].includes(mode)) return fail('Invalid device or mode');
+    device.mode = mode;
+    return reply({ devices: midiDevices });
+  });
   on('GET', '/api/midi/last_note', () => reply({ connected: true, device: 'Akai MPD218', last_note: midi.note,
     last_velocity: midi.velocity, last_seq: midi.noteSeq, last_channel: midi.channel }));
   on('GET', '/api/midi/last_cc', () => reply({ connected: true, last_cc: midi.cc, last_cc_value: midi.ccValue, last_seq: midi.ccSeq }));
@@ -782,6 +803,7 @@
     else {
       const fx = findFx(id);
       if (!fx) return fail('effect not found', 404);
+      if (fx.type === 'looper') return fail('looper is an effect, not a MIDI instrument', 409);
       S.activeInstrument = (f.toggle === '1' && S.activeInstrument === id) ? '' : id;
       if (S.activeInstrument) S.samplerActive = false;
     }
@@ -791,6 +813,8 @@
     const f = form(body);
     const fx = findFx(f.id);
     if (!fx) return fail('effect not found', 404);
+    if (fx.type === 'looper' && Number(f.hook) === 1)
+      return fail('looper is an effect, not a MIDI instrument', 409);
     fx.midiHook = Number(f.hook) || 0;
     if (fx.midiHook !== 1 && S.activeInstrument === fx.id) S.activeInstrument = '';
     return ok({ id: fx.id, midi_hook: fx.midiHook });

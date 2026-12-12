@@ -8,8 +8,9 @@ Maybe replace this with using github issues eventually, this works for now since
 - [x] Desktop companion custom routes seem to somehow get stale (maybe pipewire names changing after host is rebooted or something)
 
 # Features
-- [ ] Looper effect
-- [ ] Multi-controller midi (ability to assign modes to different midi devices, mainly normal, the soundboard/mapping structure, and then the piano/keyboard mode for only synths/sampling)
+- [x] Built-in looper effect with MIDI pedal controls
+- [x] Multi-controller midi (ability to assign modes to different midi devices, mainly normal, the soundboard/mapping structure, and then the piano/keyboard mode for only synths/sampling)
+- [ ] UI for compiling DSP, when saving routing show a nice progress bar or loading popup while the compilation happens.
 - [ ] Better effect control ui (mostly remove the effects page, make it mainly for managing plugins)
   - [ ] Make it so each effect instead of having the funky sliders inside the graph, they just have a single button that opens up a dedicated control panel for that effect, that shows all of the controls, and instead of midi mapping being a separate dropdown, it is right next to the control it maps to. and there is a dropdown for light coloring only.
 - [ ] Mappable virtual buttons, like midi mappings, they can also be buttons or knobs/sliders, and they can map to anything (effect parameters, toggles, and also scripts). These have their own dedicated page in the webui, and also can be put on the framebufferui/touchscreen. The button sizes and layout can be changed on the webui and fbui, and the fbui can have multiple pages like the soundboard.

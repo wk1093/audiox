@@ -8,6 +8,12 @@
   ];
   const hex = text => Array.from(new TextEncoder().encode(text), b => b.toString(16).padStart(2, '0')).join('');
   const clamp = value => Math.max(0, Math.min(1, value));
+  const isStateful = control => control.kind === 0 &&
+    (control.action === 2 || (control.action === 5 && String(control.target).endsWith('_toggle')));
+  // Matches virtualLightColor() in include/config/controls.hpp: 0 is off, 1-127 cycle through 12 hues.
+  const lightPalette = ['#e63c3c', '#f08c28', '#ebd232', '#96dc32', '#3cc85a', '#28bea0',
+    '#32bee6', '#3c78eb', '#6e5ae6', '#aa50dc', '#e146aa', '#ebebeb'];
+  const lightColor = velocity => velocity > 0 ? lightPalette[(velocity - 1) % 12] : '';
   const fits = (control, controls) => control.x >= 0 && control.y >= 0 && control.width > 0 && control.height > 0 &&
     control.x + control.width <= 12 && control.y + control.height <= 8 &&
     !controls.some(other => other.id !== control.id && other.page === control.page &&
@@ -89,6 +95,10 @@
     }
     function press(control) {
       if (held.has(control.id)) return;
+      if (isStateful(control) && control.available) {
+        control.value = control.value >= 0.5 ? 0 : 1;
+        display(control);
+      }
       send(control, true, 1);
       held.set(control.id, { control, timer: root.setInterval(() => send(control, true, 1), 400) });
       nodes.get(control.id)?.button?.setAttribute('aria-pressed', 'true');
@@ -98,10 +108,25 @@
       display(control);
       send(control, true, control.value);
     }
+    function showLight(control) {
+      const button = nodes.get(control.id)?.button;
+      if (!button || !Number.isInteger(control.light) || control.light < 0) return;
+      const color = lightColor(control.light);
+      button.dataset.light = color ? 'on' : 'off';
+      button.style.setProperty('--light', color || 'transparent');
+      button.title = color ? `MIDI light velocity ${control.light}` : 'MIDI light off';
+    }
     function display(control) {
       const node = nodes.get(control.id);
       if (!node) return;
+      showLight(control);
       const value = clamp(control.value || 0);
+      if (node.state) {
+        const on = (value >= 0.5) !== !!control.invert;
+        node.button.dataset.state = on ? 'on' : 'off';
+        node.state.textContent = on ? 'ON' : 'OFF';
+        return;
+      }
       node.output.textContent = control.action === 3 ? `${Math.round(value * 200)}% gain` : `${Math.round(value * 100)}%`;
       if (node.input) node.input.value = String(value);
       if (node.knob) {
@@ -168,6 +193,13 @@
           button.disabled = !control.available;
           button.setAttribute('aria-pressed', 'false');
           button.append(label);
+          if (isStateful(control)) {
+            const state = document.createElement('span');
+            state.className = 'virtual-control-state';
+            button.classList.add('virtual-control-toggle');
+            button.append(state);
+            node.state = state;
+          }
           button.addEventListener('pointerdown', event => {
             if (event.button !== 0) return;
             event.preventDefault();
@@ -254,7 +286,7 @@
       loading = true;
       try {
         const data = await (await request('/api/controls')).json();
-        const next = JSON.stringify(data.controls.map(({ value, ...layout }) => layout));
+        const next = JSON.stringify(data.controls.map(({ value, light, ...layout }) => layout));
         bindings = data.bindings;
         const nextBindings = JSON.stringify(bindings);
         if (nextBindings !== bindingRevision) { bindingRevision = nextBindings; renderBindings(); }
@@ -264,6 +296,7 @@
         } else {
           for (const current of data.controls) {
             const control = controls.find(c => c.id === current.id);
+            if (control) { control.light = current.light; showLight(control); }
             if (control && !held.has(control.id) && !gestures.has(control.id) && !queues.get(control.id)?.running) {
               control.value = current.value;
               display(control);
@@ -310,6 +343,11 @@
       get('control-script-fields').hidden = action !== 4;
       for (const option of get('control-kind').options) option.disabled = Number(option.value) !== 0 && ![1, 3, 4].includes(action);
       if (![1, 3, 4].includes(action)) get('control-kind').value = '0';
+      updateInvert();
+    }
+    function updateInvert() {
+      get('control-invert-field').hidden = !isStateful({ kind: Number(get('control-kind').value),
+        action: Number(get('control-action').value), target: get('control-target').value });
     }
     async function openEditor(control, importing = null) {
       const generation = ++editorGeneration;
@@ -323,6 +361,7 @@
       get('control-name').value = control.name;
       get('control-kind').value = String(control.kind);
       get('control-action').value = String(control.action);
+      get('control-invert').checked = !!control.invert;
       for (const field of ['page', 'x', 'y', 'width', 'height', 'eventKind', 'channel', 'number'])
         get(`control-${field}`).value = String((control[field] || 0) + (['page', 'x', 'y', 'channel'].includes(field) ? 1 : 0));
       updateTargets(control.target, control.param);
@@ -338,7 +377,8 @@
       return { id: control.id, kind: control.kind, action: control.action, page: control.page,
         x: control.x, y: control.y, width: control.width, height: control.height,
         eventKind: control.eventKind || 0, channel: control.channel || 0, number: control.number || 0,
-        name_hex: hex(control.name), target_hex: hex(control.target), param_hex: hex(control.param || '') };
+        name_hex: hex(control.name), target_hex: hex(control.target), param_hex: hex(control.param || ''),
+        invert: control.invert ? 1 : 0 };
     }
     async function save(control, source = null) {
       if (!control.name || new TextEncoder().encode(control.name).length > 63)
@@ -361,6 +401,7 @@
         const control = { ...draft, name: get('control-name').value, kind: Number(get('control-kind').value),
           action: Number(get('control-action').value), target: get('control-target').value,
           param: get('control-param').value };
+        control.invert = !get('control-invert-field').hidden && get('control-invert').checked;
         for (const field of ['page', 'x', 'y', 'width', 'height', 'eventKind', 'channel', 'number'])
           control[field] = Number(get(`control-${field}`).value) - (['page', 'x', 'y', 'channel'].includes(field) ? 1 : 0);
         if (control.action !== 1) control.param = '';
@@ -379,6 +420,7 @@
     get('controls-dialog-close').addEventListener('click', () => dialog.close());
     get('control-action').addEventListener('change', () => updateTargets());
     get('control-kind').addEventListener('change', () => {
+      updateInvert();
       if (Number(get('control-action').value) === 4)
         get('control-eventKind').value = Number(get('control-kind').value) === 0 ? String(draft.eventKind || 0) : '2';
     });

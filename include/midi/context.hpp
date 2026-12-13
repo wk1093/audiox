@@ -75,6 +75,9 @@ struct MidiContext {
     unsigned virtualScriptReleasesPending() const;
     void pollVirtualControls(uint64_t now);
     float virtualValue(const VirtualControl &control, bool &available) const;
+    // Emulated LED velocity for script buttons (0 = off), or -1 when the control has no light.
+    int virtualLight(const VirtualControl &control) const;
+    bool hasVirtualScriptControl(uint32_t scriptId) const;
     bool dispatchVirtualControl(const VirtualControl &control, float value, bool released,
                                 std::string &error);
 

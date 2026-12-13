@@ -31,7 +31,8 @@ std::string controlJson(const VirtualControl &c) {
         ",\"width\":" + std::to_string(c.width) + ",\"height\":" + std::to_string(c.height) +
         ",\"eventKind\":" + std::to_string(c.eventKind) + ",\"channel\":" + std::to_string(c.channel) +
         ",\"number\":" + std::to_string(c.number) + ",\"name\":\"" + audiox::json::escape(c.name) +
-        "\",\"target\":\"" + audiox::json::escape(c.target) + "\",\"param\":\"" + audiox::json::escape(c.param) + "\"";
+        "\",\"target\":\"" + audiox::json::escape(c.target) + "\",\"param\":\"" + audiox::json::escape(c.param) +
+        "\",\"invert\":" + (c.invertState ? "true" : "false");
 }
 }
 
@@ -331,6 +332,7 @@ bool MidiContext::virtualEvent(uint32_t id, const std::string &owner, bool press
 }
 
 void MidiContext::pollVirtualControls(uint64_t now) {
+    scripts.syncVirtualLights();
     std::vector<uint32_t> expired;
     for (const auto &hold : virtualHolds) {
         if (now < hold.retryAfter) continue;
@@ -388,7 +390,30 @@ float MidiContext::virtualValue(const VirtualControl &c, bool &available) const 
         [&](const auto &hold) { return hold.control.id == c.id; }) ? 1 : 0;
 }
 
+bool MidiContext::hasVirtualScriptControl(uint32_t id) const {
+    return id && std::any_of(cachedMidiMap.virtualControls.begin(), cachedMidiMap.virtualControls.end(),
+        [id](const auto &c) { return c.action == VirtualControlAction::Script && scriptId(c.target) == id; });
+}
+
+int MidiContext::virtualLight(const VirtualControl &c) const {
+    if (c.action != VirtualControlAction::Script || c.kind != VirtualControlKind::Button) return -1;
+    const uint32_t id = scriptId(c.target);
+    for (unsigned i = 0; i < scripts.compiledMacroCount; ++i) {
+        const auto &macro = scripts.compiledMacros[i];
+        if (macro.id != id || !scripts.macroValid[i]) continue;
+        const int velocity = scripts.scriptLightVelocity(i);
+        if (!scripts.virtualMidiLights) return velocity;
+        const unsigned table = c.eventKind == 2;
+        const unsigned channel = (c.eventKind ? c.channel : macro.channel) & 15;
+        const unsigned number = (c.eventKind ? c.number : macro.note) & 127;
+        return scripts.virtualMidiLights->order[table][channel][number] > scripts.scriptLightOrder[i]
+            ? scripts.virtualMidiLights->value[table][channel][number] : velocity;
+    }
+    return -1;
+}
+
 std::string virtualControlsJson(MidiContext &midi, const MidiMapData &map) {
+    midi.scripts.syncVirtualLights();
     std::string json = "{\"controls\":[";
     bool first = true;
     for (const auto &control : map.virtualControls) {
@@ -397,7 +422,7 @@ std::string virtualControlsJson(MidiContext &midi, const MidiMapData &map) {
         if (!first) json += ',';
         first = false;
         json += controlJson(control) + ",\"revision\":" + std::to_string(virtualControlRevision(control)) +
-            ",\"value\":" + std::to_string(value) +
+            ",\"value\":" + std::to_string(value) + ",\"light\":" + std::to_string(midi.virtualLight(control)) +
             ",\"available\":" + (available ? "true" : "false") + "}";
     }
     json += "],\"bindings\":[";

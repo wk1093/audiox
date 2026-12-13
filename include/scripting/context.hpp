@@ -2,6 +2,7 @@
 
 #include "midi/usb.hpp"
 #include "bluetooth/context.hpp"
+#include <memory>
 
 struct MidiContext;
 
@@ -51,6 +52,17 @@ struct ScriptContext {
   bool controllerOutputFailed{false};
   bool macroMidiNotes[16][128]{};
   bool macroMidiSustain[16]{};
+  // Emulated controller LEDs for virtual script buttons: [0]=note velocity, [1]=CC value.
+  // Orders resolve whether a script-sent message or light()/idle/pressed state changed last.
+  struct VirtualMidiLights {
+    uint8_t value[2][16][128]{};
+    uint32_t order[2][16][128]{};
+  };
+  std::unique_ptr<VirtualMidiLights> virtualMidiLights;
+  int16_t scriptLightState[SCRIPTS_MAX]{};
+  uint32_t scriptLightOrder[SCRIPTS_MAX]{};
+  uint32_t virtualLightClock{0};
+  bool macroVirtualOutput[SCRIPTS_MAX]{};
 
   void syncMacros();
   void stopMacros();
@@ -65,6 +77,10 @@ struct ScriptContext {
   void pollDesktopDefaultEvents();
   void pollMacros(uint64_t now);
   bool queueControllerMidi(const uint8_t *bytes, size_t count);
+  bool sendScriptMidi(const uint8_t *bytes, size_t count, bool recordLight = true);
+  void recordVirtualMidi(const uint8_t *bytes, size_t count);
+  uint8_t scriptLightVelocity(unsigned index) const;
+  void syncVirtualLights();
   bool flushControllerMidi();
   void releaseMacroMidi();
   void failMacro(const char *error);

@@ -1056,10 +1056,25 @@ static void drawVirtualControls(FramebufferContext *fb, TouchState *touch) {
         bool available;
         const float value = midi.virtualValue(control, available);
         const bool selected = ui.editing && ui.selected == control.id;
-        fb->drawRect(rect.x, rect.y, rect.width, rect.height, selected ? 65 : 35, available ? 78 : 40, 88);
-        drawRectBorder(fb, rect.x, rect.y, rect.width, rect.height, selected ? 190 : 85, 190, 175, selected ? 2 : 1);
+        const bool stateful = control.kind == VirtualControlKind::Button &&
+            (control.action == VirtualControlAction::EffectToggle ||
+             (control.action == VirtualControlAction::Global && strstr(control.target, "_toggle")));
+        const bool on = stateful && available && ((value >= 0.5f) != (control.invertState != 0));
+        const int light = midi.virtualLight(control);
+        uint8_t lr, lg, lb;
+        virtualLightColor(light, lr, lg, lb);
+        if (on) fb->drawRect(rect.x, rect.y, rect.width, rect.height, 30, 105, 70);
+        else if (stateful) fb->drawRect(rect.x, rect.y, rect.width, rect.height, 50, 52, 60);
+        else if (light > 0) fb->drawRect(rect.x, rect.y, rect.width, rect.height, lr * 2 / 5, lg * 2 / 5, lb * 2 / 5);
+        else fb->drawRect(rect.x, rect.y, rect.width, rect.height, selected ? 65 : 35, available ? 78 : 40, 88);
+        if (on && !selected) drawRectBorder(fb, rect.x, rect.y, rect.width, rect.height, 95, 225, 155, 2);
+        else if (light > 0 && !selected) drawRectBorder(fb, rect.x, rect.y, rect.width, rect.height, lr, lg, lb, 2);
+        else drawRectBorder(fb, rect.x, rect.y, rect.width, rect.height, selected ? 190 : 85, 190, 175, selected ? 2 : 1);
         char label[64]; trimLabelToWidth(control.name, label, sizeof(label), std::max(1, (rect.width - 12) / 8));
         fb->drawText(rect.x + 6, rect.y + 8, label, 245, 248, 250, 1);
+        if (stateful && rect.height >= 30)
+            fb->drawText(rect.x + 6, rect.y + rect.height - 16, on ? "ON" : "OFF",
+                         on ? 120 : 150, on ? 240 : 155, 170, 1);
         if (control.kind != VirtualControlKind::Button && rect.height >= 30) {
             const int trackWidth = std::max(1, rect.width - 12), trackY = rect.y + rect.height - 14;
             fb->drawRect(rect.x + 6, trackY, trackWidth, 6, 30, 40, 50);

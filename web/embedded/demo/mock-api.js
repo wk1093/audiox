@@ -718,6 +718,12 @@
       c.target === 'passthrough_toggle' ? S.passthroughOnly : c.target === 'sustain_toggle' ? S.sustain : false);
     return c.value || 0;
   }
+  function controlLight(c) {
+    if (c.action !== 4 || c.kind !== 0) return -1;
+    const script = S.scripts.find(s => String(s.id) === String(c.target));
+    if (!script) return -1;
+    return (controlHolds.has(c.id) ? script.pressed_velocity : script.idle_velocity) || 0;
+  }
   function releaseControl(id) {
     const hold = controlHolds.get(id);
     if (!hold) return;
@@ -759,7 +765,7 @@
   }
   on('GET', '/api/controls', () => {
     expireControls();
-    return reply({ controls: S.controls.map(c => ({ ...c, revision: controlRevision(c), value: controlValue(c), available: controlTarget(c) })),
+    return reply({ controls: S.controls.map(c => ({ ...c, revision: controlRevision(c), value: controlValue(c), light: controlLight(c), available: controlTarget(c) })),
       bindings: controlBindings().map(({ remove, ...c }) => c) });
   });
   function saveControl(body, importing) {
@@ -770,6 +776,8 @@
       target: unhex(f.target_hex), param: unhex(f.param_hex), eventKind: Number(f.eventKind), channel: Number(f.channel), number: Number(f.number) };
     for (const key of ['kind', 'page', 'x', 'y', 'width', 'height']) c[key] = Number(f[key]);
     c.name = unhex(f.name_hex);
+    if (f.invert !== undefined && !['0', '1'].includes(f.invert)) return fail('invert must be 0 or 1.');
+    c.invert = f.invert === '1';
     if (c.action === 4 && c.kind !== 0) c.eventKind = 2;
     if (!c.id) { c.id = 1; while (S.controls.some(other => other.id === c.id)) ++c.id; }
     else if (!S.controls.some(other => other.id === c.id)) return fail('Control not found.', 404);

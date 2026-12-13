@@ -30,7 +30,11 @@ static bool parseVirtualControl(const char *line, VirtualControl &control) {
         if (comma == std::string::npos) break;
         start = comma + 1;
     }
-    if (fields.size() != 14) return false;
+    if (fields.size() != 14 && fields.size() != 15) return false;
+    if (fields.size() == 15) {
+        if (fields[14] != "0" && fields[14] != "1") return false;
+        control.invertState = fields[14] == "1";
+    }
     uint32_t numbers[11]{};
     for (unsigned i = 0; i < 11; ++i) {
         if (fields[i].empty() || fields[i].find_first_not_of("0123456789") != std::string::npos) return false;
@@ -1381,12 +1385,12 @@ static int writeMidiMapPath(const char *path, MidiMapData *data, bool scriptsOnl
                 mode.keyboard ? "keyboard" : "normal");
     }
     for (const auto &control : data->virtualControls) {
-        fprintf(fd, "virtual_control=%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%s,%s,%s\n",
+        fprintf(fd, "virtual_control=%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%s,%s,%s,%u\n",
                 control.id, unsigned(control.kind), unsigned(control.action), unsigned(control.page),
                 unsigned(control.x), unsigned(control.y), unsigned(control.width), unsigned(control.height),
                 unsigned(control.eventKind), unsigned(control.channel), unsigned(control.number),
                 scriptHexEncode(control.name).c_str(), scriptHexEncode(control.target).c_str(),
-                scriptHexEncode(control.param).c_str());
+                scriptHexEncode(control.param).c_str(), unsigned(control.invertState));
     }
 
     uint32_t cvCount = data->ccVolumeMappingCount;

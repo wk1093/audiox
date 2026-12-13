@@ -50,6 +50,25 @@ Buttons act on press and release. Toggles and scene recalls run on press only;
 effect-parameter and volume buttons return to their minimum on release.
 Sound buttons respect their per-sound Play/Hold mode and sampler selection.
 
+Effect-toggle buttons and the sampler, sustain, and passthrough toggle buttons
+show their target's live state: green with **ON** when enabled, grey with
+**OFF** when bypassed or disabled, on both the WebUI and the touchscreen.
+Enable **Invert ON/OFF indicator** in the control editor when the button's
+label describes the opposite state, for example a bypass toggle labeled
+"Mute". This changes only the indicator, not what the button does.
+
+Script buttons emulate the LED of a MIDI pad. They show the script's idle or
+pressed velocity, the value set by `light()` while the script runs, and any
+Note On, Note Off, or CC message the script sends with `midi.*`. Note and CC
+buttons use their own channel and number. Run buttons use the script's MIDI
+note. Velocity 0 means off. Values 1–127 cycle through 12 colors: red,
+orange, yellow, lime, green, teal, cyan, blue, indigo, purple, magenta, and
+white. For example, 1 is red, 5 is green, and 13 is red again. The newest
+message or light change takes priority. A light set with `midi.note_on` stays
+on after the script ends until the script sends a Note Off or another value. Scripts that have a
+virtual control can use `light()` and `midi.*` without a connected controller.
+If a controller is connected, it receives the messages too.
+
 Sliders adjust horizontally; knobs adjust with a vertical drag or the arrow
 keys. Home/End select the minimum/maximum. Sliders and knobs retain their latest
 runtime value. Volume controls cover the same **0-200% gain** range as MIDI

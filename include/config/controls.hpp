@@ -22,7 +22,19 @@ struct VirtualControl {
     char target[160]{};
     char param[24]{};
     uint8_t eventKind{}, channel{}, number{};
+    // Display-only: swaps the ON/OFF indicator of toggle buttons without changing the action.
+    uint8_t invertState{};
 };
+
+// Simple emulated LED palette: velocity 0 is off; 1-127 cycle through 12 hues.
+inline void virtualLightColor(int velocity, uint8_t &r, uint8_t &g, uint8_t &b) {
+    static constexpr uint8_t palette[12][3] = {
+        {230, 60, 60}, {240, 140, 40}, {235, 210, 50}, {150, 220, 50}, {60, 200, 90}, {40, 190, 160},
+        {50, 190, 230}, {60, 120, 235}, {110, 90, 230}, {170, 80, 220}, {225, 70, 170}, {235, 235, 235}};
+    if (velocity <= 0) { r = g = b = 0; return; }
+    const auto &color = palette[(velocity - 1) % 12];
+    r = color[0]; g = color[1]; b = color[2];
+}
 
 inline uint32_t virtualControlRevision(const VirtualControl &control) {
     uint32_t hash = 2166136261U;
@@ -57,7 +69,7 @@ inline bool validateVirtualControls(const std::vector<VirtualControl> &controls,
             !validVirtualText(c.name, sizeof(c.name), true) ||
             !validVirtualText(c.target, sizeof(c.target), true) ||
             !validVirtualText(c.param, sizeof(c.param), c.action == VirtualControlAction::EffectParam) ||
-            c.eventKind > 2 || c.channel > 15 || c.number > 127) {
+            c.eventKind > 2 || c.channel > 15 || c.number > 127 || c.invertState > 1) {
             error = "Invalid control identity, text, action, or grid position.";
             return false;
         }

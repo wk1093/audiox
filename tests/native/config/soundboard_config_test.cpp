@@ -222,6 +222,19 @@ void testVirtualControls() {
         request("/api/controls/save", button + "&id=0", "400 Bad Request");
         saved = std::make_unique<MidiMapData>(config.readMidiMapFile());
         assert(!strcmp(saved->virtualControls[4].name, "Level \xc3\xa9"));
+        request("/api/controls/save", "id=5" + button.substr(4) + "&invert=1");
+        assert(config.readMidiMapFile().virtualControls[4].invertState == 1);
+        request("/api/controls/save", "id=5" + button.substr(4) + "&invert=2", "400 Bad Request");
+        request("/api/controls/save", "id=5" + button.substr(4) + "&invert=1&invert=0", "400 Bad Request");
+        saved = std::make_unique<MidiMapData>(config.readMidiMapFile());
+        assert(saved->virtualControls[4].invertState == 1);
+        {
+            const std::string current = readMidiConfig();
+            { std::ofstream file("config/midi_map.txt", std::ios::app); file << "virtual_control=60,0,2,7,0,0,1,1,0,0,0,4c,66785f31,\n"; }
+            const auto legacy = config.readMidiMapFile();
+            assert(legacy.virtualControls.size() == 6 && legacy.virtualControls[5].id == 60 && !legacy.virtualControls[5].invertState);
+            { std::ofstream file("config/midi_map.txt"); file << current; assert(file.good()); }
+        }
         const auto control = saved->virtualControls[4];
         testClockEnabled = true; testNowMs = 1000;
         std::string error;
@@ -255,6 +268,39 @@ void testVirtualControls() {
         assert(midi->virtualEvent(4, "web-test", false, 0, error));
         assert(midi->scripts.macroQueueCount == SCRIPTS_MAX && midi->virtualHolds.empty());
         midi->scripts.stopMacros();
+        {
+            const auto scriptControl = config.readMidiMapFile().virtualControls[3];
+            auto ccControl = scriptControl; ccControl.eventKind = 2; ccControl.number = 7;
+            assert(midi->hasVirtualScriptControl(50) && !midi->hasVirtualScriptControl(51));
+            assert(midi->virtualLight(control) == -1);
+            midi->scripts.syncVirtualLights();
+            assert(midi->virtualLight(scriptControl) == 0);
+            midi->scripts.macroLight[0] = 7; midi->scripts.syncVirtualLights();
+            assert(midi->virtualLight(scriptControl) == 7);
+            const uint8_t noteOn[] = {0x90, 40, 12}, noteOff[] = {0x80, 40, 0}, cc[] = {0xb0, 7, 64};
+            midi->scripts.activeMacro = 0;
+            midi->scripts.macroVirtualOutput[0] = false;
+            assert(!midi->scripts.sendScriptMidi(noteOn, sizeof(noteOn)));
+            midi->scripts.macroVirtualOutput[0] = true;
+            assert(midi->scripts.sendScriptMidi(noteOn, sizeof(noteOn)));
+            assert(midi->virtualLight(scriptControl) == 12);
+            midi->scripts.macroMidiNotes[0][40] = true;
+            midi->scripts.releaseMacroMidi();
+            assert(!midi->scripts.macroMidiNotes[0][40] && midi->virtualLight(scriptControl) == 12);
+            midi->scripts.macroLight[0] = 20; midi->scripts.syncVirtualLights();
+            assert(midi->virtualLight(scriptControl) == 20);
+            assert(midi->scripts.sendScriptMidi(noteOff, sizeof(noteOff)) && midi->virtualLight(scriptControl) == 0);
+            assert(midi->scripts.sendScriptMidi(cc, sizeof(cc)) && midi->virtualLight(ccControl) == 64);
+            midi->scripts.activeMacro = -1;
+            midi->scripts.stopMacros(); midi->scripts.syncVirtualLights();
+            assert(midi->virtualLight(scriptControl) == 0);
+            const auto json = virtualControlsJson(*midi, config.readMidiMapFile());
+            assert(json.find("\"light\":-1") != std::string::npos && json.find("\"light\":0") != std::string::npos);
+            uint8_t r, g, b;
+            virtualLightColor(0, r, g, b); assert(!r && !g && !b);
+            virtualLightColor(1, r, g, b); assert(r == 230 && g == 60);
+            virtualLightColor(13, r, g, b); assert(r == 230 && g == 60);
+        }
         FramebufferContext fb(&app);
         fb.width = 600; fb.height = 400;
         controlsUi.visible = true;

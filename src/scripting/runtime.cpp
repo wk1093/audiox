@@ -468,14 +468,16 @@ void ScriptContext::pollMacros(uint64_t now) {
     }
     bool needsKeyboard = false, needsController = false, needsMedia = false,
          needsStandard = false;
+    const bool virtualOutput = midi.hasVirtualScriptControl(macro.id);
+    macroVirtualOutput[activeMacro] = virtualOutput;
     for (unsigned i = 0; i < macroPlan.count; ++i) {
       auto kind = macroPlan.actions[i].kind;
       if (kind == ScriptKind::DesktopDefaultSet)
         macroPlan.actions[i].value = trigger.event.kind == ScriptEventKind::DesktopDefaultChange
             ? trigger.event.desktopSession : desktopSession;
-      if (kind == ScriptKind::Light && !macro.midiEnabled) {
+      if (kind == ScriptKind::Light && !macro.midiEnabled && !virtualOutput) {
         snprintf(macroErrors[activeMacro], sizeof(macroErrors[activeMacro]),
-                 "light actions require a MIDI binding");
+                 "light actions require a MIDI binding or a virtual control");
         printf("[SCRIPT] [WARN] Macro %s failed: %s\n", macro.name,
                macroErrors[activeMacro]);
         activeMacro = -1;
@@ -489,7 +491,8 @@ void ScriptContext::pollMacros(uint64_t now) {
           kind == ScriptKind::Type ||
           ((kind == ScriptKind::Tap || kind == ScriptKind::Press) &&
            !scriptMediaUsage(macroPlan.actions[i].keys));
-      needsController |= kind == ScriptKind::Light || kind == ScriptKind::Midi;
+      // Virtual controls emulate the controller, so lighting/MIDI output no longer requires hardware.
+      needsController |= !virtualOutput && (kind == ScriptKind::Light || kind == ScriptKind::Midi);
     }
     macroUsesKeyboard[activeMacro] = needsKeyboard;
     if ((needsKeyboard &&
@@ -776,7 +779,7 @@ void ScriptContext::pollMacros(uint64_t now) {
           action.target,
           static_cast<float>(std::clamp(percent, 0.0, 100.0) / 100));
     } else if (action.kind == ScriptKind::Midi) {
-      if (!queueControllerMidi(action.midiBytes, action.midiSize)) {
+      if (!sendScriptMidi(action.midiBytes, action.midiSize)) {
         failMacro("controller MIDI output failed or its queue is full");
         return;
       }
@@ -839,11 +842,49 @@ bool ScriptContext::queueControllerMidi(const uint8_t *bytes, size_t count) {
   return flushControllerMidi();
 }
 
+bool ScriptContext::sendScriptMidi(const uint8_t *bytes, size_t count,
+                                   bool recordLight) {
+  if (recordLight)
+    recordVirtualMidi(bytes, count);
+  if (activeMacro >= 0 && macroVirtualOutput[activeMacro] &&
+      (midi.fd < 0 || !midi.connected))
+    return true;
+  return queueControllerMidi(bytes, count);
+}
+
+void ScriptContext::recordVirtualMidi(const uint8_t *bytes, size_t count) {
+  if (count != 3) return;
+  const unsigned kind = bytes[0] & 0xf0, channel = bytes[0] & 15;
+  if (kind != 0x80 && kind != 0x90 && kind != 0xb0) return;
+  syncVirtualLights();
+  if (!virtualMidiLights) virtualMidiLights = std::make_unique<VirtualMidiLights>();
+  const unsigned table = kind == 0xb0;
+  virtualMidiLights->value[table][channel][bytes[1] & 127] = kind == 0x80 ? 0 : bytes[2] & 127;
+  virtualMidiLights->order[table][channel][bytes[1] & 127] = ++virtualLightClock;
+}
+
+uint8_t ScriptContext::scriptLightVelocity(unsigned index) const {
+  if (index >= compiledMacroCount) return 0;
+  if (macroLight[index] >= 0) return static_cast<uint8_t>(macroLight[index]);
+  return macroPressed[index] ? compiledMacros[index].pressedVelocity
+                             : compiledMacros[index].idleVelocity;
+}
+
+void ScriptContext::syncVirtualLights() {
+  for (unsigned i = 0; i < compiledMacroCount; ++i) {
+    const int16_t velocity = scriptLightVelocity(i);
+    if (scriptLightState[i] == velocity && scriptLightOrder[i]) continue;
+    scriptLightState[i] = velocity;
+    scriptLightOrder[i] = ++virtualLightClock;
+  }
+}
+
 void ScriptContext::releaseMacroMidi() {
   for (unsigned channel = 0; channel < 16; ++channel) {
     if (macroMidiSustain[channel]) {
       uint8_t off[] = {static_cast<uint8_t>(0xb0 | channel), 64, 0};
-      if (!queueControllerMidi(off, sizeof(off)))
+      // Automatic end-of-run releases must not clear script-set pad lights.
+      if (!sendScriptMidi(off, sizeof(off), false))
         printf("[SCRIPT] [WARN] Cannot release macro MIDI sustain\n");
       macroMidiSustain[channel] = false;
     }
@@ -852,7 +893,7 @@ void ScriptContext::releaseMacroMidi() {
         continue;
       uint8_t off[] = {static_cast<uint8_t>(0x80 | channel),
                        static_cast<uint8_t>(note), 0};
-      if (!queueControllerMidi(off, sizeof(off)))
+      if (!sendScriptMidi(off, sizeof(off), false))
         printf("[SCRIPT] [WARN] Cannot release macro MIDI note\n");
       macroMidiNotes[channel][note] = false;
     }

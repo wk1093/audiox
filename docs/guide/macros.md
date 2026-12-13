@@ -51,8 +51,8 @@ require a pad binding.
 | Action | Requirement |
 | --- | --- |
 | `tap`, `press`, `release`, `type` | USB Keyboard enabled and USB host connected |
-| `light` | Enabled MIDI binding and selected controller connected |
-| `midi.*` | Selected controller connected |
+| `light` | Enabled MIDI binding and selected controller connected, or a virtual control for the script |
+| `midi.*` | Selected controller connected, or a virtual control for the script |
 | `sound.*` | Audio subsystem and named clip loaded |
 | `effects.*`, `volume.*` | Existing effect or routing thing ID |
 | Calculations, `state`, logging | No attached host or controller |

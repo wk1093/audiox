@@ -12,7 +12,7 @@ function fixture(initial) {
   class Element {
     constructor(tag = 'div') {
       this.tagName = tag; this.children = []; this.listeners = {}; this.value = ''; this.open = false;
-      this.style = { setProperty() {} }; this.classList = { toggle() {} }; this.attributes = {}; this.dataset = {};
+      this.style = { setProperty(key, value) { this[key] = value; } }; this.classList = { toggle() {}, add() {} }; this.attributes = {}; this.dataset = {};
     }
     get options() { return this.children; }
     append(...children) {
@@ -153,5 +153,54 @@ test('Copy/Move waits for Save, preserving script channel/note metadata and exac
   assert.equal(Buffer.from(copied.fields.get('source_hex'), 'hex').toString(), 'script:5:2:69');
   assert.equal(f.get('controls-dialog').open, false);
   assert.equal(f.notices.some(n => n[1] === 'warn'), false);
+  f.manager.stop();
+});
+
+test('toggle buttons show target on/off state, flip on press, and follow polled state', async () => {
+  const f = fixture([{ ...control, action: 2, param: '', value: 0 }]); await f.start();
+  const tile = f.get('controls-grid').children[0], button = tile.children[0], state = button.children[1];
+  assert.equal(button.dataset.state, 'off'); assert.equal(state.textContent, 'OFF');
+  await button.emit('pointerdown');
+  assert.equal(button.dataset.state, 'on'); assert.equal(state.textContent, 'ON');
+  await button.emit('pointerup'); await tick();
+  f.controls()[0].value = 0;
+  await f.manager.load(true);
+  assert.equal(f.get('controls-grid').children[0], tile);
+  assert.equal(button.dataset.state, 'off');
+  f.manager.stop();
+});
+
+test('inverted toggle buttons swap the indicator, and the editor saves the invert option only for toggles', async () => {
+  const f = fixture([{ ...control, action: 2, param: '', value: 0, invert: true }]); await f.start();
+  const button = f.get('controls-grid').children[0].children[0];
+  assert.equal(button.dataset.state, 'on'); assert.equal(button.children[1].textContent, 'ON');
+  await f.get('controls-edit').emit('click');
+  await f.get('controls-grid').children[0].children[0].emit('click'); await tick();
+  assert.equal(f.get('control-invert-field').hidden, false);
+  assert.equal(f.get('control-invert').checked, true);
+  f.get('control-invert').checked = false;
+  await f.get('controls-editor').emit('submit'); await tick();
+  assert.equal(f.calls.filter(c => c.path.endsWith('/save')).at(-1).fields.get('invert'), '0');
+  await f.get('controls-grid').children[0].children[0].emit('click'); await tick();
+  f.get('control-invert').checked = true;
+  f.get('control-action').value = '1'; await f.get('control-action').emit('change');
+  assert.equal(f.get('control-invert-field').hidden, true);
+  await f.get('controls-editor').emit('submit'); await tick();
+  assert.equal(f.calls.filter(c => c.path.endsWith('/save')).at(-1).fields.get('invert'), '0');
+  f.manager.stop();
+});
+
+test('script buttons show emulated MIDI light colors and follow polled light state', async () => {
+  const f = fixture([{ ...control, action: 4, target: '5', param: '', eventKind: 1, number: 40, light: 1 }]); await f.start();
+  const tile = f.get('controls-grid').children[0], button = tile.children[0];
+  assert.equal(button.dataset.light, 'on'); assert.match(button.style['--light'], /^#|rgb/);
+  const first = button.style['--light'];
+  f.controls()[0].light = 2;
+  await f.manager.load(true);
+  assert.equal(f.get('controls-grid').children[0], tile);
+  assert.notEqual(button.style['--light'], first);
+  f.controls()[0].light = 0;
+  await f.manager.load(true);
+  assert.equal(button.dataset.light, 'off'); assert.equal(button.style['--light'], 'transparent');
   f.manager.stop();
 });

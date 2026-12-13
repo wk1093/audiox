@@ -4993,6 +4993,11 @@ static int handleVirtualControls(HttpServer *server, int cfd, const char *method
             return reply("400 Bad Request", "Expected name, control kind, page, position, and size.");
         control.kind = static_cast<VirtualControlKind>(kind);
         control.page = page; control.x = x; control.y = y; control.width = width; control.height = height;
+        char invertText[4]{};
+        const int invertFields = field("invert", invertText, sizeof(invertText));
+        if (invertFields < 0 || (invertFields == 1 && strcmp(invertText, "0") && strcmp(invertText, "1")))
+            return reply("400 Bad Request", "invert must be 0 or 1.");
+        control.invertState = invertFields == 1 && invertText[0] == '1';
         if (control.action == VirtualControlAction::Script && control.kind != VirtualControlKind::Button) control.eventKind = 2;
         const auto found = std::find_if(map->virtualControls.begin(), map->virtualControls.end(),
             [id](const auto &c) { return c.id == id; });

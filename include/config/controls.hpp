@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -24,6 +25,20 @@ struct VirtualControl {
     uint8_t eventKind{}, channel{}, number{};
     // Display-only: swaps the ON/OFF indicator of toggle buttons without changing the action.
     uint8_t invertState{};
+};
+
+struct VirtualControlRange {
+    float min{0}, max{1};
+    const char *unit{""};
+
+    std::string format(float normalized) const {
+        char text[64];
+        snprintf(text, sizeof(text), "%.4f", min + normalized * (max - min));
+        size_t length = strlen(text);
+        while (length && text[length - 1] == '0') text[--length] = '\0';
+        if (length && text[length - 1] == '.') text[--length] = '\0';
+        return std::string(text) + unit;
+    }
 };
 
 // Simple emulated LED palette: velocity 0 is off; 1-127 cycle through 12 hues.

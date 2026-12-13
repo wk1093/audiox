@@ -14,14 +14,14 @@ Maybe replace this with using github issues eventually, this works for now since
 - [x] Better effect control ui (mostly remove the effects page, make it mainly for managing plugins)
   - [x] Make it so each effect instead of having the funky sliders inside the graph, they just have a single button that opens up a dedicated control panel for that effect, that shows all of the controls, and instead of midi mapping being a separate dropdown, it is right next to the control it maps to. and there is a dropdown for light coloring only.
 - [x] Mappable virtual buttons, like midi mappings, they can also be buttons or knobs/sliders, and they can map to anything (effect parameters, toggles, and also scripts). These have their own dedicated page in the webui, and also can be put on the framebufferui/touchscreen. The button sizes and layout can be changed on the webui and fbui, and the fbui can have multiple pages like the soundboard. Features to easily copy a midi mapping into a virtual button mapping, as well as a "move" feature that will add a virtual button and remove the midi mapping (which should work with effects, toggles, and scripts)
-- [ ] Add desktop companion keyboard shortcuts that trigger actions on the Pi through an API.
-  - [ ] Expose controller-event injection through the same shared mapping/action system as local keyboards and MIDI, with release cleanup on connection loss.
-  - [ ] Allow scripts to trigger desktop actions and respond to desktop shortcut events.
 - [ ] Support Bluetooth phone calls, routing call audio and microphone through AudioX and providing answer/end controls on the phone, WebUI, and Lua.
 - [ ] Support a dedicated USB keyboard connected directly to the Pi as a controller for every MIDI-mappable action, including soundboard playback, effects, scenes, and scripts.
   - [ ] Translate keyboard input into the shared controller-event/mapping system so keyboard and MIDI bindings use the same mapping controls, without duplicate map buttons or parallel action implementations.
   - [ ] Handle key press/release, held keys, repeat suppression, and disconnect cleanup so actions cannot remain stuck.
 - [ ] Option in config to use raspi AUX port as an output source (for people without an audio interface, since custom hardware is still WIP)
+- [ ] Add desktop companion keyboard shortcuts that trigger actions on the Pi through an API.
+  - [ ] Expose controller-event injection through the same shared mapping/action system as local keyboards and MIDI, with release cleanup on connection loss.
+  - [ ] Allow scripts to trigger desktop actions and respond to desktop shortcut events.
 
 ## Things that require extra licensing or budget
 - [ ] Add Windows desktop companion support, including independent stereo virtual audio endpoints, native installation/signing, and hardware validation. (Needs licensing and LLC to get a proper Windows driver signed)

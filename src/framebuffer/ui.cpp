@@ -916,6 +916,26 @@ static inline int imuiButton(FramebufferContext *fb, int buttonId, int x, int y,
 
 struct ControlRect { int x, y, width, height; };
 
+struct ControlButtonLabel {
+    char text[64]{};
+    int x{}, y{}, scale{1};
+};
+
+static ControlButtonLabel controlButtonLabel(const char *name, const ControlRect &rect, bool stateful) {
+    ControlButtonLabel label;
+    const int availableHeight = std::max(8, rect.height - 12 - (stateful && rect.height >= 30 ? 20 : 0));
+    const auto glyphCount = [](const char *text) {
+        return int(std::count_if(text, text + strlen(text),
+            [](unsigned char c) { return c < 128; }));
+    };
+    label.scale = std::max(1, std::min({6, availableHeight / 24,
+        (rect.width - 12) / (8 * std::max(1, glyphCount(name)))}));
+    trimLabelToWidth(name, label.text, sizeof(label.text), std::max(1, (rect.width - 12) / (8 * label.scale)));
+    label.x = rect.x + (rect.width - glyphCount(label.text) * 8 * label.scale) / 2;
+    label.y = rect.y + 6 + (availableHeight - 8 * label.scale) / 2;
+    return label;
+}
+
 static ControlRect controlRect(FramebufferContext *fb, const VirtualControl &control, bool editing) {
     const int width = std::max(12, int(fb->width) - 12);
     const int height = std::max(8, int(fb->height) - 44 - (editing ? 104 : 24));
@@ -951,6 +971,7 @@ static void drawVirtualControls(FramebufferContext *fb, TouchState *touch) {
     const bool down = touch && touch->is_pressed;
     const int tx = touch ? touch->x : 0, ty = touch ? touch->y : 0;
     const uint64_t now = uiMonotonicMs();
+    if (down) { ui.lastX = tx; ui.lastY = ty; }
     if (ui.active) {
         const auto current = std::find_if(controls.begin(), controls.end(),
             [&](const auto &control) { return control.id == ui.active; });
@@ -977,7 +998,6 @@ static void drawVirtualControls(FramebufferContext *fb, TouchState *touch) {
                         ui.active = control.id; ui.lastEventMs = now;
                     } else controlsError(error);
                 }
-                if (down || (touch && (tx || ty))) { ui.lastX = tx; ui.lastY = ty; }
                 break;
             }
         }
@@ -1002,7 +1022,7 @@ static void drawVirtualControls(FramebufferContext *fb, TouchState *touch) {
             if (!midi.virtualEvent(ui.active, "touch", true, value, error, virtualControlRevision(ui.control))) controlsError(error);
         }
         releaseControlsTouch(fb);
-        const bool tap = abs(tx - ui.startX) < kButtonDragThresholdPx && abs(ty - ui.startY) < kButtonDragThresholdPx;
+        const bool tap = abs(ui.lastX - ui.startX) < kButtonDragThresholdPx && abs(ui.lastY - ui.startY) < kButtonDragThresholdPx;
         if (tap && ui.startY < 44) {
             const int button = std::clamp(ui.startX * 5 / std::max(1, int(fb->width)), 0, 4);
             if (button == 0) ui.visible = false;
@@ -1034,8 +1054,8 @@ static void drawVirtualControls(FramebufferContext *fb, TouchState *touch) {
                 } else if (!tap && ui.startY >= 44 && ui.startY < int(fb->height) - 104) {
                     const int gridWidth = std::max(12, int(fb->width) - 12);
                     const int gridHeight = std::max(8, int(fb->height) - 148);
-                    next.x = std::clamp(int(next.x) + int(std::lround(float(tx - ui.startX) * 12 / gridWidth)), 0, 12 - int(next.width));
-                    next.y = std::clamp(int(next.y) + int(std::lround(float(ty - ui.startY) * 8 / gridHeight)), 0, 8 - int(next.height));
+                    next.x = std::clamp(int(next.x) + int(std::lround(float(ui.lastX - ui.startX) * 12 / gridWidth)), 0, 12 - int(next.width));
+                    next.y = std::clamp(int(next.y) + int(std::lround(float(ui.lastY - ui.startY) * 8 / gridHeight)), 0, 8 - int(next.height));
                     saveControlLayout(fb, next);
                 }
             }
@@ -1070,17 +1090,50 @@ static void drawVirtualControls(FramebufferContext *fb, TouchState *touch) {
         if (on && !selected) drawRectBorder(fb, rect.x, rect.y, rect.width, rect.height, 95, 225, 155, 2);
         else if (light > 0 && !selected) drawRectBorder(fb, rect.x, rect.y, rect.width, rect.height, lr, lg, lb, 2);
         else drawRectBorder(fb, rect.x, rect.y, rect.width, rect.height, selected ? 190 : 85, 190, 175, selected ? 2 : 1);
-        char label[64]; trimLabelToWidth(control.name, label, sizeof(label), std::max(1, (rect.width - 12) / 8));
-        fb->drawText(rect.x + 6, rect.y + 8, label, 245, 248, 250, 1);
+        const bool compactKnob = control.kind == VirtualControlKind::Knob && rect.height < 64;
+        const int textWidth = std::max(1, rect.width - 12 - (compactKnob ? rect.height : 0));
+        char label[64]; trimLabelToWidth(control.name, label, sizeof(label), std::max(1, textWidth / 8));
+        if (control.kind == VirtualControlKind::Button) {
+            const auto centered = controlButtonLabel(control.name, rect, stateful);
+            fb->drawText(centered.x, centered.y, centered.text, 245, 248, 250, centered.scale);
+        } else {
+            fb->drawText(rect.x + 6, rect.y + 8, label, 245, 248, 250, 1);
+        }
         if (stateful && rect.height >= 30)
-            fb->drawText(rect.x + 6, rect.y + rect.height - 16, on ? "ON" : "OFF",
+            fb->drawText(rect.x + (rect.width - (on ? 16 : 24)) / 2, rect.y + rect.height - 16, on ? "ON" : "OFF",
                          on ? 120 : 150, on ? 240 : 155, 170, 1);
         if (control.kind != VirtualControlKind::Button && rect.height >= 30) {
-            const int trackWidth = std::max(1, rect.width - 12), trackY = rect.y + rect.height - 14;
-            fb->drawRect(rect.x + 6, trackY, trackWidth, 6, 30, 40, 50);
-            fb->drawRect(rect.x + 6, trackY, std::max(1, int(value * trackWidth)), 6, 110, 225, 190);
-            if (control.kind == VirtualControlKind::Knob && rect.height >= 48)
-                fb->drawText(rect.x + 6, trackY - 15, "KNOB", 165, 210, 205, 1);
+            const auto range = midi.virtualRange(control);
+            char readout[64];
+            const auto text = available ? range.format(value) : "Unavailable";
+            trimLabelToWidth(text.c_str(), readout, sizeof(readout), std::max(1, textWidth / 8));
+            fb->drawText(rect.x + (compactKnob ? 6 : std::max(6, (rect.width - int(strlen(readout)) * 8) / 2)),
+                         rect.y + rect.height - 16, readout, 180, 250, 225, 1);
+            if (control.kind == VirtualControlKind::Slider && rect.height >= 48) {
+                const int trackWidth = std::max(1, rect.width - 20), trackY = rect.y + rect.height - 32;
+                fb->drawRect(rect.x + 10, trackY, trackWidth, 6, 20, 30, 40);
+                fb->drawRect(rect.x + 10, trackY, int(value * trackWidth), 6, 80, 195, 170);
+                fb->drawRect(rect.x + 8 + int(value * (trackWidth - 1)), trackY - 4, 5, 14, 175, 250, 225);
+            } else if (control.kind == VirtualControlKind::Knob) {
+                const int radius = std::min((rect.width - 16) / 2, (rect.height - (compactKnob ? 8 : 44)) / 2);
+                if (radius >= 3) {
+                    const int cx = compactKnob ? rect.x + rect.width - radius - 6 : rect.x + rect.width / 2;
+                    const int cy = compactKnob ? rect.y + rect.height / 2 : rect.y + 23 + radius;
+                    constexpr float pi = 3.14159265f;
+                    for (int step = 0; step < 90; ++step) {
+                        const float a = (135 + step * 3) * pi / 180, b = a + 3 * pi / 180;
+                        const bool filled = (step + 0.5f) / 90 <= value;
+                        for (int r = std::max(1, radius - 2); r <= radius; ++r)
+                            drawLine(fb, cx + int(std::lround(cos(a) * r)), cy + int(std::lround(sin(a) * r)),
+                                     cx + int(std::lround(cos(b) * r)), cy + int(std::lround(sin(b) * r)),
+                                     filled ? 110 : 60, filled ? 225 : 90, filled ? 190 : 100);
+                    }
+                    const float angle = (135 + 270 * value) * pi / 180;
+                    drawLine(fb, cx, cy, cx + int(std::lround(cos(angle) * (radius - 3))),
+                             cy + int(std::lround(sin(angle) * (radius - 3))), 190, 255, 230);
+                    fb->drawRect(cx - 1, cy - 1, 3, 3, 190, 255, 230);
+                }
+            }
         }
     }
     if (!any) fb->drawText(10, 62, "Add controls from the WebUI", 190, 210, 220, 1);

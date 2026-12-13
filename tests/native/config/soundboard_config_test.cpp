@@ -236,6 +236,16 @@ void testVirtualControls() {
             { std::ofstream file("config/midi_map.txt"); file << current; assert(file.good()); }
         }
         const auto control = saved->virtualControls[4];
+        {
+            const auto range = midi->virtualRange(control);
+            assert(range.min == 0 && range.max == 4);
+            assert(range.format(0) == "0" && range.format(.5f) == "2" && range.format(1) == "4");
+            assert(range.format(.3125f) == "1.25");
+            const auto json = virtualControlsJson(*midi, *saved);
+            assert(json.find("\"min\":0.000000,\"max\":4.000000,\"unit\":\"\"") != std::string::npos);
+            bool available = false;
+            assert(midi->virtualValue(control, available) == .25f && available);
+        }
         testClockEnabled = true; testNowMs = 1000;
         std::string error;
         assert(midi->virtualEvent(5, "web-test", true, 1, error, virtualControlRevision(control)));
@@ -311,6 +321,52 @@ void testVirtualControls() {
         assert(controlsUi.active == 5);
         fb.resetUi();
         assert(midi->virtualHolds.empty());
+        {
+            auto gestureMap = std::make_unique<MidiMapData>(config.readMidiMapFile());
+            for (const auto kind : {VirtualControlKind::Knob, VirtualControlKind::Slider}) {
+                gestureMap->virtualControls[1].kind = kind;
+                assert(config.writeVirtualControls(gestureMap.get()) == RET_OK);
+                midi->cachedMidiMap = *gestureMap;
+                controlsUi = {};
+                controlsUi.visible = true;
+                const auto &variable = gestureMap->virtualControls[1];
+                const auto area = controlRect(&fb, variable, false);
+                assert(audio->setEffectParamNormalized("fx_1", "level", .25f) == RET_OK);
+                touchState.x = area.x + area.width / 4; touchState.y = area.y + area.height / 2;
+                touchState.is_pressed = true;
+                testNowMs += 40; drawVirtualControls(&fb, &touchState);
+                assert(controlsUi.active == variable.id);
+                if (kind == VirtualControlKind::Knob) touchState.y -= 30;
+                else touchState.x = area.x + area.width / 2;
+                testNowMs += 40; drawVirtualControls(&fb, &touchState);
+                bool available;
+                const float duringDrag = midi->virtualValue(variable, available);
+                assert(available && duringDrag > .4f);
+                if (kind == VirtualControlKind::Knob) touchState.y -= 15;
+                else touchState.x = area.x + area.width * 3 / 4;
+                const float expected = kind == VirtualControlKind::Knob ? .55f :
+                    float(touchState.x - area.x) / area.width;
+                testNowMs += 10; drawVirtualControls(&fb, &touchState);
+                // The final movement is below the update interval; release must flush it.
+                assert(midi->virtualValue(variable, available) == duringDrag);
+                touchState.is_pressed = false; touchState.x = touchState.y = 0;
+                drawVirtualControls(&fb, &touchState);
+                assert(std::abs(midi->virtualValue(variable, available) - expected) < .00001f);
+                assert(available && !controlsUi.active && midi->virtualHolds.empty());
+            }
+            fb.resetUi();
+            const ControlRect small{10, 20, 100, 40}, large{10, 20, 300, 160};
+            const auto smallText = controlButtonLabel("Bass", small, false);
+            const auto largeText = controlButtonLabel("Bass", large, false);
+            assert(smallText.scale == 1 && largeText.scale > smallText.scale);
+            assert(smallText.x + 4 * 8 * smallText.scale / 2 == small.x + small.width / 2);
+            assert(largeText.x + 4 * 8 * largeText.scale / 2 == large.x + large.width / 2);
+            assert(largeText.y + 8 * largeText.scale / 2 == large.y + large.height / 2);
+            const auto toggleText = controlButtonLabel("Bass", large, true);
+            assert(toggleText.y + 8 * toggleText.scale < large.y + large.height - 16);
+            const auto longText = controlButtonLabel("A very long button label that should fit", small, false);
+            assert(longText.x >= small.x && longText.x + int(strlen(longText.text)) * 8 <= small.x + small.width);
+        }
         auto layout = control; layout.page = 2; layout.x = 6; layout.y = 4; layout.width = 3; layout.height = 1;
         assert(saveControlLayout(&fb, layout));
         assert(config.readMidiMapFile().virtualControls[4].page == 2);

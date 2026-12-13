@@ -69,10 +69,20 @@ on after the script ends until the script sends a Note Off or another value. Scr
 virtual control can use `light()` and `midi.*` without a connected controller.
 If a controller is connected, it receives the messages too.
 
-Sliders adjust horizontally; knobs adjust with a vertical drag or the arrow
-keys. Home/End select the minimum/maximum. Sliders and knobs retain their latest
-runtime value. Volume controls cover the same **0-200% gain** range as MIDI
-volume mappings; effect parameters use normalized percentages.
+Sliders adjust horizontally; rotary knobs adjust with a vertical drag or the
+arrow keys. Home/End select the minimum/maximum. Sliders show a filled track
+and handle; knobs show a circular sweep and pointer in both the WebUI and the
+touchscreen. Both display the actual effect parameter value, not a normalized
+percentage: for example, a gain effect's Level ranges from **0 to 4**, with
+unity gain shown as **1**. Sliders and knobs retain their latest runtime value.
+Volume controls cover the same **0-200% gain** range as MIDI volume mappings;
+script controls show **0-127 CC**. Controls still send normalized values
+internally; their mapping and gesture behavior are unchanged.
+
+On the touchscreen, releasing a slider or knob keeps its final dragged value.
+Button labels are centered and automatically grow with the button size, while
+small buttons keep the standard font. Long labels shrink or truncate to fit;
+toggle buttons leave space below the label for their centered ON/OFF indicator.
 
 Direct script buttons use the script's `run` hook. Copied note mappings send
 `note_on`/`note_off` to that script alone, retaining its original channel and

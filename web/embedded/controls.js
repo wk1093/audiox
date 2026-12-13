@@ -127,11 +127,22 @@
         node.state.textContent = on ? 'ON' : 'OFF';
         return;
       }
-      node.output.textContent = control.action === 3 ? `${Math.round(value * 200)}% gain` : `${Math.round(value * 100)}%`;
-      if (node.input) node.input.value = String(value);
+      const min = control.min ?? 0, max = control.max ?? 1;
+      const actual = min + value * (max - min);
+      const text = control.available ? `${Number(actual.toFixed(control.action === 4 ? 0 : 4))}${control.unit || ''}` : 'Unavailable';
+      node.output.textContent = text;
+      if (node.input) {
+        node.input.value = String(value);
+        node.input.style.setProperty('--value', `${value * 100}%`);
+        node.input.setAttribute('aria-valuetext', text);
+      }
       if (node.knob) {
         node.knob.style.setProperty('--turn', `${-135 + value * 270}deg`);
-        node.knob.setAttribute('aria-valuenow', String(Math.round(value * 100)));
+        node.knob.style.setProperty('--sweep', `${value * 270}deg`);
+        node.knob.setAttribute('aria-valuemin', String(min));
+        node.knob.setAttribute('aria-valuemax', String(max));
+        node.knob.setAttribute('aria-valuenow', String(Number(actual.toFixed(4))));
+        node.knob.setAttribute('aria-valuetext', text);
       }
     }
 
@@ -145,7 +156,7 @@
       get('controls-empty').hidden = controls.some(c => c.page === page);
       for (const control of controls.filter(c => c.page === page)) {
         const tile = document.createElement('div');
-        tile.className = `virtual-control virtual-${kinds[control.kind].toLowerCase()}`;
+        tile.className = `virtual-control virtual-${['button', 'slider', 'rotary'][control.kind]}`;
         tile.dataset.id = control.id;
         tile.style.gridColumn = `${control.x + 1} / span ${control.width}`;
         tile.style.gridRow = `${control.y + 1} / span ${control.height}`;
@@ -153,7 +164,7 @@
         label.className = 'virtual-control-name';
         label.textContent = control.name;
         const output = document.createElement('output');
-        output.className = 'small';
+        output.className = 'virtual-control-value';
         const node = { tile, output };
         nodes.set(control.id, node);
         if (editing) {
@@ -234,7 +245,6 @@
             knob.tabIndex = control.available ? 0 : -1;
             knob.setAttribute('role', 'slider');
             knob.setAttribute('aria-label', control.name);
-            knob.setAttribute('aria-valuemin', '0'); knob.setAttribute('aria-valuemax', '100');
             knob.setAttribute('aria-disabled', String(!control.available));
             let gesture = null;
             knob.addEventListener('pointerdown', event => {

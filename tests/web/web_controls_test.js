@@ -77,7 +77,8 @@ function fixture(initial) {
 }
 
 const control = { id: 1, name: 'Gain', kind: 0, action: 1, target: 'fx_1', param: 'level',
-  page: 0, x: 0, y: 0, width: 4, height: 2, eventKind: 0, channel: 0, number: 0, available: true, value: .25, revision: 123 };
+  page: 0, x: 0, y: 0, width: 4, height: 2, eventKind: 0, channel: 0, number: 0, available: true,
+  value: .25, min: 0, max: 4, unit: '', revision: 123 };
 
 test('held buttons serialize press/release, coalesce renewals, and release on lifecycle changes', async () => {
   const f = fixture([control]); await f.start();
@@ -131,9 +132,31 @@ test('knobs support keyboard adjustment without replacing the active element', a
   const tile = f.get('controls-grid').children[0], knob = tile.children[1];
   await knob.emit('keydown', { key: 'ArrowUp' });
   await knob.emit('keydown', { key: 'End' }); await tick();
-  assert.equal(knob.attributes['aria-valuenow'], '100');
+  assert.equal(knob.attributes['aria-valuenow'], '4');
+  assert.equal(knob.attributes['aria-valuemax'], '4');
+  assert.equal(knob.attributes['aria-valuetext'], '4');
+  assert.equal(tile.children[2].textContent, '4');
   assert.equal(f.get('controls-grid').children[0], tile);
   assert.equal(f.calls.filter(c => c.path.endsWith('/event')).at(-1).fields.get('value'), '1');
+  f.manager.stop();
+});
+
+test('continuous readouts use real parameter ranges for gestures and polled values', async () => {
+  const f = fixture([{ ...control, kind: 1 }]); await f.start();
+  const tile = f.get('controls-grid').children[0], input = tile.children[1], output = tile.children[2];
+  assert.equal(output.textContent, '1');
+  input.value = '.5'; await input.emit('input'); await tick();
+  assert.equal(output.textContent, '2');
+  assert.equal(input.attributes['aria-valuetext'], '2');
+  assert.equal(input.style['--value'], '50%');
+  f.controls()[0].value = .3125;
+  await f.manager.load(true);
+  assert.equal(f.get('controls-grid').children[0], tile);
+  assert.equal(output.textContent, '1.25');
+  f.controls()[0].min = -12; f.controls()[0].max = 12; f.controls()[0].unit = ' dB';
+  f.controls()[0].value = .25;
+  await f.manager.load(true);
+  assert.equal(f.get('controls-grid').children[0].children[2].textContent, '-6 dB');
   f.manager.stop();
 });
 

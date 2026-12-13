@@ -2156,8 +2156,33 @@ details > summary:focus-visible {
   background: var(--panel, #1b2838); border: 1px solid var(--border, #43566c);
   display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 6px; padding: 8px;
 }
-.virtual-control-name { overflow-wrap: anywhere; text-align: center; font-weight: 600; }
-.virtual-control input[type="range"] { width: 100%; min-width: 0; }
+.virtual-control-name { overflow-wrap: anywhere; text-align: center; font-weight: 600; line-height: 1.15; }
+.virtual-slider, .virtual-rotary {
+  container-type: size; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto minmax(0, 1fr) auto; justify-items: center; gap: 4px; padding: 6px;
+  background: radial-gradient(ellipse at top, #284456, #142330);
+}
+.virtual-slider > *, .virtual-rotary > * { grid-column: 1 / -1; }
+.virtual-control-value {
+  flex: none; font-variant-numeric: tabular-nums; font-size: .9rem; font-weight: 700;
+  line-height: 1.1; color: #bcffed; padding: 2px 8px; border-radius: 6px; background: #091923;
+  white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+}
+.virtual-control input[type="range"] {
+  appearance: none; width: 100%; min-width: 0; height: 8px; flex: none; margin: 8px 0;
+  border: 1px solid #42616b; border-radius: 999px;
+  background: linear-gradient(to right, #63d9b8 var(--value, 0%), #0a1822 var(--value, 0%));
+}
+.virtual-control input[type="range"]::-webkit-slider-thumb {
+  appearance: none; width: 16px; height: 22px; border-radius: 5px; border: 2px solid #baffea;
+  background: #377a75; box-shadow: 0 2px 5px #0008;
+}
+.virtual-control input[type="range"]::-moz-range-thumb {
+  width: 12px; height: 18px; border-radius: 5px; border: 2px solid #baffea;
+  background: #377a75; box-shadow: 0 2px 5px #0008;
+}
+.virtual-control input[type="range"]:focus-visible { outline: 2px solid #67dcd0; outline-offset: 5px; }
+.virtual-control input[type="range"]:disabled { opacity: .4; }
 .virtual-control-button, .virtual-control-edit {
   width: 100%; height: 100%; min-height: 0; white-space: normal; touch-action: none;
 }
@@ -2176,16 +2201,34 @@ details > summary:focus-visible {
 .virtual-control-toggle[data-state="on"] .virtual-control-state { background: #5ee39a; color: #0d2a1b; }
 .virtual-control-edit { cursor: grab; }
 .virtual-knob {
-  position: relative; flex-shrink: 1; width: 52px; height: 52px; min-height: 16px; max-width: 100%;
-  border-radius: 50%; background: linear-gradient(145deg, #71819b, #26384d); border: 2px solid #a4bbc8;
+  position: relative; flex: none; height: min(72px, 100%); width: auto;
+  aspect-ratio: 1; min-height: 12px; max-width: 100%;
+  border-radius: 50%; background: conic-gradient(from 225deg, #63d9b8 0deg var(--sweep, 0deg),
+    #42616b var(--sweep, 0deg) 270deg, transparent 270deg);
   touch-action: none; cursor: ns-resize;
 }
+.virtual-knob::before {
+  content: ""; position: absolute; inset: 5px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 25%, #456579, #122635 75%); box-shadow: inset 0 0 0 1px #6b8795;
+}
 .virtual-knob::after {
-  content: ""; position: absolute; inset: 10% 46% 50%; background: #bcffed;
+  content: ""; position: absolute; inset: 22% 46% 50%; border-radius: 3px; background: #bcffed;
   transform-origin: 50% 100%; transform: rotate(var(--turn, -135deg));
 }
 .virtual-knob:focus-visible { outline: 3px solid #67dcd0; outline-offset: 3px; }
 .virtual-knob[aria-disabled="true"] { opacity: .4; cursor: not-allowed; }
+@container (max-height: 75px) {
+  .virtual-control-name {
+    grid-column: 1; grid-row: 1; font-size: .8rem; display: -webkit-box;
+    -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  }
+  .virtual-control-value { grid-column: 1; grid-row: 2 / 4; font-size: .8rem; padding: 1px 4px; }
+  .virtual-knob {
+    grid-column: 2; grid-row: 1 / 4; width: min(54px, 100%, calc(100cqh - 2px));
+    height: auto; min-height: 0;
+  }
+  .virtual-control input[type="range"] { grid-column: 2; grid-row: 1 / 4; }
+}
 .controls-import, .controls-fields { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
 .controls-import select { min-width: 0; width: 100%; }
 .controls-fields label { display: flex; flex-direction: column; gap: 6px; min-width: 0; }

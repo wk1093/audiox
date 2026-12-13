@@ -390,6 +390,21 @@ float MidiContext::virtualValue(const VirtualControl &c, bool &available) const 
         [&](const auto &hold) { return hold.control.id == c.id; }) ? 1 : 0;
 }
 
+VirtualControlRange MidiContext::virtualRange(const VirtualControl &c) const {
+    if (c.action == VirtualControlAction::EffectParam) {
+        audiox::effects::SlotParams slot{};
+        if (app && app->audio && app->audio->getEffectParams(c.target, &slot) == RET_OK) {
+            if (const auto *spec = audiox::effects::effectParamSpecFor(slot.type, c.param))
+                return {spec->minValue, spec->maxValue, ""};
+        }
+    } else if (c.action == VirtualControlAction::Volume) {
+        return {0, 200, "% gain"};
+    } else if (c.action == VirtualControlAction::Script) {
+        return {0, 127, " CC"};
+    }
+    return {};
+}
+
 bool MidiContext::hasVirtualScriptControl(uint32_t id) const {
     return id && std::any_of(cachedMidiMap.virtualControls.begin(), cachedMidiMap.virtualControls.end(),
         [id](const auto &c) { return c.action == VirtualControlAction::Script && scriptId(c.target) == id; });
@@ -419,10 +434,13 @@ std::string virtualControlsJson(MidiContext &midi, const MidiMapData &map) {
     for (const auto &control : map.virtualControls) {
         bool available;
         const float value = midi.virtualValue(control, available);
+        const auto range = midi.virtualRange(control);
         if (!first) json += ',';
         first = false;
         json += controlJson(control) + ",\"revision\":" + std::to_string(virtualControlRevision(control)) +
             ",\"value\":" + std::to_string(value) + ",\"light\":" + std::to_string(midi.virtualLight(control)) +
+            ",\"min\":" + std::to_string(range.min) + ",\"max\":" + std::to_string(range.max) +
+            ",\"unit\":\"" + audiox::json::escape(range.unit) + "\"" +
             ",\"available\":" + (available ? "true" : "false") + "}";
     }
     json += "],\"bindings\":[";

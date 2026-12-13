@@ -724,6 +724,15 @@
     if (!script) return -1;
     return (controlHolds.has(c.id) ? script.pressed_velocity : script.idle_velocity) || 0;
   }
+  function controlRange(c) {
+    if (c.action === 1) {
+      const fx = findFx(c.target), p = fx && specFor(fx.type).find(p => p[0] === c.param);
+      if (p) return { min: p[2], max: p[3], unit: '' };
+    }
+    if (c.action === 3) return { min: 0, max: 200, unit: '% gain' };
+    if (c.action === 4) return { min: 0, max: 127, unit: ' CC' };
+    return { min: 0, max: 1, unit: '' };
+  }
   function releaseControl(id) {
     const hold = controlHolds.get(id);
     if (!hold) return;
@@ -765,7 +774,7 @@
   }
   on('GET', '/api/controls', () => {
     expireControls();
-    return reply({ controls: S.controls.map(c => ({ ...c, revision: controlRevision(c), value: controlValue(c), light: controlLight(c), available: controlTarget(c) })),
+    return reply({ controls: S.controls.map(c => ({ ...c, ...controlRange(c), revision: controlRevision(c), value: controlValue(c), light: controlLight(c), available: controlTarget(c) })),
       bindings: controlBindings().map(({ remove, ...c }) => c) });
   });
   function saveControl(body, importing) {

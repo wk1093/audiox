@@ -600,6 +600,15 @@ void MidiContext::toggleSamplerMode() {
     refreshLightingFromState();
 }
 
+void MidiContext::selectSamplerSound(const char *sfxPath) {
+    copyBounded(samplerSelectedSfx, sizeof(samplerSelectedSfx), sfxPath);
+    samplerSelectedValid = samplerSelectedSfx[0] ? 1U : 0U;
+    if (app && app->audio) {
+        app->audio->setSamplerSelection(samplerSelectedSfx, cachedMidiMap.samplerRootNote);
+    }
+    refreshLightingFromState();
+}
+
 void MidiContext::dispatchKeyboardMidi(uint8_t msgStatus, uint8_t msgD0, uint8_t msgD1) {
     if (!app || !app->audio) return;
     const uint8_t msgCh = (uint8_t)(msgStatus & 0x0Fu);
@@ -1275,13 +1284,7 @@ void MidiContext::pollInput(MidiInput &input, uint64_t now) {
                 }
 
                 if (samplerModeActive) {
-                    copyBounded(samplerSelectedSfx, sizeof(samplerSelectedSfx), mapping->sfxPath);
-                    samplerSelectedValid = mapping->sfxPath[0] ? 1U : 0U;
-                    if (app->audio) {
-                        app->audio->setSamplerSelection(samplerSelectedValid ? samplerSelectedSfx : "",
-                                                        cachedMidiMap.samplerRootNote);
-                    }
-                    refreshLightingFromState();
+                    selectSamplerSound(mapping->sfxPath);
                     printf("[MIDI] NOTE ON n=%u v=%u -> sampler selected %s\n",
                            (unsigned)d0,
                            (unsigned)d1,

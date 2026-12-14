@@ -103,6 +103,7 @@ struct MidiContext {
     void setLightsDimmed(bool dimmed);
     void refreshLightingFromState();
     void toggleSamplerMode();
+    void selectSamplerSound(const char *sfxPath);
     void dispatchKeyboardMidi(uint8_t status, uint8_t data0, uint8_t data1);
     void dispatchAlwaysMidi(uint8_t status, uint8_t data0, uint8_t data1, bool controllerOnly = false);
     void setSustain(bool enabled);

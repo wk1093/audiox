@@ -89,7 +89,9 @@ struct SoundboardUiState {
     int startY{0};
     bool wasDown{false};
     bool held{false};
+    bool selectingSample{false};
     bool visible{false};
+    bool localVisible{false};
     uint64_t lastConfigMs{0};
     uint64_t lastFilesMs{0};
 };
@@ -607,6 +609,7 @@ static void drawSoundboard(FramebufferContext *fb, TouchState *touch) {
     const int rows = ui.gridMode ? ui.gridRows : 3;
     const int pageSize = columns * rows;
     const int headerHeight = 44;
+    const int headerButtons = ui.localVisible ? 5 : 4;
     const int padWidth = ((int)fb->width - 2 * padding - (columns - 1) * gap) / columns;
     const int padHeight = ((int)fb->height - headerHeight - 2 * padding - (rows - 1) * gap) / rows;
     const int pages = ui.gridMode ? 1 : (ui.count + pageSize - 1) / pageSize;
@@ -619,6 +622,7 @@ static void drawSoundboard(FramebufferContext *fb, TouchState *touch) {
         ui.startX = touchX;
         ui.startY = touchY;
         ui.pressedPad = -1;
+        ui.selectingSample = false;
         for (int cell = 0; cell < pageSize; ++cell) {
             int index = ui.gridMode
                 ? soundboardFileAtGridCell(ui, cell / columns, cell % columns)
@@ -629,7 +633,11 @@ static void drawSoundboard(FramebufferContext *fb, TouchState *touch) {
             int y = headerHeight + padding + (cell / columns) * (padHeight + gap);
             if (pointInRect(touchX, touchY, x, y, padWidth, padHeight)) {
                 ui.pressedPad = index;
-                if (ui.modes[index] == SOUNDBOARD_MODE_HOLD && fb->app->audio) {
+                if (soundboardGridAction(ui.files[index]) == MIDI_ACTION_NONE &&
+                    fb->app->midi && fb->app->midi->samplerModeActive) {
+                    ui.selectingSample = true;
+                    fb->app->midi->selectSamplerSound(ui.files[index]);
+                } else if (ui.modes[index] == SOUNDBOARD_MODE_HOLD && fb->app->audio) {
                     char path[sizeof(SFX_ROOT_DIR) + MIDI_SFX_PATH_MAX];
                     snprintf(path, sizeof(path), "%s/%s", SFX_ROOT_DIR, ui.files[index]);
                     ui.held = fb->app->audio->startHeldSfx(path) == RET_OK;
@@ -658,17 +666,21 @@ static void drawSoundboard(FramebufferContext *fb, TouchState *touch) {
         else if (!ui.gridMode && dx < -50 && abs(dx) > abs(dy)) ui.page = clampInt(ui.page + 1, 0, pages > 0 ? pages - 1 : 0);
         else if (abs(dx) < kButtonDragThresholdPx && abs(dy) < kButtonDragThresholdPx) {
             if (ui.startY < headerHeight) {
-                if (ui.startX < 80 && fb->app->audio) fb->app->audio->stopAllSfx();
-                else if (ui.startX >= 80 && ui.startX < 160) {
+                const int button = std::clamp(ui.startX * headerButtons / std::max(1, int(fb->width)), 0, headerButtons - 1);
+                const int action = button - (ui.localVisible ? 1 : 0);
+                if (ui.localVisible && button == 0) ui.localVisible = false;
+                else if (action == 0 && fb->app->audio) fb->app->audio->stopAllSfx();
+                else if (action == 1) {
                     if (fb->app->midi && fb->app->config) {
                         controlsUi.visible = true;
                         controlsUi.wasDown = false;
                         fb->app->midi->cachedMidiMap = fb->app->config->readMidiMapFile();
                     } else controlsError("Control runtime is unavailable.");
                 }
-                else if (ui.startX >= (int)fb->width - 80) ui.page = clampInt(ui.page + 1, 0, pages > 0 ? pages - 1 : 0);
-                else if (ui.startX >= (int)fb->width - 160) ui.page = clampInt(ui.page - 1, 0, pages > 0 ? pages - 1 : 0);
-            } else if (ui.pressedPad >= 0 && ui.modes[ui.pressedPad] != SOUNDBOARD_MODE_HOLD && fb->app->audio) {
+                else if (!ui.gridMode && action == 2) ui.page = clampInt(ui.page - 1, 0, pages > 0 ? pages - 1 : 0);
+                else if (!ui.gridMode && action == 3) ui.page = clampInt(ui.page + 1, 0, pages > 0 ? pages - 1 : 0);
+            } else if (ui.pressedPad >= 0 && !ui.selectingSample &&
+                       ui.modes[ui.pressedPad] != SOUNDBOARD_MODE_HOLD && fb->app->audio) {
                 int cell = ui.gridMode
                     ? ui.cellRows[ui.pressedPad] * columns + ui.cellColumns[ui.pressedPad]
                     : ui.pressedPad % pageSize;
@@ -692,26 +704,33 @@ static void drawSoundboard(FramebufferContext *fb, TouchState *touch) {
             }
         }
         ui.pressedPad = -1;
+        ui.selectingSample = false;
     }
     ui.wasDown = down;
 
     fb->beginFrame();
     fb->drawRect(0, 0, fb->width, fb->height, 15, 20, 30);
     fb->drawRect(0, 0, fb->width, headerHeight, 25, 35, 50);
-    fb->drawText(14, 17, "STOP ALL", 245, 125, 105, 1);
     char title[48];
-    if (ui.gridMode) {
+    const bool samplerActive = fb->app->midi && fb->app->midi->samplerModeActive;
+    if (samplerActive) {
+        snprintf(title, sizeof(title), "SAMPLER: SELECT SOUND");
+    } else if (ui.gridMode) {
         if (fb->width < 480) snprintf(title, sizeof(title), "SFX %ux%u", ui.gridColumns, ui.gridRows);
         else snprintf(title, sizeof(title), "Soundboard Grid  %ux%u", ui.gridColumns, ui.gridRows);
     } else if (fb->width < 480) snprintf(title, sizeof(title), "SFX %d/%d", ui.page + 1, pages > 0 ? pages : 1);
     else snprintf(title, sizeof(title), "Soundboard  %d/%d", ui.page + 1, pages > 0 ? pages : 1);
-    fb->drawText(86, fb->width < 480 ? 10 : 17, "Controls", 110, 225, 210, 1);
-    if (fb->width < 480) fb->drawText(86, 28, title, 185, 210, 220, 1);
-    if (fb->width >= 480) fb->drawText(170, 17, title, 220, 232, 240, 1);
-    if (!ui.gridMode) {
-        fb->drawText((int)fb->width - 148, 17, "<", 220, 232, 240, 1);
-        fb->drawText((int)fb->width - 68, 17, ">", 220, 232, 240, 1);
+    for (int i = 0; i < headerButtons; ++i) {
+        const int action = i - (ui.localVisible ? 1 : 0);
+        const char *label = action < 0 ? "Home" : action == 0 ? "STOP" :
+            action == 1 ? "Controls" : ui.gridMode ? "" : action == 2 ? "<" : ">";
+        const int left = i * int(fb->width) / headerButtons;
+        const int right = (i + 1) * int(fb->width) / headerButtons;
+        fb->drawText(left + (right - left - int(strlen(label)) * 8) / 2, 7, label,
+                     action == 0 ? 245 : 180, action == 0 ? 125 : 235, action == 0 ? 105 : 225, 1);
     }
+    fb->drawText(std::max(0, (int(fb->width) - int(strlen(title)) * 8) / 2), 28, title,
+                 samplerActive ? 255 : 220, samplerActive ? 210 : 232, samplerActive ? 100 : 240, 1);
     if (ui.count == 0) fb->drawText(padding, headerHeight + 20, "No sounds uploaded", 190, 205, 220, 1);
     for (int cell = 0; cell < pageSize; ++cell) {
         int index = ui.gridMode
@@ -726,15 +745,25 @@ static void drawSoundboard(FramebufferContext *fb, TouchState *touch) {
             continue;
         }
         bool pressed = down && ui.pressedPad == index;
-        fb->drawRect(x, y, padWidth, padHeight, pressed ? 64 : 35, pressed ? 128 : 68, pressed ? 142 : 90);
-        drawRectBorder(fb, x, y, padWidth, padHeight, pressed ? 126 : 77, pressed ? 216 : 144, pressed ? 210 : 165, 2);
-        char label[MIDI_SFX_PATH_MAX];
         const uint8_t action = soundboardGridAction(ui.files[index]);
+        const bool selected = samplerActive && action == MIDI_ACTION_NONE && fb->app->midi->samplerSelectedValid &&
+            strcmp(ui.files[index], fb->app->midi->samplerSelectedSfx) == 0;
+        const bool samplerPad = samplerActive && action == MIDI_ACTION_SAMPLER_TOGGLE;
+        if (selected || samplerPad) {
+            fb->drawRect(x, y, padWidth, padHeight, pressed ? 145 : 105, pressed ? 115 : 80, 35);
+            drawRectBorder(fb, x, y, padWidth, padHeight, 255, 210, 100, 2);
+        } else {
+            fb->drawRect(x, y, padWidth, padHeight, pressed ? 64 : 35, pressed ? 128 : 68, pressed ? 142 : 90);
+            drawRectBorder(fb, x, y, padWidth, padHeight, pressed ? 126 : 77, pressed ? 216 : 144, pressed ? 210 : 165, 2);
+        }
+        char label[MIDI_SFX_PATH_MAX];
         const char *name = action == MIDI_ACTION_STOP_ALL ? "STOP ALL" :
             action == MIDI_ACTION_SAMPLER_TOGGLE ? "SAMPLER" : ui.files[index];
         trimLabelToWidth(name, label, sizeof(label), (padWidth - 16) / 8);
         fb->drawText(x + 8, y + padHeight / 2 - 4, label, 245, 248, 250, 1);
-        if (ui.modes[index] == SOUNDBOARD_MODE_HOLD) fb->drawText(x + 8, y + padHeight - 16, "HOLD", 160, 215, 210, 1);
+        if (selected && padWidth >= 64 && padHeight >= 32)
+            fb->drawText(x + 8, y + padHeight - 16, "SAMPLE", 255, 225, 145, 1);
+        else if (ui.modes[index] == SOUNDBOARD_MODE_HOLD) fb->drawText(x + 8, y + padHeight - 16, "HOLD", 160, 215, 210, 1);
     }
     fb->present();
 }
@@ -1024,11 +1053,12 @@ static void drawVirtualControls(FramebufferContext *fb, TouchState *touch) {
         releaseControlsTouch(fb);
         const bool tap = abs(ui.lastX - ui.startX) < kButtonDragThresholdPx && abs(ui.lastY - ui.startY) < kButtonDragThresholdPx;
         if (tap && ui.startY < 44) {
-            const int button = std::clamp(ui.startX * 5 / std::max(1, int(fb->width)), 0, 4);
+            const int position = ui.startX * 10 / std::max(1, int(fb->width));
+            const int button = position < 2 ? 0 : position < 5 ? 1 : position < 8 ? 2 : 3;
             if (button == 0) ui.visible = false;
             else if (button == 1) ui.page = (ui.page + 7) % 8;
-            else if (button == 3) ui.page = (ui.page + 1) % 8;
-            else if (button == 4) ui.editing = !ui.editing;
+            else if (button == 2) ui.page = (ui.page + 1) % 8;
+            else ui.editing = !ui.editing;
             ui.selected = 0; ui.message[0] = '\0';
         } else if (ui.editing && ui.selected) {
             const auto selected = std::find_if(controls.begin(), controls.end(),
@@ -1066,8 +1096,14 @@ static void drawVirtualControls(FramebufferContext *fb, TouchState *touch) {
     fb->drawRect(0, 0, fb->width, fb->height, 15, 20, 30);
     fb->drawRect(0, 0, fb->width, 44, 25, 35, 50);
     char pageText[16]; snprintf(pageText, sizeof(pageText), "%u/8", unsigned(ui.page) + 1);
-    const char *header[] = {"Home", "<", pageText, ">", ui.editing ? "Done" : "Edit"};
-    for (int i = 0; i < 5; ++i) fb->drawText(i * int(fb->width) / 5 + 10, 17, header[i], 180, 235, 225, 1);
+    const char *header[] = {"Home", "<", ">", ui.editing ? "Done" : "Edit"};
+    const int edges[] = {0, 2, 5, 8, 10};
+    for (int i = 0; i < 4; ++i) {
+        const int left = edges[i] * int(fb->width) / 10;
+        const int right = edges[i + 1] * int(fb->width) / 10;
+        fb->drawText(left + (right - left - int(strlen(header[i])) * 8) / 2, 7, header[i], 180, 235, 225, 1);
+    }
+    fb->drawText((int(fb->width) - int(strlen(pageText)) * 8) / 2, 28, pageText, 180, 235, 225, 1);
     bool any = false;
     for (const auto &control : controls) {
         if (control.page != ui.page) continue;
@@ -1167,6 +1203,7 @@ void FramebufferContext::drawMain(TouchState *touchState) {
             soundboardUi.wasDown = touchDown;
             soundboardUi.held = false;
             soundboardUi.pressedPad = -1;
+            soundboardUi.localVisible = false;
         }
         soundboardUi.visible = visible;
         if (controlsUi.visible && app->midi) app->midi->cachedMidiMap = app->config->readMidiMapFile();
@@ -1190,7 +1227,7 @@ void FramebufferContext::drawMain(TouchState *touchState) {
         drawVirtualControls(this, touchState);
         return;
     }
-    if (soundboardUi.visible) {
+    if (soundboardUi.visible || soundboardUi.localVisible) {
         if (app && app->config) refreshSoundboardFiles(app->config, viewNowMs);
         drawSoundboard(this, touchState);
         return;
@@ -1225,9 +1262,11 @@ void FramebufferContext::drawMain(TouchState *touchState) {
     const int logoHeight = 60;
     const int metricsHeight = 74;
     const int buttonHeight = 45;
-    const int buttonCount = 4;
+    const int buttonCount = 5;
+    const int buttonsPerRow = width < 480 ? 3 : buttonCount;
+    const int buttonRows = (buttonCount + buttonsPerRow - 1) / buttonsPerRow;
     const int gap = 10;
-    const int buttonsY = (int)height - padding - buttonHeight;
+    const int buttonsY = (int)height - padding - buttonRows * buttonHeight - (buttonRows - 1) * padding;
     const int metricsY = padding + logoHeight + gap;
     const int listY = metricsY + metricsHeight + gap;
     const int listHeight = buttonsY - gap - listY;
@@ -1456,8 +1495,11 @@ void FramebufferContext::drawMain(TouchState *touchState) {
     }
 
     for (int i = 0; i < buttonCount; i++) {
-        int buttonW = (panelWidth - ((buttonCount - 1) * padding)) / buttonCount;
-        int btnX = padding + i * (buttonW + padding);
+        const int row = i / buttonsPerRow;
+        const int rowCount = std::min(buttonsPerRow, buttonCount - row * buttonsPerRow);
+        int buttonW = (panelWidth - ((rowCount - 1) * padding)) / rowCount;
+        int btnX = padding + (i % buttonsPerRow) * (buttonW + padding);
+        int btnY = buttonsY + row * (buttonHeight + padding);
         const char *btnLabel = nullptr;
         
         switch (i) {
@@ -1465,9 +1507,10 @@ void FramebufferContext::drawMain(TouchState *touchState) {
             case 1: btnLabel = "Reboot"; break;
             case 2: btnLabel = "Shutdown"; break;
             case 3: btnLabel = "Controls"; break;
+            case 4: btnLabel = "Soundboard"; break;
         }
         
-        int pressed = imuiButton(this, i, btnX, buttonsY, buttonW, buttonHeight, btnLabel, touchState);
+        int pressed = imuiButton(this, i, btnX, btnY, buttonW, buttonHeight, btnLabel, touchState);
         if (pressed) {
             if (i == 0) {
                 uiSleepEnabled = true;
@@ -1482,6 +1525,9 @@ void FramebufferContext::drawMain(TouchState *touchState) {
                     controlsUi.wasDown = false;
                     app->midi->cachedMidiMap = app->config->readMidiMapFile();
                 } else controlsError("Control runtime is unavailable.");
+            } else if (i == 4) {
+                soundboardUi.localVisible = true;
+                soundboardUi.wasDown = false;
             }
         }
     }

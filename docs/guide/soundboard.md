@@ -150,7 +150,10 @@ binding to that pad and updates its lighting. Unassigning an action clears its
 MIDI bindings but leaves the browser control available. Action tiles are also
 shown and usable on the touchscreen. Sampler Toggle changes the runtime sample
 selection mode described in [MIDI](./midi#play-a-sound-at-different-pitches), not
-the saved sampler-keyboard enable setting.
+the saved sampler-keyboard enable setting. While selection mode is active, the
+touchscreen shows a sampler cue and highlights the selected sound. Touch a Play
+or Hold pad to select it without playing it; toggle the mode off to resume
+normal playback.
 
 ## Replace and remove
 

@@ -203,9 +203,7 @@ bool MidiContext::dispatchVirtualControl(const VirtualControl &c, float value, b
         return true;
     } else if (c.action == VirtualControlAction::Sound) {
         if (samplerModeActive) {
-            snprintf(samplerSelectedSfx, sizeof(samplerSelectedSfx), "%s", c.target);
-            samplerSelectedValid = 1;
-            app->audio->setSamplerSelection(c.target, cachedMidiMap.samplerRootNote);
+            selectSamplerSound(c.target);
             return true;
         }
         const std::string path = std::string(SFX_ROOT_DIR) + "/" + c.target;

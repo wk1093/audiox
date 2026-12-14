@@ -40,6 +40,8 @@ The bottom controls are:
 - **Reboot:** restart the device.
 - **Shutdown:** request power-off.
 - **Controls:** open the shared virtual-control pages.
+- **Soundboard:** open the local soundboard without changing the saved display
+  preference. Use its **Home** button to return to the meters.
 
 ::: warning Local power actions
 The local Reboot and Shutdown buttons act directly; do not expect the browser's
@@ -59,8 +61,11 @@ order as the web soundboard.
 - Tap a **Play** pad to trigger it on release, without a drag.
 - Press a **Hold** pad to start it. Release or move out of its pad to stop the
   held voice.
-- Use **STOP ALL** in the header to stop soundboard voices.
+- Use **STOP** in the header to stop soundboard voices.
 - Use the **<** and **>** header controls or swipe horizontally to change page.
+- When sampler selection is active, the header says **SAMPLER: SELECT SOUND**.
+  Touch a sound pad to select it instead of playing it; the selected pad is
+  highlighted. Toggle sampler mode off to play pads normally again.
 
 The layout uses three rows: two columns on screens narrower than 480 pixels,
 four columns on larger screens. Only pads on the current page can be touched.
@@ -73,7 +78,7 @@ display is stale, release touch, wait, and refresh the web soundboard.
 ## Shared virtual controls
 
 Open **Controls** from the meter view's bottom buttons or the soundboard header.
-**Home** returns to the configured meter/soundboard view. The **<** and **>**
+**Home** returns to the previous meter/soundboard view. The **<** and **>**
 buttons select one of eight pages, shared with the WebUI's
 [Controls page](./controls).
 

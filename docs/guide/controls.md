@@ -1,7 +1,7 @@
 # Virtual controls
 
-The **Controls** page provides buttons, sliders, and knobs that execute actions
-on your Pi without a MIDI controller. The same controls appear on the local
+The **Controls** page provides buttons, sliders, knobs, and audio meters
+without a MIDI controller. The same controls appear on the local
 touchscreen, with shared pages, positions, and sizes.
 
 ## Creating and arranging controls
@@ -9,6 +9,13 @@ touchscreen, with shared pages, positions, and sizes.
 Choose **Add control**, then select its kind, action, target, and name.
 Available targets include sounds, effect parameters and bypass, routing volumes,
 scripts, global actions, and saved scenes.
+
+Choose **Meter** as the kind or action to display a routing device or effect's
+channel peaks. Enter `all` to follow all available channels, or select individual
+channels and ranges such as `1,3-4`. Channels are numbered from 1, with up to 16
+per source. Meters are read-only and use the same -60 to 0 dBFS scale as the
+volume page. If the source disappears or selected channels are no longer
+available, the meter shows **Unavailable** until they return.
 
 The surface supports up to **64 controls** across **eight pages**, using a
 **12-column by 8-row grid**. Choose a page, column, row, width, and height in the

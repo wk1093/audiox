@@ -4971,7 +4971,7 @@ static int handleVirtualControls(HttpServer *server, int cfd, const char *method
         } else {
             uint32_t action;
             char target[320]{}, param[48]{};
-            if (!number("id", id, UINT32_MAX) || !number("action", action, 6) ||
+            if (!number("id", id, UINT32_MAX) || !number("action", action, 7) ||
                 field("target_hex", target, sizeof(target)) != 1 ||
                 field("param_hex", param, sizeof(param)) != 1 ||
                 !scriptHexDecode(target, control.target, sizeof(control.target)) ||
@@ -4987,7 +4987,7 @@ static int handleVirtualControls(HttpServer *server, int cfd, const char *method
         }
         uint32_t kind, page, x, y, width, height;
         char name[128]{};
-        if (!number("kind", kind, 2) || !number("page", page, 7) || !number("x", x, 11) ||
+        if (!number("kind", kind, 3) || !number("page", page, 7) || !number("x", x, 11) ||
             !number("y", y, 7) || !number("width", width, 12) || !number("height", height, 8) ||
             field("name_hex", name, sizeof(name)) != 1 || !scriptHexDecode(name, control.name, sizeof(control.name)))
             return reply("400 Bad Request", "Expected name, control kind, page, position, and size.");

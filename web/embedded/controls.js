@@ -1,7 +1,7 @@
 (function (root) {
   'use strict';
 
-  const kinds = ['Button', 'Slider', 'Knob'];
+  const kinds = ['Button', 'Slider', 'Knob', 'Meter'];
   const globals = [
     ['stop_all', 'Stop all sounds'], ['sampler_toggle', 'Toggle sampler'],
     ['passthrough_toggle', 'Toggle MIDI passthrough'], ['sustain_toggle', 'Toggle sustain'],
@@ -14,6 +14,24 @@
   const lightPalette = ['#e63c3c', '#f08c28', '#ebd232', '#96dc32', '#3cc85a', '#28bea0',
     '#32bee6', '#3c78eb', '#6e5ae6', '#aa50dc', '#e146aa', '#ebebeb'];
   const lightColor = velocity => velocity > 0 ? lightPalette[(velocity - 1) % 12] : '';
+  function meterMask(text) {
+    text = text.trim().toLowerCase();
+    if (text === 'all') return 'all';
+    let mask = 0;
+    for (const part of text.split(',')) {
+      const match = /^\s*(\d+)(?:\s*-\s*(\d+))?\s*$/.exec(part);
+      if (!match) throw new Error('Enter all or channel numbers and ranges, such as 1,3-4.');
+      const start = Number(match[1]), end = Number(match[2] || match[1]);
+      if (start < 1 || end > 16 || end < start) throw new Error('Meter channels must be between 1 and 16.');
+      for (let channel = start; channel <= end; ++channel) mask |= 1 << (channel - 1);
+    }
+    return mask.toString(16).padStart(4, '0');
+  }
+  function meterChannels(param) {
+    if (param === 'all') return 'all';
+    const mask = parseInt(param, 16);
+    return Array.from({ length: 16 }, (_, i) => mask & (1 << i) ? i + 1 : null).filter(Boolean).join(',');
+  }
   const fits = (control, controls) => control.x >= 0 && control.y >= 0 && control.width > 0 && control.height > 0 &&
     control.x + control.width <= 12 && control.y + control.height <= 8 &&
     !controls.some(other => other.id !== control.id && other.page === control.page &&
@@ -43,15 +61,17 @@
     root.crypto.getRandomValues(random);
     const owner = `web-${[...random].map(value => value.toString(16)).join('-')}`;
     let controls = [], bindings = [], catalog = {}, page = 0, editing = false;
-    let timer = null, loading = false, active = false, draft = null, imported = null, revision = '', bindingRevision = '', editorGeneration = 0;
+    let timer = null, meterTimer = null, meterUnsubscribe = null, meterBusy = false, meterData = null, meterEpoch = 0;
+    let loading = false, active = false, draft = null, imported = null, revision = '', bindingRevision = '', editorGeneration = 0;
 
     const warn = error => notify(String(error.message || error), 'warn', 'virtual-controls');
     async function request(path, body) {
-      const controller = path === '/api/controls/event' ? new AbortController() : null;
+      const controller = ['/api/controls/event', '/api/audio/meters'].includes(path) ? new AbortController() : null;
       const timeout = controller ? root.setTimeout(() => controller.abort(), 3000) : null;
       try {
-        const response = await api.request(path, body === undefined ? undefined : {
-          method: 'POST', body: new URLSearchParams(body), ...(controller ? { signal: controller.signal } : {}),
+        const response = await api.request(path, {
+          ...(body === undefined ? {} : { method: 'POST', body: new URLSearchParams(body) }),
+          ...(controller ? { signal: controller.signal } : {}),
         });
         if (!response.ok) throw new Error(await response.text());
         return response;
@@ -119,6 +139,7 @@
     function display(control) {
       const node = nodes.get(control.id);
       if (!node) return;
+      if (control.kind === 3) { displayMeter(control); return; }
       showLight(control);
       const value = clamp(control.value || 0);
       if (node.state) {
@@ -146,6 +167,83 @@
       }
     }
 
+    function displayMeter(control) {
+      const node = nodes.get(control.id);
+      if (!node?.bars) return;
+      const source = meterData?.find(meter => meter.id === control.target);
+      const mask = control.param === 'all' ? 0 : parseInt(control.param, 16);
+      const valid = source && source.levels.length && (!mask || !(mask >>> source.levels.length));
+      node.output.textContent = valid ? '' : 'Unavailable';
+      if (!valid) { node.bars.replaceChildren(); node.meterKey = ''; return; }
+      const key = `${source.levels.length}:${mask}`;
+      if (node.meterKey !== key) {
+        node.bars.replaceChildren();
+        source.levels.forEach((_, index) => {
+          if (mask && !(mask & (1 << index))) return;
+          const row = document.createElement('div');
+          row.className = 'virtual-meter-row';
+          const channel = document.createElement('span');
+          channel.textContent = String(index + 1);
+          channel.setAttribute('aria-hidden', 'true');
+          const meter = document.createElement('meter');
+          meter.min = 0; meter.max = 1;
+          meter.setAttribute('aria-label', `${control.name} channel ${index + 1} signal level`);
+          row.append(channel, meter);
+          node.bars.append(row);
+        });
+        node.meterKey = key;
+      }
+      let row = 0;
+      source.levels.forEach((level, index) => {
+        if (mask && !(mask & (1 << index))) return;
+        const meter = node.bars.children[row++].children[1];
+        const db = level > 0 ? 20 * Math.log10(Math.min(level, 1)) : -Infinity;
+        meter.value = Math.max(0, (db + 60) / 60);
+        meter.setAttribute('aria-valuetext', `${db > -60 ? db.toFixed(1) : '-inf'} dBFS`);
+      });
+    }
+    function applyMeters(data) {
+      if (!active || document.hidden) return;
+      if (!Array.isArray(data?.meters) || data.meters.some(meter =>
+        typeof meter.id !== 'string' || !Array.isArray(meter.levels) ||
+        meter.levels.length > 16 || meter.levels.some(level => !Number.isFinite(level)))) {
+        throw new Error('Invalid meter data');
+      }
+      meterData = data.meters;
+      for (const control of controls) if (control.kind === 3) displayMeter(control);
+    }
+    async function pollMeters() {
+      if (!active || document.hidden || meterBusy || !controls.some(c => c.kind === 3 && c.page === page)) return;
+      meterBusy = true;
+      const epoch = meterEpoch;
+      try {
+        const data = await (await request('/api/audio/meters')).json();
+        if (epoch === meterEpoch) applyMeters(data);
+      }
+      catch (error) {
+        if (epoch !== meterEpoch || !active) return;
+        meterData = null;
+        for (const control of controls) if (control.kind === 3) displayMeter(control);
+        get('controls-status').textContent = `Meters unavailable: ${error.message || error}`;
+      } finally { meterBusy = false; }
+    }
+    function syncMeterSubscription() {
+      if (!active || !controls.some(c => c.kind === 3 && c.page === page)) {
+        meterUnsubscribe?.(); meterUnsubscribe = null;
+        return;
+      }
+      if (!meterUnsubscribe) {
+        meterUnsubscribe = api.subscribe?.('audio.meters', data => {
+          try { applyMeters(data); } catch (error) {
+            meterData = null;
+            for (const control of controls) if (control.kind === 3) displayMeter(control);
+            warn(error);
+          }
+        }) || null;
+        pollMeters();
+      }
+    }
+
     function render() {
       grid.replaceChildren();
       nodes.clear();
@@ -156,7 +254,7 @@
       get('controls-empty').hidden = controls.some(c => c.page === page);
       for (const control of controls.filter(c => c.page === page)) {
         const tile = document.createElement('div');
-        tile.className = `virtual-control virtual-${['button', 'slider', 'rotary'][control.kind]}`;
+        tile.className = `virtual-control virtual-${['button', 'slider', 'rotary', 'meter'][control.kind]}`;
         tile.dataset.id = control.id;
         tile.style.gridColumn = `${control.x + 1} / span ${control.width}`;
         tile.style.gridRow = `${control.y + 1} / span ${control.height}`;
@@ -227,6 +325,11 @@
           button.addEventListener('blur', () => release(control));
           node.button = button;
           tile.append(button);
+        } else if (control.kind === 3) {
+          const bars = document.createElement('div');
+          bars.className = 'virtual-meter-bars';
+          node.bars = bars;
+          tile.append(label, bars, output);
         } else {
           tile.append(label);
           if (control.kind === 1) {
@@ -274,6 +377,7 @@
         grid.append(tile);
         display(control);
       }
+      syncMeterSubscription();
     }
 
     function renderBindings() {
@@ -343,16 +447,21 @@
       const action = Number(get('control-action').value);
       const list = action === 0 ? (catalog.sounds || []).map(name => [name, name]) :
         [1, 2].includes(action) ? (catalog.effects || []).map(fx => [fx.id, fx.name || `${fx.type} ${fx.id}`]) :
-          action === 3 ? (catalog.things || []).map(thing => [thing.id, thing.name || thing.id]) :
+          [3, 7].includes(action) ? (catalog.things || []).filter(thing => action !== 7 || thing.outputs || thing.inputs)
+            .map(thing => [thing.id, thing.name || thing.id]) :
             action === 4 ? (catalog.scripts || []).map(script => [script.id, script.name || `Script ${script.id}`]) :
               action === 5 ? globals : (catalog.scenes || []).map(scene => [scene.id, scene.name]);
       options(get('control-target'), list, selected);
       const effect = catalog.effects?.find(fx => fx.id === get('control-target').value);
       options(get('control-param'), (effect?.param_meta || []).map(p => [p.name, p.label || p.name]), param);
       get('control-param-field').hidden = action !== 1;
+      get('control-meter-field').hidden = action !== 7;
       get('control-script-fields').hidden = action !== 4;
-      for (const option of get('control-kind').options) option.disabled = Number(option.value) !== 0 && ![1, 3, 4].includes(action);
-      if (![1, 3, 4].includes(action)) get('control-kind').value = '0';
+      for (const option of get('control-kind').options)
+        option.disabled = Number(option.value) !== 3 && (action === 7 ||
+          (Number(option.value) !== 0 && ![1, 3, 4].includes(action)));
+      if (action === 7) get('control-kind').value = '3';
+      else if (![1, 3, 4].includes(action) || Number(get('control-kind').value) === 3) get('control-kind').value = '0';
       updateInvert();
     }
     function updateInvert() {
@@ -372,9 +481,11 @@
       get('control-kind').value = String(control.kind);
       get('control-action').value = String(control.action);
       get('control-invert').checked = !!control.invert;
+      get('control-meter-channels').value = control.action === 7 ? meterChannels(control.param) : 'all';
       for (const field of ['page', 'x', 'y', 'width', 'height', 'eventKind', 'channel', 'number'])
         get(`control-${field}`).value = String((control[field] || 0) + (['page', 'x', 'y', 'channel'].includes(field) ? 1 : 0));
       updateTargets(control.target, control.param);
+      if (importing) get('control-kind').options[3].disabled = true;
       for (const field of ['action', 'target', 'param', 'eventKind', 'channel', 'number']) get(`control-${field}`).disabled = !!importing;
       get('control-delete').hidden = !control.id;
       get('control-import-note').hidden = !importing;
@@ -414,7 +525,8 @@
         control.invert = !get('control-invert-field').hidden && get('control-invert').checked;
         for (const field of ['page', 'x', 'y', 'width', 'height', 'eventKind', 'channel', 'number'])
           control[field] = Number(get(`control-${field}`).value) - (['page', 'x', 'y', 'channel'].includes(field) ? 1 : 0);
-        if (control.action !== 1) control.param = '';
+        if (control.action === 7) control.param = meterMask(get('control-meter-channels').value);
+        else if (control.action !== 1) control.param = '';
         await save(control, imported);
         dialog.close();
       } catch (error) { warn(error); }
@@ -430,6 +542,11 @@
     get('controls-dialog-close').addEventListener('click', () => dialog.close());
     get('control-action').addEventListener('change', () => updateTargets());
     get('control-kind').addEventListener('change', () => {
+      if (Number(get('control-kind').value) === 3) {
+        get('control-action').value = '7'; updateTargets();
+      } else if (Number(get('control-action').value) === 7) {
+        get('control-action').value = '3'; updateTargets();
+      }
       updateInvert();
       if (Number(get('control-action').value) === 4)
         get('control-eventKind').value = Number(get('control-kind').value) === 0 ? String(draft.eventKind || 0) : '2';
@@ -453,19 +570,32 @@
     root.addEventListener('blur', releaseAll);
     root.addEventListener('pagehide', releaseAll);
     document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
-    api.onConnectionChange?.(connected => { if (!connected) releaseAll(); });
+    api.onConnectionChange?.(connected => {
+      if (!connected) {
+        releaseAll(); meterData = null;
+        for (const control of controls) if (control.kind === 3) displayMeter(control);
+      }
+    });
     options(get('controls-page'), Array.from({ length: 8 }, (_, i) => [i, `Page ${i + 1}`]), 0);
     return {
       start() {
         active = true;
+        ++meterEpoch;
         load().catch(warn);
         if (timer === null) timer = root.setInterval(() => { if (!document.hidden) load().catch(warn); }, 700);
+        if (meterTimer === null) {
+          meterTimer = root.setInterval(() => { if (!meterUnsubscribe || !api.isConnected?.()) pollMeters(); }, 250);
+        }
+        syncMeterSubscription();
       },
       stop() {
         ++editorGeneration;
+        ++meterEpoch;
         active = false;
         releaseAll();
         root.clearInterval(timer); timer = null;
+        root.clearInterval(meterTimer); meterTimer = null;
+        meterUnsubscribe?.(); meterUnsubscribe = null; meterData = null;
         if (dialog.open) dialog.close();
       },
       releaseAll, load,

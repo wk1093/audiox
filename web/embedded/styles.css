@@ -2157,6 +2157,12 @@ details > summary:focus-visible {
   display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 6px; padding: 8px;
 }
 .virtual-control-name { overflow-wrap: anywhere; text-align: center; font-weight: 600; line-height: 1.15; }
+.virtual-meter { gap: 3px; }
+.virtual-meter-bars { display: flex; flex-direction: column; gap: 2px; width: 100%; flex: 1; min-height: 0; }
+.virtual-meter-row { display: flex; align-items: center; gap: 3px; flex: 1; min-height: 0; width: 100%; }
+.virtual-meter-row span { flex: none; font-size: .65rem; line-height: 1; }
+.virtual-meter-row meter { width: 100%; flex: 1; min-width: 0; min-height: 0; height: 100%; }
+.virtual-meter .virtual-control-value:empty { display: none; }
 .virtual-slider, .virtual-rotary {
   container-type: size; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-template-rows: auto minmax(0, 1fr) auto; justify-items: center; gap: 4px; padding: 6px;

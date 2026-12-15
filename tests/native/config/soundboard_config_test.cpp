@@ -313,6 +313,37 @@ void testVirtualControls() {
         }
         FramebufferContext fb(&app);
         fb.width = 600; fb.height = 400;
+        {
+            auto graph = std::make_unique<AudioGraphState>(audio->routingGraphPublished);
+            audio->routingGraphPublished.thingCount = 1;
+            auto &thing = audio->routingGraphPublished.things[0];
+            strcpy(thing.id, "meter_test"); thing.inputs = 0; thing.outputs = 4;
+            const std::string meter = "id=0&kind=3&action=7&page=7&x=0&y=0&width=4&height=2&eventKind=0&channel=0&number=0"
+                "&name_hex=4d65746572&target_hex=6d657465725f74657374&param_hex=";
+            request("/api/controls/save", meter + scriptHexEncode("000a"));
+            const auto meterMap = config.readMidiMapFile();
+            const auto &meterControl = meterMap.virtualControls.back();
+            assert(meterControl.kind == VirtualControlKind::Meter && !strcmp(meterControl.param, "000a"));
+            request("/api/controls/save", meter + scriptHexEncode("0010"), "400 Bad Request");
+            request("/api/controls/save", meter + scriptHexEncode("0000"), "400 Bad Request");
+            std::string error;
+            assert(!midi->virtualEvent(meterControl.id, "touch", true, 1, error, virtualControlRevision(meterControl)));
+            assert(error == "Meters are read-only.");
+            midi->cachedMidiMap = meterMap;
+            controlsUi = {}; controlsUi.visible = true; controlsUi.page = 7;
+            const auto meterRect = controlRect(&fb, meterControl, false);
+            TouchState meterTouch{};
+            meterTouch.x = meterRect.x + 4; meterTouch.y = meterRect.y + 4; meterTouch.is_pressed = true;
+            drawVirtualControls(&fb, &meterTouch);
+            assert(!controlsUi.active && midi->virtualHolds.empty());
+            bool available;
+            midi->virtualValue(meterControl, available); assert(available);
+            thing.outputs = 2;
+            midi->virtualValue(meterControl, available); assert(!available);
+            request("/api/controls/delete", "id=" + std::to_string(meterControl.id));
+            audio->routingGraphPublished = *graph;
+            fb.resetUi();
+        }
         controlsUi.visible = true;
         auto rect = controlRect(&fb, control, false);
         TouchState touchState{};

@@ -11,8 +11,8 @@ constexpr unsigned VIRTUAL_CONTROL_PAGES = 8;
 constexpr unsigned VIRTUAL_GRID_COLUMNS = 12;
 constexpr unsigned VIRTUAL_GRID_ROWS = 8;
 
-enum class VirtualControlKind : uint8_t { Button, Slider, Knob };
-enum class VirtualControlAction : uint8_t { Sound, EffectParam, EffectToggle, Volume, Script, Global, Scene };
+enum class VirtualControlKind : uint8_t { Button, Slider, Knob, Meter };
+enum class VirtualControlAction : uint8_t { Sound, EffectParam, EffectToggle, Volume, Script, Global, Scene, Meter };
 
 struct VirtualControl {
     uint32_t id{};
@@ -71,6 +71,21 @@ inline bool validVirtualText(const char *text, size_t capacity, bool required) {
     return true;
 }
 
+// Meter channel selection is "all" or a four-digit hexadecimal bit mask.
+inline bool virtualMeterMask(const char *text, uint16_t &mask) {
+    if (!strcmp(text, "all")) { mask = 0; return true; }
+    if (strlen(text) != 4) return false;
+    unsigned value = 0;
+    for (const char *p = text; *p; ++p) {
+        const char c = *p;
+        if (c >= '0' && c <= '9') value = value * 16 + c - '0';
+        else if (c >= 'a' && c <= 'f') value = value * 16 + c - 'a' + 10;
+        else return false;
+    }
+    mask = static_cast<uint16_t>(value);
+    return mask != 0;
+}
+
 inline bool validateVirtualControls(const std::vector<VirtualControl> &controls, std::string &error) {
     if (controls.size() > VIRTUAL_CONTROLS_MAX) {
         error = "At most 64 virtual controls are supported.";
@@ -78,7 +93,7 @@ inline bool validateVirtualControls(const std::vector<VirtualControl> &controls,
     }
     for (size_t i = 0; i < controls.size(); ++i) {
         const auto &c = controls[i];
-        if (!c.id || static_cast<unsigned>(c.kind) > 2 || static_cast<unsigned>(c.action) > 6 ||
+        if (!c.id || static_cast<unsigned>(c.kind) > 3 || static_cast<unsigned>(c.action) > 7 ||
             c.page >= VIRTUAL_CONTROL_PAGES || !c.width || !c.height ||
             unsigned(c.x) + c.width > VIRTUAL_GRID_COLUMNS || unsigned(c.y) + c.height > VIRTUAL_GRID_ROWS ||
             !validVirtualText(c.name, sizeof(c.name), true) ||
@@ -88,7 +103,14 @@ inline bool validateVirtualControls(const std::vector<VirtualControl> &controls,
             error = "Invalid control identity, text, action, or grid position.";
             return false;
         }
-        if (c.kind != VirtualControlKind::Button && c.action != VirtualControlAction::EffectParam &&
+        uint16_t mask;
+        if ((c.kind == VirtualControlKind::Meter) != (c.action == VirtualControlAction::Meter) ||
+            (c.kind == VirtualControlKind::Meter && !virtualMeterMask(c.param, mask))) {
+            error = "Meters require a valid channel selection and meter target.";
+            return false;
+        }
+        if (c.kind != VirtualControlKind::Button && c.kind != VirtualControlKind::Meter &&
+            c.action != VirtualControlAction::EffectParam &&
             c.action != VirtualControlAction::Volume && c.action != VirtualControlAction::Script) {
             error = "Sliders and knobs require an effect parameter, volume, or script CC action.";
             return false;

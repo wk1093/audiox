@@ -426,6 +426,7 @@ struct AudioContext {
     int setEffectEnabled(const char *thingId, uint8_t enabled);
 
     float getGraphThingChannelLevel(const char *thingId, int channelIndex) const;
+    bool copyGraphThingMeter(const char *thingId, float *levels, unsigned &channels) const;
     int toggleEffectEnabled(const char *thingId);
     int persistEffectBypass(const char *effectId);
     int setEffectMidiHook(const char *thingId, uint8_t midiHook);

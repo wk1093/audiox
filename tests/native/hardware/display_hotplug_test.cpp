@@ -345,6 +345,7 @@ ssize_t fakeRead(int fd, void *data, size_t size) {
 
 AudioContext::AudioContext(Audiox *context) : app(context) { app->audio = this; }
 AudioContext::~AudioContext() { app->audio = nullptr; }
+bool AudioContext::copyGraphThingMeter(const char *, float *, unsigned &channels) const { channels = 0; return false; }
 void AudioContext::stopHeldSfx() { ++heldStops; }
 bool MidiContext::releaseVirtualControl(uint32_t, std::string &) { return true; }
 static char lastMeterId[BT_ROUTE_ID_MAX];

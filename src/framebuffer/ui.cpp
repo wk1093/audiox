@@ -1017,7 +1017,7 @@ static void drawVirtualControls(FramebufferContext *fb, TouchState *touch) {
                 if (!pointInRect(tx, ty, rect.x, rect.y, rect.width, rect.height)) continue;
                 ui.control = control;
                 ui.selected = control.id;
-                if (!ui.editing) {
+                if (!ui.editing && control.kind != VirtualControlKind::Meter) {
                     bool available;
                     ui.startValue = midi.virtualValue(control, available);
                     const float value = control.kind == VirtualControlKind::Button ? 1.0f :
@@ -1134,6 +1134,36 @@ static void drawVirtualControls(FramebufferContext *fb, TouchState *touch) {
             fb->drawText(centered.x, centered.y, centered.text, 245, 248, 250, centered.scale);
         } else {
             fb->drawText(rect.x + 6, rect.y + 8, label, 245, 248, 250, 1);
+        }
+        if (control.kind == VirtualControlKind::Meter) {
+            float levels[16]{}; unsigned channels = 0; uint16_t mask = 0;
+            const bool valid = virtualMeterMask(control.param, mask) && fb->app->audio &&
+                fb->app->audio->copyGraphThingMeter(control.target, levels, channels) &&
+                (!mask || !(static_cast<unsigned>(mask) >> channels));
+            const int top = rect.y + 20, height = rect.height - 24;
+            if (!valid) {
+                if (height >= 8) fb->drawText(rect.x + 6, top, "Unavailable", 180, 190, 195, 1);
+            } else if (height > 0) {
+                unsigned count = 0;
+                for (unsigned ch = 0; ch < channels; ++ch) if (!mask || (mask & (1U << ch))) ++count;
+                for (unsigned ch = 0, row = 0; ch < channels; ++ch) {
+                    if (mask && !(mask & (1U << ch))) continue;
+                    const int y1 = top + int(row * height / count);
+                    const int y2 = top + int((row + 1) * height / count);
+                    const int barHeight = std::max(0, y2 - y1 - 1);
+                    const bool showChannel = y2 - y1 >= 9 && rect.width >= 60;
+                    const int left = rect.x + (showChannel ? 26 : 6);
+                    const int width = std::max(0, rect.x + rect.width - 6 - left);
+                    if (showChannel) {
+                        char channel[3]; snprintf(channel, sizeof(channel), "%u", ch + 1);
+                        fb->drawText(rect.x + 6, y1, channel, 180, 225, 220, 1);
+                    }
+                    fb->drawRect(left, y1, width, barHeight, 20, 30, 40);
+                    fb->drawRect(left, y1, int(width * audioMeterFraction(levels[ch])), barHeight, 80, 195, 170);
+                    ++row;
+                }
+            }
+            continue;
         }
         if (stateful && rect.height >= 30)
             fb->drawText(rect.x + (rect.width - (on ? 16 : 24)) / 2, rect.y + rect.height - 16, on ? "ON" : "OFF",

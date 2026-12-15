@@ -19,7 +19,7 @@ function fixture(initial) {
       this.children.push(...children);
       if (this.tagName === 'select' && !this.value && children.length) this.value = children[0].value;
     }
-    replaceChildren(...children) { this.children = []; this.append(...children); }
+    replaceChildren(...children) { this.children = []; if (this.tagName === 'select') this.value = ''; this.append(...children); }
     setAttribute(key, value) { this.attributes[key] = value; }
     addEventListener(name, listener) { (this.listeners[name] ||= []).push(listener); }
     async emit(name, data = {}) {
@@ -35,11 +35,12 @@ function fixture(initial) {
     if (!elements.has(id)) elements.set(id, new Element(/(?:kind|action|target|param|eventKind|controls-page|controls-binding)$/.test(id) ? 'select' : 'div'));
     return elements.get(id);
   };
-  for (const [id, count] of [['control-kind', 3], ['control-action', 7], ['control-eventKind', 3]])
+  for (const [id, count] of [['control-kind', 4], ['control-action', 8], ['control-eventKind', 3]])
     for (let i = 0; i < count; ++i) { const option = new Element('option'); option.value = String(i); get(id).append(option); }
   const document = { getElementById: get, createElement: tag => new Element(tag),
     addEventListener: (event, fn) => { documentListeners[event] = fn; } };
   let controls = structuredClone(initial), nextId = 10, delay = false, releaseRequest, connection;
+  let meters = [{ id: 'device', levels: [1, .1, .01, .001] }];
   const binding = { id: 0, name: 'Pedal script', target: '5', param: '', kind: 0, action: 4,
     eventKind: 1, channel: 2, number: 69, source: 'script:5:2:69' };
   const api = { onConnectionChange: fn => { connection = fn; }, request: async (path, init) => {
@@ -59,7 +60,8 @@ function fixture(initial) {
     }
     const data = path === '/api/controls' ? { controls, bindings: [binding] } :
       path === '/api/effects' ? { effects: [{ id: 'fx_1', name: 'Gain', params: { level: 1 }, param_meta: [{ name: 'level', label: 'Level' }] }] } :
-        path === '/api/routing/things' ? { things: [] } : path === '/api/scripts' ? { scripts: [{ id: 5, name: 'Pedal' }] } :
+        path === '/api/routing/things' ? { things: [{ id: 'device', name: 'Device', outputs: 4, inputs: 0 }] } :
+          path === '/api/audio/meters' ? { meters } : path === '/api/scripts' ? { scripts: [{ id: 5, name: 'Pedal' }] } :
           path === '/api/scenes' ? { scenes: [] } : {};
     return { ok: true, json: async () => structuredClone(data), text: async () => path === '/api/soundboard/order' ? 'test.wav\n' : 'saved' };
   } };
@@ -71,6 +73,7 @@ function fixture(initial) {
   const manager = window.AudioxControls.create({ api, notify: (...args) => notices.push(args) });
   return { manager, get, api: window.AudioxControls, calls, timers, notices, controls: () => controls,
     delay: () => { delay = true; }, resolve: () => releaseRequest(), connection: value => connection(value),
+    meters: value => { meters = value; },
     blur: () => windowListeners.blur(), visible: () => { document.hidden = true; documentListeners.visibilitychange(); },
     async start() { manager.start(); await tick(); },
   };
@@ -95,6 +98,67 @@ test('held buttons serialize press/release, coalesce renewals, and release on li
     assert.equal(f.calls.at(-1).fields.get('pressed'), '0');
     assert.equal([...f.timers.values()].filter(timer => timer.ms === 400).length, 0);
   }
+});
+
+test('meter editor saves arbitrary channel subsets and rejects invalid ranges', async () => {
+  const f = fixture([]); await f.start();
+  await f.get('controls-add').emit('click'); await tick();
+  f.get('control-kind').value = '3';
+  await f.get('control-kind').emit('change');
+  assert.equal(f.get('control-action').value, '7');
+  assert.equal(f.get('control-target').value, 'device');
+  f.get('control-meter-channels').value = '1,3-4';
+  await f.get('controls-editor').emit('submit');
+  const saved = f.calls.find(c => c.path.endsWith('/save'));
+  assert.equal(saved.fields.get('kind'), '3');
+  assert.equal(saved.fields.get('action'), '7');
+  assert.equal(Buffer.from(saved.fields.get('param_hex'), 'hex').toString(), '000d');
+  await f.get('controls-edit').emit('click');
+  await f.get('controls-grid').children[0].children[0].emit('click'); await tick();
+  assert.equal(f.get('control-meter-channels').value, '1,3,4');
+  f.get('control-meter-channels').value = '4-2';
+  await f.get('controls-editor').emit('submit');
+  assert.equal(f.calls.filter(c => c.path.endsWith('/save')).length, 1);
+  assert.match(f.notices.at(-1)[0], /channels/i);
+  f.manager.stop();
+});
+
+test('meters display selected live channels, clear unavailable sources and never send events', async () => {
+  const f = fixture([{ ...control, kind: 3, action: 7, target: 'device', param: '000a' }]);
+  await f.start();
+  const tile = f.get('controls-grid').children[0];
+  const poll = [...f.timers.values()].find(timer => timer.ms === 250).fn;
+  poll(); await tick();
+  assert.equal(tile.children[1].children.length, 2);
+  assert.equal(tile.children[1].children[0].children[0].textContent, '2');
+  assert.equal(tile.children[1].children[0].children[1].attributes['aria-label'], 'Gain channel 2 signal level');
+  assert.equal(tile.children[1].children[0].children[1].value, 2 / 3);
+  assert.equal(tile.children[1].children[1].children[1].attributes['aria-label'], 'Gain channel 4 signal level');
+  f.meters([{ id: 'device', levels: [1, .2] }]);
+  poll(); await tick();
+  assert.equal(tile.children[1].children.length, 0);
+  assert.equal(tile.children[2].textContent, 'Unavailable');
+  f.meters([{ id: 'device', levels: [1, .2, .3, .4] }]);
+  poll(); await tick();
+  assert.equal(tile.children[1].children.length, 2);
+  assert.equal(f.calls.filter(c => c.path.endsWith('/event')).length, 0);
+  f.manager.stop();
+  assert.equal([...f.timers.values()].some(timer => timer.ms === 250), false);
+});
+
+test('all channels follow topology changes and channel 16 can be selected', async () => {
+  const f = fixture([{ ...control, kind: 3, action: 7, target: 'device', param: 'all' }]);
+  await f.start();
+  const poll = [...f.timers.values()].find(timer => timer.ms === 250).fn;
+  f.meters([{ id: 'device', levels: Array(16).fill(.5) }]);
+  poll(); await tick();
+  assert.equal(f.get('controls-grid').children[0].children[1].children.length, 16);
+  f.controls()[0].param = '8000';
+  await f.manager.load(true);
+  const rows = f.get('controls-grid').children[0].children[1].children;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].children[0].textContent, '16');
+  f.manager.stop();
 });
 
 test('continuous controls retain their focused DOM and deliver the latest queued value', async () => {

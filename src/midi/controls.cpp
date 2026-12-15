@@ -144,6 +144,17 @@ bool MidiContext::validateVirtualTarget(const VirtualControl &c, std::string &er
         return audiox::scenes::Store().read(c.target, scene, error);
     }
     if (!app->audio) { error = "Audio engine is unavailable."; return false; }
+    if (c.action == VirtualControlAction::Meter) {
+        float levels[16]; unsigned channels; uint16_t mask;
+        if (!virtualMeterMask(c.param, mask)) { error = "Invalid meter channels."; return false; }
+        if (!app->audio->copyGraphThingMeter(c.target, levels, channels)) {
+            error = "Meter target is unavailable."; return false;
+        }
+        if (mask && (static_cast<unsigned>(mask) >> channels)) {
+            error = "Selected meter channels are unavailable."; return false;
+        }
+        return true;
+    }
     if (c.action == VirtualControlAction::Sound) {
         struct stat info{};
         const std::string path = std::string(SFX_ROOT_DIR) + "/" + c.target;
@@ -312,6 +323,7 @@ bool MidiContext::virtualEvent(uint32_t id, const std::string &owner, bool press
     const auto control = std::find_if(map->virtualControls.begin(), map->virtualControls.end(),
         [id](const auto &c) { return c.id == id; });
     if (control == map->virtualControls.end()) { error = "Virtual control not found."; return false; }
+    if (control->kind == VirtualControlKind::Meter) { error = "Meters are read-only."; return false; }
     cachedMidiMap = *map;
     scripts.syncMacros();
     if (control->kind == VirtualControlKind::Button && !pressed) return true;

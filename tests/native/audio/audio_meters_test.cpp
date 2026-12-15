@@ -40,6 +40,14 @@ int main() {
         "{\"meters\":[{\"id\":\"bt_A4C6F0A57AA7_in\",\"levels\":[0.5000,0.2500]},"
         "{\"id\":\"bt_B8841102C99C_out\",\"levels\":[1.0000,0.0000]},"
         "{\"id\":\"fx_\\\"\\\\\\u000a\",\"levels\":[0.0000]}]}\n") == 0);
+    float levels[16]; unsigned channels = 0;
+    assert(audio->copyGraphThingMeter("bt_A4C6F0A57AA7_in", levels, channels));
+    assert(channels == 2 && levels[0] == 0.5f && levels[1] == 0.25f);
+    assert(audio->copyGraphThingMeter("bt_B8841102C99C_out", levels, channels));
+    assert(channels == 2 && levels[0] == 1.0f && levels[1] == 0.0f);
+    assert(audio->copyGraphThingMeter("fx_\"\\\n", levels, channels));
+    assert(channels == 1 && levels[0] == 0.0f);
+    assert(!audio->copyGraphThingMeter("missing", levels, channels) && channels == 0);
 
     // The full supported graph and channel count must fit the HTTP response.
     graph.thingCount = AUDIO_GRAPH_MAX_THINGS;

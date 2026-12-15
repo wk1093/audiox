@@ -799,6 +799,23 @@ int AudioContext::buildRoutingGraphJson(char *out, size_t outSize) const {
     return RET_OK;
 }
 
+bool AudioContext::copyGraphThingMeter(const char *thingId, float *levels, unsigned &channels) const {
+    channels = 0;
+    if (!thingId || !levels) return false;
+    std::lock_guard<std::mutex> lock(routingGraphMutex);
+    for (uint16_t i = 0; i < routingGraphPublished.thingCount; ++i) {
+        const auto &thing = routingGraphPublished.things[i];
+        if (strcmp(thing.id, thingId)) continue;
+        channels = std::min<unsigned>(thing.outputs ? thing.outputs : thing.inputs, 16);
+        for (unsigned ch = 0; ch < channels; ++ch) {
+            const float raw = nodeChannelLevels[i][ch].load(std::memory_order_relaxed);
+            levels[ch] = std::isfinite(raw) ? std::clamp(raw, 0.0f, 1.0f) : 0.0f;
+        }
+        return channels != 0;
+    }
+    return false;
+}
+
 int AudioContext::buildMetersJson(char *out, size_t outSize) const {
     if (!out || outSize == 0) {
         return RET_ERR;

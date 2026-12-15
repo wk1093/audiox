@@ -6,7 +6,7 @@ device access. `_G`, `_VERSION`, metatables, pattern matching, module loading,
 coroutines, `io`, `os`, `debug`, and `package` are not exposed. Each function
 below is available globally unless shown under
 `math`, `string`, `table`, `sound`, `midi`, `effects`, `volume`, `meters`, `config`,
-`settings`, `system`, `bluetooth`, `script_config`, `storage`, or `ui`.
+`settings`, `system`, `bluetooth`, `script_config`, `storage`, `ui`, or `control`.
 Unless shown as complete callback scripts, examples below are handler-body
 snippets: put them inside `hook("run", function(event) ... end)` or another
 event callback, not at top level.
@@ -15,8 +15,8 @@ event callback, not at top level.
 
 | Name | Description |
 | --- | --- |
-| `event.type` | `note_on`, `note_off`, `cc`, `sound_start`, `sound_finish`, `device_connect`, `device_disconnect`, `run`, `boot`, `timer`, `config_change`, `ui`, `bluetooth_change`, `bluetooth_connect`, `bluetooth_disconnect`, `bluetooth_media_key`, or `desktop_default_change`. |
-| `event.source` | `"web"`, `"midi"`, `"audio"`, `"device"`, `"system"`, `"bluetooth"`, or `"desktop"`; all hooks use the same bounded queue. |
+| `event.type` | `note_on`, `note_off`, `cc`, `sound_start`, `sound_finish`, `device_connect`, `device_disconnect`, `run`, `boot`, `timer`, `config_change`, `ui`, `bluetooth_change`, `bluetooth_connect`, `bluetooth_disconnect`, `bluetooth_media_key`, `desktop_default_change`, `control`, or `control_refresh`. |
+| `event.source` | `"web"`, `"midi"`, `"audio"`, `"device"`, `"system"`, `"bluetooth"`, `"desktop"`, or `"control"`; all hooks use the same bounded queue. |
 | `event.channel` | Triggering MIDI channel, `0`–`15`. |
 | `event.note` | Triggering note, `0`–`127`. |
 | `event.velocity` | MIDI velocity/value, `0`–`127`; zero for audio/device hooks. |
@@ -25,7 +25,8 @@ event callback, not at top level.
 | `event.sound`, `event.device` | Sound basename or selected controller device path; `device` is the Bluetooth MAC address for Bluetooth hooks, or the stable sink name for `desktop_default_change`. Empty when inapplicable. |
 | `event.available`, `event.initial` | For `desktop_default_change`, whether a sink snapshot is available and whether it is the first available snapshot after connection or recovery. |
 | `event.desktop_session` | For `desktop_default_change`, the companion session that generated the event. |
-| `event.key` | Option/button key for `config_change` and `ui`, or media-key name for `bluetooth_media_key`; empty otherwise. |
+| `event.key` | Option/button key for `config_change`, `ui`, `control`, and `control_refresh`, or media-key name for `bluetooth_media_key`; empty otherwise. |
+| `event.control_id` | Shared layout control ID for `control` and `control_refresh`; zero otherwise. |
 | `state` | Persistent flat table for this mapping; see [events and state](/lua/events-and-state). |
 
 ## Callback registration
@@ -110,6 +111,43 @@ See [callback examples and lifetime rules](/lua/events-and-state#register-callba
 No MIDI binding is needed for these hooks. All use the existing bounded action
 queue and evaluation limits; successful HTTP requests confirm queuing, not
 callback completion.
+
+## Control surface buttons
+
+Select **Script button** in the Controls editor, choose the script, and enter a
+key of 1–23 ASCII letters, digits, underscores, or hyphens. The script must
+register `hook("control", function(event) ... end)`. That callback receives
+`event.key`, `event.control_id`, and `event.pressed` for both press and release
+on the browser or touchscreen. It does not emit MIDI or call `run`. Press and
+release use the existing bounded button lease and queue; cancellation, script
+edits, or MIDI passthrough-only mode can interrupt queued work.
+
+`hook("control_refresh", function(event) ... end)` is optional. It runs once
+when a matching button is added and approximately once per second thereafter,
+including before the normal 60-second startup interval. Refreshes are coalesced
+and deferred under load; keep callbacks short and use them for display rather
+than repeated device changes. They run even when the Controls page is hidden.
+
+`control.set(key, {label = "...", status = "...", color = "#RRGGBB",
+enabled = true})` queues a complete appearance for this script's buttons with
+that key. Each field is optional: an empty or omitted label uses the saved
+button name, status defaults to empty, color to `#234456`, and enabled to true.
+Label and status are each at most 63 UTF-8 bytes with no control characters.
+Disabled buttons cannot be pressed but remain editable. Use a refresh or other
+event to re-enable them. A call before a matching button exists has no effect.
+Appearance is runtime-only and resets on script edits/restarts; refresh
+reconstructs it. Existing MIDI-emulated script controls are unaffected.
+
+```lua callbacks
+hook("control_refresh", function(event)
+    control.set(event.key, {status = "Ready", color = "#1f704b"})
+end)
+hook("control", function(event)
+    if event.pressed then log("Pressed " .. event.key) end
+end)
+```
+
+See the [Bluetooth connect/disconnect example](./cookbook#bluetooth-connect-disconnect-button).
 
 ## Script-owned configuration and WebUI
 

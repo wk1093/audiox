@@ -314,6 +314,58 @@ void testVirtualControls() {
         FramebufferContext fb(&app);
         fb.width = 600; fb.height = 400;
         {
+            const auto original = std::make_unique<MidiMapData>(config.readMidiMapFile());
+            auto native = std::make_unique<MidiMapData>(*original);
+            auto &script = native->chords[1];
+            script.midiEnabled = false;
+            script.hookMode = true;
+            strcpy(script.script,
+                "hook('control_refresh',function(e) control.set(e.key,{label='Device',status='Ready',color='#118844'}) end); "
+                "hook('control',function(e) if e.pressed then control.set(e.key,{status='Busy',enabled=false}) "
+                "else state.released=true end end)");
+            assert(config.writeMidiMapFile(native.get()) == RET_OK);
+            const std::string button = "id=0&kind=0&action=8&page=7&x=0&y=0&width=4&height=2&eventKind=0&channel=0&number=0"
+                "&name_hex=427574746f6e&target_hex=3531&param_hex=";
+            request("/api/controls/save", button + scriptHexEncode("bad key"), "400 Bad Request");
+            request("/api/controls/save", button + scriptHexEncode("main"));
+            const auto map = config.readMidiMapFile();
+            const auto nativeButton = map.virtualControls.back();
+            assert(nativeButton.action == VirtualControlAction::ScriptButton && !strcmp(nativeButton.param, "main"));
+            assert(!midi->hasVirtualScriptControl(51));
+            testNowMs += 1000;
+            midi->pollVirtualControls(testNowMs);
+            midi->scripts.pollMacros(testNowMs);
+            const auto *style = midi->virtualButtonStyle(nativeButton);
+            assert(style && !strcmp(style->label, "Device") && !strcmp(style->status, "Ready") &&
+                   style->color == 0x118844 && style->enabled);
+            const auto json = virtualControlsJson(*midi, map);
+            assert(json.find("\"status\":\"Ready\",\"color\":\"#118844\",\"enabled\":true") != std::string::npos);
+            std::string nativeError;
+            assert(midi->virtualEvent(nativeButton.id, "touch", true, 1, nativeError, virtualControlRevision(nativeButton)));
+            assert(midi->virtualScriptReleasesPending() == 1);
+            testNowMs += 20; midi->scripts.pollMacros(testNowMs);
+            style = midi->virtualButtonStyle(nativeButton);
+            assert(style && !style->enabled && !strcmp(style->status, "Busy"));
+            controlsUi = {}; controlsUi.visible = true; controlsUi.page = 7;
+            const auto area = controlRect(&fb, nativeButton, false);
+            TouchState tap{}; tap.x = area.x + 5; tap.y = area.y + 5; tap.is_pressed = true;
+            drawVirtualControls(&fb, &tap);
+            assert(!controlsUi.active);
+            assert(midi->virtualEvent(nativeButton.id, "touch", false, 0, nativeError));
+            testNowMs += 20; midi->scripts.pollMacros(testNowMs);
+            bool released = false;
+            for (unsigned i = 0; i < midi->scripts.macroStates[1].count; ++i)
+                if (!strcmp(midi->scripts.macroStates[1].entries[i].key, "released"))
+                    released = midi->scripts.macroStates[1].entries[i].booleanValue;
+            assert(released);
+            assert(!midi->virtualEvent(nativeButton.id, "touch", true, 1, nativeError));
+            assert(nativeError == "Script button is disabled.");
+            assert(config.writeMidiMapFile(original.get()) == RET_OK);
+            midi->cachedMidiMap = *original;
+            midi->scripts.syncMacros();
+            fb.resetUi();
+        }
+        {
             auto graph = std::make_unique<AudioGraphState>(audio->routingGraphPublished);
             audio->routingGraphPublished.thingCount = 1;
             auto &thing = audio->routingGraphPublished.things[0];

@@ -1081,6 +1081,79 @@ const char *scalarKey(lua_State *lua, int index) {
     return key;
 }
 
+int controlSet(lua_State *lua) {
+    arity(lua, 2, 2);
+    if (lua_type(lua, 1) != LUA_TSTRING || lua_type(lua, 2) != LUA_TTABLE)
+        return luaL_error(lua, "control.set expects a key and appearance table");
+    size_t keyLength = 0;
+    const char *key = lua_tolstring(lua, 1, &keyLength);
+    char name[sizeof(VirtualControl::param)]{};
+    if (keyLength >= sizeof(name) || memchr(key, 0, keyLength))
+        return luaL_error(lua, "control.set: invalid button key");
+    memcpy(name, key, keyLength);
+    if (!virtualButtonKeyValid(name)) return luaL_error(lua, "control.set: invalid button key");
+    lua_pushnil(lua);
+    while (lua_next(lua, 2)) {
+        if (lua_type(lua, -2) != LUA_TSTRING)
+            return luaL_error(lua, "control.set: unknown appearance field");
+        size_t length = 0;
+        const char *field = lua_tolstring(lua, -2, &length);
+        if (memchr(field, 0, length) || (strcmp(field, "label") && strcmp(field, "status") &&
+            strcmp(field, "color") && strcmp(field, "enabled")))
+            return luaL_error(lua, "control.set: unknown appearance field");
+        lua_pop(lua, 1);
+    }
+    char label[64]{}, status[64]{};
+    const auto textField = [&](const char *field, char (&out)[64]) {
+        lua_getfield(lua, 2, field);
+        if (!lua_isnil(lua, -1)) {
+            if (lua_type(lua, -1) != LUA_TSTRING) luaL_error(lua, "control.set: text must be a string");
+            size_t length = 0;
+            const char *text = lua_tolstring(lua, -1, &length);
+            if (length >= sizeof(out) || memchr(text, 0, length))
+                luaL_error(lua, "control.set: text must be at most 63 bytes without NUL");
+            for (size_t i = 0; i < length; ++i)
+                if (static_cast<unsigned char>(text[i]) < 32 || text[i] == 127)
+                    luaL_error(lua, "control.set: text cannot contain control characters");
+            memcpy(out, text, length);
+        }
+        lua_pop(lua, 1);
+    };
+    textField("label", label);
+    textField("status", status);
+    uint32_t color = 0x234456;
+    lua_getfield(lua, 2, "color");
+    if (!lua_isnil(lua, -1)) {
+        size_t length = 0;
+        if (lua_type(lua, -1) != LUA_TSTRING) return luaL_error(lua, "control.set: color must be #RRGGBB");
+        const char *text = lua_tolstring(lua, -1, &length);
+        if (length != 7 || text[0] != '#') return luaL_error(lua, "control.set: color must be #RRGGBB");
+        color = 0;
+        for (size_t i = 1; i < length; ++i) {
+            const char c = text[i];
+            unsigned digit;
+            if (c >= '0' && c <= '9') digit = c - '0';
+            else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+            else return luaL_error(lua, "control.set: color must be #RRGGBB");
+            color = color * 16 + digit;
+        }
+    }
+    lua_pop(lua, 1);
+    lua_getfield(lua, 2, "enabled");
+    if (!lua_isnil(lua, -1) && lua_type(lua, -1) != LUA_TBOOLEAN)
+        return luaL_error(lua, "control.set: enabled must be boolean");
+    const bool enabled = lua_isnil(lua, -1) || lua_toboolean(lua, -1);
+    lua_pop(lua, 1);
+    auto *action = append(lua, ScriptKind::ControlStyle);
+    memcpy(action->target, name, keyLength + 1);
+    memcpy(action->text, label, sizeof(label));
+    memcpy(action->parameter, status, sizeof(status));
+    action->value = color;
+    action->setting.booleanValue = enabled;
+    return 0;
+}
+
 ScriptStateEntry scalar(lua_State *lua, int index, const char *key) {
     ScriptStateEntry entry{};
     snprintf(entry.key, sizeof(entry.key), "%s", key);
@@ -1404,6 +1477,8 @@ void pushEvent(lua_State *lua, const ScriptEvent &event) {
     lua_setfield(lua, -2, "available");
     lua_pushinteger(lua, event.desktopSession);
     lua_setfield(lua, -2, "desktop_session");
+    lua_pushinteger(lua, event.controlId);
+    lua_setfield(lua, -2, "control_id");
     lua_pushstring(lua, scriptEventName(event.kind));
     lua_setfield(lua, -2, "type");
     lua_pushinteger(lua, event.note);
@@ -1426,7 +1501,8 @@ void pushEvent(lua_State *lua, const ScriptEvent &event) {
     const bool system = event.kind == ScriptEventKind::Boot || event.kind == ScriptEventKind::Timer ||
                         event.kind == ScriptEventKind::DeviceActive;
     const bool web = event.fromWeb || event.kind == ScriptEventKind::Ui || event.kind == ScriptEventKind::ConfigChange;
-    lua_pushstring(lua, (event.kind == ScriptEventKind::BluetoothChange ||
+    lua_pushstring(lua, (event.kind == ScriptEventKind::Control || event.kind == ScriptEventKind::ControlRefresh) ? "control" :
+                   (event.kind == ScriptEventKind::BluetoothChange ||
                         event.kind == ScriptEventKind::BluetoothMediaKey ||
                         event.kind == ScriptEventKind::BluetoothConnect ||
                         event.kind == ScriptEventKind::BluetoothDisconnect) ? "bluetooth" :
@@ -1554,6 +1630,9 @@ int evaluate(lua_State *lua) {
     setFunction(lua, "option", uiOption);
     setFunction(lua, "button", uiButton);
     lua_setglobal(lua, "ui");
+    lua_newtable(lua);
+    setFunction(lua, "set", controlSet);
+    lua_setglobal(lua, "control");
     lua_pushcfunction(lua, tap);
     lua_setglobal(lua, "tap");
     lua_pushcfunction(lua, wait);
@@ -1774,6 +1853,8 @@ const char *scriptEventName(ScriptEventKind kind) {
     case ScriptEventKind::BluetoothConnect: return "bluetooth_connect";
     case ScriptEventKind::BluetoothDisconnect: return "bluetooth_disconnect";
     case ScriptEventKind::DesktopDefaultChange: return "desktop_default_change";
+    case ScriptEventKind::Control: return "control";
+    case ScriptEventKind::ControlRefresh: return "control_refresh";
     }
     return "unknown";
 }

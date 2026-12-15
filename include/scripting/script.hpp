@@ -43,9 +43,9 @@ struct ScriptActivity {
 enum class ScriptEventKind : uint8_t {
     NoteOn, NoteOff, ControlChange, SoundStart, SoundFinish, DeviceConnect, DeviceDisconnect, Run,
     Boot, Timer, ConfigChange, Ui, BluetoothChange, BluetoothMediaKey, DeviceActive,
-    BluetoothConnect, BluetoothDisconnect, DesktopDefaultChange
+    BluetoothConnect, BluetoothDisconnect, DesktopDefaultChange, Control, ControlRefresh
 };
-inline constexpr unsigned SCRIPT_EVENT_COUNT = 18;
+inline constexpr unsigned SCRIPT_EVENT_COUNT = 20;
 inline constexpr uint32_t SCRIPT_EVENTS_MASK = (1U << SCRIPT_EVENT_COUNT) - 1;
 inline constexpr uint16_t SCRIPT_LEGACY_EVENTS_MASK = 127;
 const char *scriptEventName(ScriptEventKind kind);
@@ -54,7 +54,7 @@ enum class ScriptKind { Tap, Wait, Light, Press, Release, Type, Log, SoundPlay, 
                             EffectEnable, EffectToggle, EffectSet, VolumeSet, VolumeAdjust, ConfigWrite,
                             StorageWrite, StorageRemove, ScriptConfigSet, SystemRestart, BluetoothScan,
                             BluetoothPair, BluetoothConnect, BluetoothDisconnect, BluetoothUnpair, BluetoothMediaKey,
-                            BluetoothAutoConnect, SettingsSet, DesktopRoute, DesktopDefaultSet };
+                            BluetoothAutoConnect, SettingsSet, DesktopRoute, DesktopDefaultSet, ControlStyle };
 
 enum class ScriptValueKind { Boolean, Number, String };
 
@@ -142,6 +142,7 @@ struct ScriptEvent {
     bool initial{false};
     uint32_t desktopSession{0};
     bool virtualMomentary{false};
+    uint32_t controlId{0};
 };
 
 // Evaluate text once into an isolated, bounded plan. No actions are executed.

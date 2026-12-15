@@ -861,10 +861,11 @@ end)
       <div class="controls-fields">
         <label>Name <input id="control-name" maxlength="63" required></label>
         <label>Kind <select id="control-kind"><option value="0">Button</option><option value="1">Slider</option><option value="2">Knob</option><option value="3">Meter</option></select></label>
-        <label>Action <select id="control-action"><option value="0">Sound</option><option value="1">Effect parameter</option><option value="2">Effect toggle</option><option value="3">Volume</option><option value="4">Script</option><option value="5">Global action</option><option value="6">Scene</option><option value="7">Meter</option></select></label>
+        <label>Action <select id="control-action"><option value="0">Sound</option><option value="1">Effect parameter</option><option value="2">Effect toggle</option><option value="3">Volume</option><option value="4">Script (MIDI emulation / Run)</option><option value="5">Global action</option><option value="6">Scene</option><option value="7">Meter</option><option value="8">Script button</option></select></label>
         <label>Target <select id="control-target" required></select></label>
         <label id="control-param-field">Parameter <select id="control-param"></select></label>
         <label id="control-meter-field" hidden>Channels <input id="control-meter-channels" placeholder="all or 1,3-4" maxlength="64"><span class="small">All, or channel numbers and ranges (1-16).</span></label>
+        <label id="control-button-key-field" hidden>Script button key <input id="control-button-key" maxlength="23" placeholder="main"><span class="small">Match the key used by the script (letters, digits, _ or -).</span></label>
         <label>Page (1–8) <input id="control-page" type="number" min="1" max="8" required></label>
         <label>Column (1–12) <input id="control-x" type="number" min="1" max="12" required></label>
         <label>Row (1–8) <input id="control-y" type="number" min="1" max="8" required></label>

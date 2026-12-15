@@ -1017,7 +1017,8 @@ static void drawVirtualControls(FramebufferContext *fb, TouchState *touch) {
                 if (!pointInRect(tx, ty, rect.x, rect.y, rect.width, rect.height)) continue;
                 ui.control = control;
                 ui.selected = control.id;
-                if (!ui.editing && control.kind != VirtualControlKind::Meter) {
+                const auto *style = midi.virtualButtonStyle(control);
+                if (!ui.editing && control.kind != VirtualControlKind::Meter && (!style || style->enabled)) {
                     bool available;
                     ui.startValue = midi.virtualValue(control, available);
                     const float value = control.kind == VirtualControlKind::Button ? 1.0f :
@@ -1116,10 +1117,17 @@ static void drawVirtualControls(FramebufferContext *fb, TouchState *touch) {
             (control.action == VirtualControlAction::EffectToggle ||
              (control.action == VirtualControlAction::Global && strstr(control.target, "_toggle")));
         const bool on = stateful && available && ((value >= 0.5f) != (control.invertState != 0));
+        const auto *style = ui.editing ? nullptr : midi.virtualButtonStyle(control);
+        const bool styled = style && available;
+        const uint8_t red = styled ? (style->color >> 16) & 255 : 0;
+        const uint8_t green = styled ? (style->color >> 8) & 255 : 0;
+        const uint8_t blue = styled ? style->color & 255 : 0;
+        const bool darkText = styled && (unsigned(red) * 299 + unsigned(green) * 587 + unsigned(blue) * 114) >= 150000;
         const int light = midi.virtualLight(control);
         uint8_t lr, lg, lb;
         virtualLightColor(light, lr, lg, lb);
-        if (on) fb->drawRect(rect.x, rect.y, rect.width, rect.height, 30, 105, 70);
+        if (styled) fb->drawRect(rect.x, rect.y, rect.width, rect.height, red, green, blue);
+        else if (on) fb->drawRect(rect.x, rect.y, rect.width, rect.height, 30, 105, 70);
         else if (stateful) fb->drawRect(rect.x, rect.y, rect.width, rect.height, 50, 52, 60);
         else if (light > 0) fb->drawRect(rect.x, rect.y, rect.width, rect.height, lr * 2 / 5, lg * 2 / 5, lb * 2 / 5);
         else fb->drawRect(rect.x, rect.y, rect.width, rect.height, selected ? 65 : 35, available ? 78 : 40, 88);
@@ -1130,8 +1138,10 @@ static void drawVirtualControls(FramebufferContext *fb, TouchState *touch) {
         const int textWidth = std::max(1, rect.width - 12 - (compactKnob ? rect.height : 0));
         char label[64]; trimLabelToWidth(control.name, label, sizeof(label), std::max(1, textWidth / 8));
         if (control.kind == VirtualControlKind::Button) {
-            const auto centered = controlButtonLabel(control.name, rect, stateful);
-            fb->drawText(centered.x, centered.y, centered.text, 245, 248, 250, centered.scale);
+            const auto centered = controlButtonLabel(styled && style->label[0] ? style->label : control.name,
+                                                     rect, stateful || (styled && style->status[0]));
+            fb->drawText(centered.x, centered.y, centered.text, darkText ? 15 : 245,
+                         darkText ? 15 : 248, darkText ? 15 : 250, centered.scale);
         } else {
             fb->drawText(rect.x + 6, rect.y + 8, label, 245, 248, 250, 1);
         }
@@ -1168,6 +1178,13 @@ static void drawVirtualControls(FramebufferContext *fb, TouchState *touch) {
         if (stateful && rect.height >= 30)
             fb->drawText(rect.x + (rect.width - (on ? 16 : 24)) / 2, rect.y + rect.height - 16, on ? "ON" : "OFF",
                          on ? 120 : 150, on ? 240 : 155, 170, 1);
+        if (styled && style->status[0] && rect.height >= 30) {
+            char status[64];
+            trimLabelToWidth(style->status, status, sizeof(status), std::max(1, (rect.width - 12) / 8));
+            fb->drawText(rect.x + std::max(6, (rect.width - int(strlen(status)) * 8) / 2),
+                         rect.y + rect.height - 16, status, darkText ? 15 : 245,
+                         darkText ? 15 : 248, darkText ? 15 : 250, 1);
+        }
         if (control.kind != VirtualControlKind::Button && rect.height >= 30) {
             const auto range = midi.virtualRange(control);
             char readout[64];

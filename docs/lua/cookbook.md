@@ -160,6 +160,23 @@ To inspect diagnostics, use `system.logs("stderr", 20)` inside a callback.
 `system.restart()` requests a whole-device reboot: avoid unconditional boot
 reboots, which would create a restart loop.
 
+## Bluetooth connect/disconnect button
+
+Copy <a :href="withBase('/scripts/bluetooth-control-button.lua')">the Bluetooth control-button script</a>
+into a new script and save it with device-management permission. Under the
+saved script's options, choose a **paired** Bluetooth device. On **Controls**,
+choose **Add control**, select the **Script button** action and this script,
+enter a key such as `main`, and save. No MIDI binding is needed.
+
+The button shows the selected device's connection status on both screens.
+Press it to connect or disconnect that device. Connecting and disconnecting
+are asynchronous: the button is temporarily disabled while a request is
+pending, and it updates from the actual Bluetooth snapshot. If a request
+doesn't complete, the button becomes available again after approximately five
+seconds once the device is no longer connecting; check script and Bluetooth
+logs for errors. Refresh runs about once per second, including during startup.
+The live demo does not execute Lua; use an AudioX device to try the script.
+
 ## Switch the desktop default for a Bluetooth device
 
 Copy <a :href="withBase('/scripts/bluetooth-default-sink.lua')">the Bluetooth default-sink script</a>

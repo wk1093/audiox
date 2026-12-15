@@ -428,6 +428,25 @@ int main() {
         callbackSuccess("hook('boot',function(e) assert(e.type=='boot' and e.source=='system') end)", event, 256);
         event.kind = ScriptEventKind::Timer;
         callbackSuccess("hook('timer',function(e) assert(e.type=='timer' and e.source=='system') end)", event, 512);
+        event.kind = ScriptEventKind::Control;
+        event.controlId = 42; event.pressed = true; strcpy(event.key, "main");
+        callbackSuccess("hook('control',function(e) assert(e.source=='control' and e.key=='main' "
+                        "and e.control_id==42 and e.pressed); "
+                        "control.set(e.key,{label='Headphones',status='Ready',color='#12aBef',enabled=false}) end)",
+                        event, 1U << 18);
+        assert(plan.count == 1 && plan.actions[0].kind == ScriptKind::ControlStyle);
+        assert(!strcmp(plan.actions[0].target, "main") && !strcmp(plan.actions[0].text, "Headphones"));
+        assert(!strcmp(plan.actions[0].parameter, "Ready") && plan.actions[0].value == 0x12abef &&
+               !plan.actions[0].setting.booleanValue);
+        event.kind = ScriptEventKind::ControlRefresh; event.pressed = false;
+        callbackSuccess("hook('control_refresh',function(e) assert(e.type=='control_refresh' and not e.pressed); "
+                        "control.set(e.key,{}) end)", event, 1U << 19);
+        assert(plan.actions[0].value == 0x234456 && plan.actions[0].setting.booleanValue);
+        evaluationFailure("control.set('bad key',{})", "invalid button key");
+        evaluationFailure("control.set('main',{color='#bad'})", "#RRGGBB");
+        evaluationFailure("control.set('main',{enabled=1})", "boolean");
+        evaluationFailure("control.set('main',{label='bad\\ntext'})", "control characters");
+        evaluationFailure("control.set('main',{unknown=true})", "unknown appearance field");
         event.kind = ScriptEventKind::BluetoothChange;
         callbackSuccess("hook('bluetooth_change',function(e) assert(e.source=='bluetooth') end)", event, 4096);
         event.kind = ScriptEventKind::BluetoothConnect;

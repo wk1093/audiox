@@ -12,7 +12,7 @@ constexpr unsigned VIRTUAL_GRID_COLUMNS = 12;
 constexpr unsigned VIRTUAL_GRID_ROWS = 8;
 
 enum class VirtualControlKind : uint8_t { Button, Slider, Knob, Meter };
-enum class VirtualControlAction : uint8_t { Sound, EffectParam, EffectToggle, Volume, Script, Global, Scene, Meter };
+enum class VirtualControlAction : uint8_t { Sound, EffectParam, EffectToggle, Volume, Script, Global, Scene, Meter, ScriptButton };
 
 struct VirtualControl {
     uint32_t id{};
@@ -40,6 +40,25 @@ struct VirtualControlRange {
         return std::string(text) + unit;
     }
 };
+
+struct VirtualButtonStyle {
+    uint32_t revision{};
+    char label[64]{};
+    char status[64]{};
+    uint32_t color{0x234456};
+    bool enabled{true};
+};
+
+inline bool virtualButtonKeyValid(const char *text) {
+    const size_t size = strnlen(text, sizeof(VirtualControl::param));
+    if (!size || size >= sizeof(VirtualControl::param)) return false;
+    for (size_t i = 0; i < size; ++i) {
+        const char c = text[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
+    }
+    return true;
+}
 
 // Simple emulated LED palette: velocity 0 is off; 1-127 cycle through 12 hues.
 inline void virtualLightColor(int velocity, uint8_t &r, uint8_t &g, uint8_t &b) {
@@ -93,7 +112,7 @@ inline bool validateVirtualControls(const std::vector<VirtualControl> &controls,
     }
     for (size_t i = 0; i < controls.size(); ++i) {
         const auto &c = controls[i];
-        if (!c.id || static_cast<unsigned>(c.kind) > 3 || static_cast<unsigned>(c.action) > 7 ||
+        if (!c.id || static_cast<unsigned>(c.kind) > 3 || static_cast<unsigned>(c.action) > 8 ||
             c.page >= VIRTUAL_CONTROL_PAGES || !c.width || !c.height ||
             unsigned(c.x) + c.width > VIRTUAL_GRID_COLUMNS || unsigned(c.y) + c.height > VIRTUAL_GRID_ROWS ||
             !validVirtualText(c.name, sizeof(c.name), true) ||
@@ -107,6 +126,11 @@ inline bool validateVirtualControls(const std::vector<VirtualControl> &controls,
         if ((c.kind == VirtualControlKind::Meter) != (c.action == VirtualControlAction::Meter) ||
             (c.kind == VirtualControlKind::Meter && !virtualMeterMask(c.param, mask))) {
             error = "Meters require a valid channel selection and meter target.";
+            return false;
+        }
+        if (c.action == VirtualControlAction::ScriptButton &&
+            (c.kind != VirtualControlKind::Button || !virtualButtonKeyValid(c.param))) {
+            error = "Script buttons require a button kind and a valid key.";
             return false;
         }
         if (c.kind != VirtualControlKind::Button && c.kind != VirtualControlKind::Meter &&

@@ -67,6 +67,9 @@ struct MidiContext {
     };
     std::vector<VirtualHold> virtualHolds;
     std::unordered_map<uint32_t, float> virtualValues;
+    std::unordered_map<uint32_t, VirtualButtonStyle> virtualButtonStyles;
+    struct VirtualButtonRefresh { uint32_t revision; uint64_t nextMs; };
+    std::unordered_map<uint32_t, VirtualButtonRefresh> virtualButtonRefreshes;
 
     bool validateVirtualTarget(const VirtualControl &control, std::string &error) const;
     bool virtualEvent(uint32_t id, const std::string &owner, bool pressed, float value, std::string &error,
@@ -78,6 +81,7 @@ struct MidiContext {
     VirtualControlRange virtualRange(const VirtualControl &control) const;
     // Emulated LED velocity for script buttons (0 = off), or -1 when the control has no light.
     int virtualLight(const VirtualControl &control) const;
+    const VirtualButtonStyle *virtualButtonStyle(const VirtualControl &control) const;
     bool hasVirtualScriptControl(uint32_t scriptId) const;
     bool dispatchVirtualControl(const VirtualControl &control, float value, bool released,
                                 std::string &error);

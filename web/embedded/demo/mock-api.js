@@ -709,6 +709,10 @@
       const script = S.scripts.find(s => String(s.id) === c.target);
       return !!script && !!(script.event_mask & (c.eventKind === 2 ? 4 : c.eventKind === 1 ? 3 : 128));
     }
+    if (c.action === 8) {
+      const script = S.scripts.find(s => String(s.id) === c.target);
+      return !!script && !!(script.event_mask & (1 << 18));
+    }
     if (c.action === 5) return ['stop_all', 'sampler_toggle', 'passthrough_toggle', 'sustain_toggle'].includes(c.target);
     return c.action === 6 && S.scenes.some(s => s.id === c.target);
   }
@@ -780,7 +784,8 @@
   }
   on('GET', '/api/controls', () => {
     expireControls();
-    return reply({ controls: S.controls.map(c => ({ ...c, ...controlRange(c), revision: controlRevision(c), value: controlValue(c), light: controlLight(c), available: controlTarget(c) })),
+    return reply({ controls: S.controls.map(c => ({ ...c, ...controlRange(c), revision: controlRevision(c), value: controlValue(c), light: controlLight(c), available: controlTarget(c),
+      ...(c.action === 8 ? { appearance: { label: '', status: 'Scripts do not run in demo', color: '#454b57', enabled: false } } : {}) })),
       bindings: controlBindings().map(({ remove, ...c }) => c) });
   });
   function saveControl(body, importing) {
@@ -801,11 +806,12 @@
       other.width > 0 && other.height > 0 && other.x + other.width <= 12 && other.y + other.height <= 8 &&
       !candidate.some(b => b.id !== other.id && b.page === other.page && other.x < b.x + b.width &&
         b.x < other.x + other.width && other.y < b.y + b.height && b.y < other.y + other.height);
-    if (candidate.length > 64 || ![0, 1, 2, 3].includes(c.kind) || ![0, 1, 2, 3, 4, 5, 6, 7].includes(c.action) ||
+    if (candidate.length > 64 || ![0, 1, 2, 3].includes(c.kind) || ![0, 1, 2, 3, 4, 5, 6, 7, 8].includes(c.action) ||
         ![c.page, c.x, c.y, c.width, c.height, c.eventKind, c.channel, c.number].every(Number.isInteger) ||
         c.eventKind < 0 || c.eventKind > 2 || c.channel < 0 || c.channel > 15 || c.number < 0 || c.number > 127 ||
         !c.name || new TextEncoder().encode(c.name).length > 63 || /[\x00-\x1f\x7f]/.test(c.name) ||
         !candidate.every(fits) || ((c.kind === 3) !== (c.action === 7)) ||
+        (c.action === 8 && (c.kind !== 0 || !/^[A-Za-z0-9_-]{1,23}$/.test(c.param))) ||
         (c.kind !== 0 && c.kind !== 3 && ![1, 3, 4].includes(c.action))) return fail('Invalid control or overlapping layout.');
     if (!controlTarget(c)) return fail('Control target or script event hook is unavailable.');
     releaseControl(c.id);
@@ -828,6 +834,7 @@
     const c = S.controls.find(c => c.id === id);
     if (!c) return fail('Control not found.', 404);
     if (c.kind === 3) return fail('Meters are read-only.', 409);
+    if (c.action === 8) return fail('Scripts do not run in the live demo.', 409);
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(f.owner || '') || !['0', '1'].includes(f.pressed) ||
         !Number.isFinite(value) || value < 0 || value > 1) return fail('Invalid control event.');
     const hold = controlHolds.get(id);
@@ -1149,7 +1156,7 @@
       config_write_allowed: f.config_write_ack === '1', script: source,
       event_mask: (/hook\(\s*"run"/.test(source) ? 128 : 0) | (/hook\(\s*"note_on"/.test(source) ? 1 : 0)
         | (/hook\(\s*"sound_/.test(source) ? 48 : 0) | (/hook\(\s*"(boot|ui)"/.test(source) ? 2048 : 0)
-        | (activityHook ? 16384 : 0),
+        | (activityHook ? 16384 : 0) | (/hook\s*\(\s*['"]control['"]/.test(source) ? (1 << 18) : 0),
     };
     const existing = f.id ? findScript(f.id) : null;
     if (existing) Object.assign(existing, fields);

@@ -4971,7 +4971,7 @@ static int handleVirtualControls(HttpServer *server, int cfd, const char *method
         } else {
             uint32_t action;
             char target[320]{}, param[48]{};
-            if (!number("id", id, UINT32_MAX) || !number("action", action, 7) ||
+            if (!number("id", id, UINT32_MAX) || !number("action", action, 8) ||
                 field("target_hex", target, sizeof(target)) != 1 ||
                 field("param_hex", param, sizeof(param)) != 1 ||
                 !scriptHexDecode(target, control.target, sizeof(control.target)) ||

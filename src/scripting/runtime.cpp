@@ -29,6 +29,9 @@ ScriptContext::~ScriptContext() {
 void ScriptContext::stopMacros() {
   releaseMacroMidi();
   usb.cancelChords();
+  for (unsigned i = 0; i < macroQueueCount; ++i)
+    if (macroQueue[i].event.kind == ScriptEventKind::ControlRefresh)
+      midi.virtualButtonRefreshes.erase(macroQueue[i].event.controlId);
   activeMacro = -1;
   macroQueueCount = 0;
   macroWaitingTap = false;
@@ -50,6 +53,8 @@ void ScriptContext::syncMacros() {
                  midi.cachedMidiMap.chords, scriptMacroEqual))
     return;
   stopMacros();
+  midi.virtualButtonStyles.clear();
+  midi.virtualButtonRefreshes.clear();
   scriptBluetoothConnectedCount = 0;
   scriptBluetoothQueueBlocked = false;
   for (auto &activity : deviceActivity) activity = {};
@@ -110,7 +115,8 @@ bool ScriptContext::queueMacroEvent(unsigned index, ScriptEvent event) {
   }
   unsigned reserved = midi.virtualScriptReleasesPending();
   if (event.virtualMomentary && event.pressed) {
-    const auto releaseKind = event.kind == ScriptEventKind::ControlChange ? ScriptEventKind::ControlChange : ScriptEventKind::NoteOff;
+    const auto releaseKind = event.kind == ScriptEventKind::Control ? ScriptEventKind::Control :
+        event.kind == ScriptEventKind::ControlChange ? ScriptEventKind::ControlChange : ScriptEventKind::NoteOff;
     if (macroEventMasks[index] & (1U << unsigned(releaseKind))) ++reserved;
   }
   if (!(event.virtualMomentary && !event.pressed) && macroQueueCount + reserved >= SCRIPTS_MAX) {
@@ -408,6 +414,17 @@ void ScriptContext::pollMacros(uint64_t now) {
     --macroQueueCount;
     memmove(macroQueue, macroQueue + 1,
             macroQueueCount * sizeof(macroQueue[0]));
+    if (trigger.event.kind == ScriptEventKind::ControlRefresh) {
+      const auto script = std::to_string(compiledMacros[activeMacro].id);
+      const auto &controls = midi.cachedMidiMap.virtualControls;
+      if (std::none_of(controls.begin(), controls.end(), [&](const auto &control) {
+            return control.id == trigger.event.controlId && control.action == VirtualControlAction::ScriptButton &&
+                script == control.target && !strcmp(trigger.event.key, control.param);
+          })) {
+        activeMacro = -1;
+        return;
+      }
+    }
     nextMacroEvalMs = now + 10;
     const auto &macro = compiledMacros[activeMacro];
     macroPlan = {};
@@ -603,6 +620,19 @@ void ScriptContext::pollMacros(uint64_t now) {
     } else if (action.kind == ScriptKind::Light) {
       macroLight[activeMacro] = action.value;
       midi.refreshLightingFromState();
+    } else if (action.kind == ScriptKind::ControlStyle) {
+      const auto script = std::to_string(compiledMacros[activeMacro].id);
+      for (const auto &control : midi.cachedMidiMap.virtualControls) {
+        if (control.action != VirtualControlAction::ScriptButton ||
+            script != control.target || strcmp(control.param, action.target)) continue;
+        VirtualButtonStyle style{};
+        style.revision = virtualControlRevision(control);
+        snprintf(style.label, sizeof(style.label), "%s", action.text);
+        snprintf(style.status, sizeof(style.status), "%s", action.parameter);
+        style.color = action.value;
+        style.enabled = action.setting.booleanValue;
+        midi.virtualButtonStyles[control.id] = style;
+      }
     } else if (action.kind == ScriptKind::Log) {
       printf("[SCRIPT] [LUA] ch=%u note=%u %s\n",
              compiledMacros[activeMacro].channel,

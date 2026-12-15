@@ -35,7 +35,7 @@ function fixture(initial) {
     if (!elements.has(id)) elements.set(id, new Element(/(?:kind|action|target|param|eventKind|controls-page|controls-binding)$/.test(id) ? 'select' : 'div'));
     return elements.get(id);
   };
-  for (const [id, count] of [['control-kind', 4], ['control-action', 8], ['control-eventKind', 3]])
+  for (const [id, count] of [['control-kind', 4], ['control-action', 9], ['control-eventKind', 3]])
     for (let i = 0; i < count; ++i) { const option = new Element('option'); option.value = String(i); get(id).append(option); }
   const document = { getElementById: get, createElement: tag => new Element(tag),
     addEventListener: (event, fn) => { documentListeners[event] = fn; } };
@@ -98,6 +98,41 @@ test('held buttons serialize press/release, coalesce renewals, and release on li
     assert.equal(f.calls.at(-1).fields.get('pressed'), '0');
     assert.equal([...f.timers.values()].filter(timer => timer.ms === 400).length, 0);
   }
+});
+
+test('native script button editor stores the script key separately from MIDI emulation', async () => {
+  const f = fixture([]); await f.start();
+  await f.get('controls-add').emit('click'); await tick();
+  f.get('control-action').value = '8'; await f.get('control-action').emit('change');
+  assert.equal(f.get('control-target').value, '5');
+  assert.equal(f.get('control-script-fields').hidden, true);
+  f.get('control-button-key').value = 'bluetooth';
+  await f.get('controls-editor').emit('submit');
+  const saved = f.calls.find(c => c.path.endsWith('/save'));
+  assert.equal(saved.fields.get('action'), '8');
+  assert.equal(Buffer.from(saved.fields.get('param_hex'), 'hex').toString(), 'bluetooth');
+  f.manager.stop();
+});
+
+test('native script appearance updates without replacing a held button and disabled releases it', async () => {
+  const f = fixture([{ ...control, action: 8, target: '5', param: 'main',
+    appearance: { label: 'Headphones', status: 'Disconnected', color: '#334455', enabled: true } }]);
+  await f.start();
+  const tile = f.get('controls-grid').children[0], button = tile.children[0];
+  assert.equal(button.children[0].textContent, 'Headphones');
+  assert.equal(button.children[1].textContent, 'Disconnected');
+  assert.equal(button.style.backgroundColor, '#334455');
+  await button.emit('pointerdown'); await tick();
+  f.controls()[0].appearance = { label: 'Headphones', status: 'Connecting', color: '#ffeebb', enabled: false };
+  await f.manager.load(true); await tick();
+  assert.equal(f.get('controls-grid').children[0], tile);
+  assert.equal(button.disabled, true);
+  assert.equal(button.children[1].textContent, 'Connecting');
+  assert.equal(button.style.color, '#111');
+  assert.deepEqual(f.calls.filter(c => c.path.endsWith('/event')).map(c => c.fields.get('pressed')), ['1', '0']);
+  await button.emit('pointerdown'); await tick();
+  assert.equal(f.calls.filter(c => c.path.endsWith('/event')).length, 2);
+  f.manager.stop();
 });
 
 test('meter editor saves arbitrary channel subsets and rejects invalid ranges', async () => {

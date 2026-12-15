@@ -60,13 +60,14 @@ connection hooks do not require a binding.
 | Field | Meaning |
 | --- | --- |
 | `event.type` | MIDI/sound/controller events, `run`, `boot`, `timer`, `config_change`, `ui`, Bluetooth events, or `desktop_default_change`; see the [API](./api#startup-and-utility-hooks). |
-| `event.source` | `"web"` for Run/options/buttons, `"midi"` for MIDI, `"audio"` for sounds, `"device"` for the MIDI controller, `"system"` for boot/timer, `"bluetooth"` for Bluetooth events, or `"desktop"` for desktop defaults. |
+| `event.source` | `"web"` for Run/options/buttons, `"midi"` for MIDI, `"audio"` for sounds, `"device"` for the MIDI controller, `"system"` for boot/timer, `"bluetooth"` for Bluetooth events, `"desktop"` for desktop defaults, or `"control"` for control-surface buttons. |
 | `event.channel` | MIDI source channel, `0`–`15`. |
 | `event.note` | MIDI note number, `0`–`127`. |
 | `event.velocity` | MIDI velocity/value, `0`–`127`; zero for audio/device hooks, `127` for Web Run. |
 | `event.pressed` | True for note/media-key press, sound start, controller connect and Web Run; false for note/media-key release, CC, sound finish and disconnect. |
 | `event.cc`, `event.value` | CC controller number and value, `0`–`127`; `value` mirrors MIDI velocity except for `config_change` (typed option value) and `ui` (nil). |
-| `event.key` | Changed option, pressed custom button key, or Bluetooth media-key name; empty for other events. |
+| `event.key` | Changed option, custom or control-surface button key, or Bluetooth media-key name; empty for other events. |
+| `event.control_id` | Shared layout control ID for control-surface events; zero otherwise. |
 | `event.sound` | Sound basename for audio hooks; empty otherwise. |
 | `event.device` | Selected controller device path, Bluetooth device MAC address, or desktop default sink name, depending on the hook; empty otherwise. |
 | `event.available`, `event.initial` | For desktop default changes, snapshot availability and first/recovered snapshot. |
@@ -81,6 +82,9 @@ zero-velocity note-on) and CC subscriptions match the configured channel and
 Note field; for CC that field is the controller number. Separate scripts may
 share a binding only if their MIDI event subscriptions do not overlap.
 Sound and connection hooks do not require a MIDI binding.
+
+Control-surface `control` and `control_refresh` callbacks are a separate
+connection from MIDI emulation. See [control surface buttons](./api#control-surface-buttons).
 
 Sound events are per voice, including overlapping playback and clips that start
 and finish in one audio block. Finish also fires on explicit stop or voice

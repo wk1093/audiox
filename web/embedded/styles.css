@@ -2194,6 +2194,9 @@ details > summary:focus-visible {
 }
 .virtual-control-button[aria-pressed="true"] { background: #287c83; }
 .virtual-control-toggle { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
+.virtual-script-button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
+.virtual-script-status { font-size: .75rem; line-height: 1.1; font-weight: 600; overflow-wrap: anywhere; }
+.virtual-script-status[hidden] { display: none; }
 .virtual-control-button[data-light="on"] {
   background: color-mix(in srgb, var(--light) 40%, #1a1d24); border-color: var(--light);
   box-shadow: inset 0 0 0 2px var(--light), 0 0 14px color-mix(in srgb, var(--light) 55%, transparent);

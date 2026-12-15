@@ -120,10 +120,15 @@ void removeVirtualBinding(MidiMapData &map, const VirtualBinding &binding) {
 
 bool MidiContext::validateVirtualTarget(const VirtualControl &c, std::string &error) const {
     if (!app || !app->config) { error = "Configuration is unavailable."; return false; }
-    if (c.action == VirtualControlAction::Script) {
+    if (c.action == VirtualControlAction::Script || c.action == VirtualControlAction::ScriptButton) {
         const uint32_t id = scriptId(c.target);
         for (unsigned i = 0; i < scripts.compiledMacroCount; ++i)
             if (scripts.compiledMacros[i].id == id && scripts.macroValid[i]) {
+                if (c.action == VirtualControlAction::ScriptButton) {
+                    if (scripts.macroEventMasks[i] & (1U << unsigned(ScriptEventKind::Control))) return true;
+                    error = "The script does not declare a control hook.";
+                    return false;
+                }
                 const unsigned mask = c.eventKind == 2 || c.kind != VirtualControlKind::Button ? 4
                     : c.eventKind == 1 ? 3 : 128;
                 if (scripts.macroEventMasks[i] & mask) return true;
@@ -183,6 +188,19 @@ bool MidiContext::dispatchVirtualControl(const VirtualControl &c, float value, b
         if (app->audio && app->audio->setEffectParamNormalized(c.target, c.param, released ? 0 : value) == RET_OK) return true;
     } else if (c.action == VirtualControlAction::Volume) {
         if (app->audio) { app->audio->setThingGain(c.target, value * 2); return true; }
+    } else if (c.action == VirtualControlAction::ScriptButton) {
+        const auto id = scriptId(c.target);
+        for (unsigned i = 0; i < scripts.compiledMacroCount; ++i) if (scripts.compiledMacros[i].id == id) {
+            ScriptEvent event{};
+            event.kind = ScriptEventKind::Control;
+            event.pressed = !released;
+            event.fromWeb = true;
+            event.virtualMomentary = true;
+            event.controlId = c.id;
+            snprintf(event.key, sizeof(event.key), "%s", c.param);
+            if (!scripts.queueMacroEvent(i, event)) { error = "Cannot queue script button event."; return false; }
+            return true;
+        }
     } else if (c.action == VirtualControlAction::Script) {
         const auto id = scriptId(c.target);
         for (unsigned i = 0; i < scripts.compiledMacroCount; ++i) if (scripts.compiledMacros[i].id == id) {
@@ -252,7 +270,7 @@ bool MidiContext::releaseVirtualControl(uint32_t id, std::string &error) {
         [id](const auto &hold) { return hold.control.id == id; });
     if (found == virtualHolds.end()) return true;
     const auto hold = *found;
-    if (hold.control.action == VirtualControlAction::Script && passthroughOnly) {
+    if ((hold.control.action == VirtualControlAction::Script || hold.control.action == VirtualControlAction::ScriptButton) && passthroughOnly) {
         printf("[CONTROLS] [WARN] Script control released after passthrough stopped scripts\n");
         virtualHolds.erase(found);
         return true;
@@ -266,7 +284,7 @@ bool MidiContext::releaseVirtualControl(uint32_t id, std::string &error) {
             needsRelease = false;
         }
     }
-    if (hold.control.action == VirtualControlAction::Script &&
+    if ((hold.control.action == VirtualControlAction::Script || hold.control.action == VirtualControlAction::ScriptButton) &&
         std::none_of(scripts.compiledMacros, scripts.compiledMacros + scripts.compiledMacroCount,
             [&](const auto &script) { return script.id == scriptId(hold.control.target); })) {
         printf("[CONTROLS] [WARN] Released control after its script was removed\n");
@@ -283,9 +301,12 @@ unsigned MidiContext::virtualScriptReleasesPending() const {
     unsigned count = 0;
     for (const auto &hold : virtualHolds) {
         const auto &c = hold.control;
-        if (c.action != VirtualControlAction::Script || c.kind != VirtualControlKind::Button || !c.eventKind) continue;
+        if (c.kind != VirtualControlKind::Button ||
+            (c.action != VirtualControlAction::ScriptButton &&
+             (c.action != VirtualControlAction::Script || !c.eventKind))) continue;
         const auto id = scriptId(c.target);
-        const auto kind = c.eventKind == 2 ? ScriptEventKind::ControlChange : ScriptEventKind::NoteOff;
+        const auto kind = c.action == VirtualControlAction::ScriptButton ? ScriptEventKind::Control :
+            c.eventKind == 2 ? ScriptEventKind::ControlChange : ScriptEventKind::NoteOff;
         for (unsigned i = 0; i < scripts.compiledMacroCount; ++i)
             if (scripts.compiledMacros[i].id == id && (scripts.macroEventMasks[i] & (1U << unsigned(kind)))) ++count;
     }
@@ -328,6 +349,10 @@ bool MidiContext::virtualEvent(uint32_t id, const std::string &owner, bool press
     scripts.syncMacros();
     if (control->kind == VirtualControlKind::Button && !pressed) return true;
     if (!validateVirtualTarget(*control, error)) return false;
+    if (control->action == VirtualControlAction::ScriptButton) {
+        const auto *style = virtualButtonStyle(*control);
+        if (style && !style->enabled) { error = "Script button is disabled."; return false; }
+    }
     const bool soundHeld = control->action == VirtualControlAction::Sound && !samplerModeActive &&
         midiSoundMode(*map, control->target) == SOUNDBOARD_MODE_HOLD;
     if (soundHeld && (holdActive || std::any_of(virtualHolds.begin(), virtualHolds.end(),
@@ -364,6 +389,50 @@ void MidiContext::pollVirtualControls(uint64_t now) {
             [&](const auto &control) { return control.id == it->first; })) it = virtualValues.erase(it);
         else ++it;
     }
+    for (auto it = virtualButtonStyles.begin(); it != virtualButtonStyles.end();) {
+        const auto current = std::find_if(cachedMidiMap.virtualControls.begin(), cachedMidiMap.virtualControls.end(),
+            [&](const auto &control) { return control.id == it->first && control.action == VirtualControlAction::ScriptButton &&
+                virtualControlRevision(control) == it->second.revision; });
+        if (current == cachedMidiMap.virtualControls.end()) it = virtualButtonStyles.erase(it);
+        else ++it;
+    }
+    for (auto it = virtualButtonRefreshes.begin(); it != virtualButtonRefreshes.end();) {
+        const auto current = std::find_if(cachedMidiMap.virtualControls.begin(), cachedMidiMap.virtualControls.end(),
+            [&](const auto &control) { return control.id == it->first && control.action == VirtualControlAction::ScriptButton &&
+                virtualControlRevision(control) == it->second.revision; });
+        if (current == cachedMidiMap.virtualControls.end()) it = virtualButtonRefreshes.erase(it);
+        else ++it;
+    }
+    if (passthroughOnly) return;
+    for (const auto &control : cachedMidiMap.virtualControls) {
+        if (control.action != VirtualControlAction::ScriptButton) continue;
+        const auto refresh = virtualButtonRefreshes.find(control.id);
+        if (refresh != virtualButtonRefreshes.end() && now < refresh->second.nextMs) continue;
+        const auto id = scriptId(control.target);
+        for (unsigned i = 0; i < scripts.compiledMacroCount; ++i) {
+            if (scripts.compiledMacros[i].id != id || !scripts.macroValid[i]) continue;
+            if (!(scripts.macroEventMasks[i] & (1U << unsigned(ScriptEventKind::ControlRefresh)))) {
+                virtualButtonRefreshes[control.id] = {virtualControlRevision(control), UINT64_MAX};
+                break;
+            }
+            bool pending = false;
+            for (unsigned j = 0; j < scripts.macroQueueCount; ++j)
+                if (scripts.macroQueue[j].event.kind == ScriptEventKind::ControlRefresh &&
+                    scripts.macroQueue[j].event.controlId == control.id &&
+                    scripts.macroQueue[j].index == i && !strcmp(scripts.macroQueue[j].event.key, control.param))
+                    pending = true;
+            if (pending) break;
+            if (scripts.macroQueueCount + virtualScriptReleasesPending() >= SCRIPTS_MAX / 2) break;
+            ScriptEvent event{};
+            event.kind = ScriptEventKind::ControlRefresh;
+            event.pressed = false;
+            event.controlId = control.id;
+            event.fromWeb = true;
+            snprintf(event.key, sizeof(event.key), "%s", control.param);
+            if (scripts.queueMacroEvent(i, event)) virtualButtonRefreshes[control.id] = {virtualControlRevision(control), now + 1000};
+            break;
+        }
+    }
 }
 
 float MidiContext::virtualValue(const VirtualControl &c, bool &available) const {
@@ -383,6 +452,7 @@ float MidiContext::virtualValue(const VirtualControl &c, bool &available) const 
     }
     std::string error;
     available = validateVirtualTarget(c, error);
+    if (c.action == VirtualControlAction::ScriptButton && passthroughOnly) available = false;
     if (!available) return 0;
     if (c.action == VirtualControlAction::Volume) {
         return available ? std::clamp(app->audio->getThingGain(c.target) / 2, 0.0f, 1.0f) : 0;
@@ -437,6 +507,13 @@ int MidiContext::virtualLight(const VirtualControl &c) const {
     return -1;
 }
 
+const VirtualButtonStyle *MidiContext::virtualButtonStyle(const VirtualControl &c) const {
+    if (c.action != VirtualControlAction::ScriptButton) return nullptr;
+    const auto found = virtualButtonStyles.find(c.id);
+    return found != virtualButtonStyles.end() && found->second.revision == virtualControlRevision(c)
+        ? &found->second : nullptr;
+}
+
 std::string virtualControlsJson(MidiContext &midi, const MidiMapData &map) {
     midi.scripts.syncVirtualLights();
     std::string json = "{\"controls\":[";
@@ -451,7 +528,14 @@ std::string virtualControlsJson(MidiContext &midi, const MidiMapData &map) {
             ",\"value\":" + std::to_string(value) + ",\"light\":" + std::to_string(midi.virtualLight(control)) +
             ",\"min\":" + std::to_string(range.min) + ",\"max\":" + std::to_string(range.max) +
             ",\"unit\":\"" + audiox::json::escape(range.unit) + "\"" +
-            ",\"available\":" + (available ? "true" : "false") + "}";
+            ",\"available\":" + (available ? "true" : "false");
+        if (const auto *style = midi.virtualButtonStyle(control)) {
+            char color[8]; snprintf(color, sizeof(color), "#%06x", style->color);
+            json += ",\"appearance\":{\"label\":\"" + audiox::json::escape(style->label) +
+                "\",\"status\":\"" + audiox::json::escape(style->status) + "\",\"color\":\"" + color +
+                "\",\"enabled\":" + (style->enabled ? "true" : "false") + "}";
+        }
+        json += "}";
     }
     json += "],\"bindings\":[";
     first = true;

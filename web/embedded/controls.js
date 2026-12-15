@@ -114,7 +114,7 @@
       gestures.clear();
     }
     function press(control) {
-      if (held.has(control.id)) return;
+      if (held.has(control.id) || !control.available || control.appearance?.enabled === false) return;
       if (isStateful(control) && control.available) {
         control.value = control.value >= 0.5 ? 0 : 1;
         display(control);
@@ -140,6 +140,24 @@
       const node = nodes.get(control.id);
       if (!node) return;
       if (control.kind === 3) { displayMeter(control); return; }
+      if (control.action === 8 && node.button && node.label) {
+        const appearance = control.appearance;
+        if (appearance?.enabled === false) release(control);
+        node.button.disabled = !control.available || appearance?.enabled === false;
+        node.label.textContent = appearance?.label || control.name;
+        node.status.textContent = appearance?.status || '';
+        node.status.hidden = !appearance?.status;
+        if (appearance?.color && /^#[0-9a-f]{6}$/i.test(appearance.color)) {
+          const color = parseInt(appearance.color.slice(1), 16);
+          const brightness = ((color >> 16) * 299 + ((color >> 8) & 255) * 587 + (color & 255) * 114) / 1000;
+          node.button.style.backgroundColor = appearance.color;
+          node.button.style.color = brightness >= 150 ? '#111' : '#fff';
+        } else {
+          node.button.style.backgroundColor = '';
+          node.button.style.color = '';
+        }
+        return;
+      }
       showLight(control);
       const value = clamp(control.value || 0);
       if (node.state) {
@@ -302,6 +320,13 @@
           button.disabled = !control.available;
           button.setAttribute('aria-pressed', 'false');
           button.append(label);
+          if (control.action === 8) {
+            const status = document.createElement('span');
+            status.className = 'virtual-script-status';
+            button.classList.add('virtual-script-button');
+            button.append(status);
+            node.label = label; node.status = status;
+          }
           if (isStateful(control)) {
             const state = document.createElement('span');
             state.className = 'virtual-control-state';
@@ -400,7 +425,7 @@
       loading = true;
       try {
         const data = await (await request('/api/controls')).json();
-        const next = JSON.stringify(data.controls.map(({ value, light, ...layout }) => layout));
+        const next = JSON.stringify(data.controls.map(({ value, light, appearance, ...layout }) => layout));
         bindings = data.bindings;
         const nextBindings = JSON.stringify(bindings);
         if (nextBindings !== bindingRevision) { bindingRevision = nextBindings; renderBindings(); }
@@ -410,7 +435,11 @@
         } else {
           for (const current of data.controls) {
             const control = controls.find(c => c.id === current.id);
-            if (control) { control.light = current.light; showLight(control); }
+            if (control) {
+              control.light = current.light; control.appearance = current.appearance;
+              if (control.action === 8) display(control);
+              else showLight(control);
+            }
             if (control && !held.has(control.id) && !gestures.has(control.id) && !queues.get(control.id)?.running) {
               control.value = current.value;
               display(control);
@@ -449,13 +478,14 @@
         [1, 2].includes(action) ? (catalog.effects || []).map(fx => [fx.id, fx.name || `${fx.type} ${fx.id}`]) :
           [3, 7].includes(action) ? (catalog.things || []).filter(thing => action !== 7 || thing.outputs || thing.inputs)
             .map(thing => [thing.id, thing.name || thing.id]) :
-            action === 4 ? (catalog.scripts || []).map(script => [script.id, script.name || `Script ${script.id}`]) :
+            [4, 8].includes(action) ? (catalog.scripts || []).map(script => [script.id, script.name || `Script ${script.id}`]) :
               action === 5 ? globals : (catalog.scenes || []).map(scene => [scene.id, scene.name]);
       options(get('control-target'), list, selected);
       const effect = catalog.effects?.find(fx => fx.id === get('control-target').value);
       options(get('control-param'), (effect?.param_meta || []).map(p => [p.name, p.label || p.name]), param);
       get('control-param-field').hidden = action !== 1;
       get('control-meter-field').hidden = action !== 7;
+      get('control-button-key-field').hidden = action !== 8;
       get('control-script-fields').hidden = action !== 4;
       for (const option of get('control-kind').options)
         option.disabled = Number(option.value) !== 3 && (action === 7 ||
@@ -482,6 +512,7 @@
       get('control-action').value = String(control.action);
       get('control-invert').checked = !!control.invert;
       get('control-meter-channels').value = control.action === 7 ? meterChannels(control.param) : 'all';
+      get('control-button-key').value = control.action === 8 ? control.param : 'main';
       for (const field of ['page', 'x', 'y', 'width', 'height', 'eventKind', 'channel', 'number'])
         get(`control-${field}`).value = String((control[field] || 0) + (['page', 'x', 'y', 'channel'].includes(field) ? 1 : 0));
       updateTargets(control.target, control.param);
@@ -525,7 +556,11 @@
         control.invert = !get('control-invert-field').hidden && get('control-invert').checked;
         for (const field of ['page', 'x', 'y', 'width', 'height', 'eventKind', 'channel', 'number'])
           control[field] = Number(get(`control-${field}`).value) - (['page', 'x', 'y', 'channel'].includes(field) ? 1 : 0);
-        if (control.action === 7) control.param = meterMask(get('control-meter-channels').value);
+        if (control.action === 8) {
+          control.param = get('control-button-key').value;
+          if (!/^[A-Za-z0-9_-]{1,23}$/.test(control.param))
+            throw new Error('Script button key must contain 1-23 letters, digits, underscores or hyphens.');
+        } else if (control.action === 7) control.param = meterMask(get('control-meter-channels').value);
         else if (control.action !== 1) control.param = '';
         await save(control, imported);
         dialog.close();

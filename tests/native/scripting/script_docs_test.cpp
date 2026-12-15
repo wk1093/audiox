@@ -104,6 +104,39 @@ int main() {
     }
     assert(blocks > 0 && callbackExamples >= 13);
     {
+        std::ifstream input("docs/public/scripts/bluetooth-control-button.lua");
+        assert(input);
+        const std::string source((std::istreambuf_iterator<char>(input)), {});
+        char error[256]{};
+        uint32_t mask = 0;
+        ScriptUi controls{};
+        assert(scriptValidate(source.c_str(), error, sizeof(error)));
+        assert(scriptInspectHooks(source.c_str(), mask, error, sizeof(error)));
+        assert((mask & (1U << unsigned(ScriptEventKind::Control))) &&
+               (mask & (1U << unsigned(ScriptEventKind::ControlRefresh))));
+        assert(scriptInspectUi(source.c_str(), controls, error, sizeof(error)));
+        assert(controls.count == 1 && controls.controls[0].kind == ScriptUiKind::BluetoothDevice);
+        ScriptState state{};
+        ScriptPlan plan{};
+        ScriptEvent event{};
+        event.kind = ScriptEventKind::ControlRefresh;
+        strcpy(event.key, "main");
+        assert(scriptEvaluate(source.c_str(), event, state, plan, error, sizeof(error),
+                              nullptr, true, true, mask, 1));
+        assert(plan.count == 1 && plan.actions[0].kind == ScriptKind::ControlStyle);
+        assert(!strcmp(plan.actions[0].parameter, "Select a device"));
+        lua_State *lua = luaL_newstate();
+        assert(lua);
+        luaL_requiref(lua, "_G", luaopen_base, 1);
+        lua_pop(lua, 1);
+        if (luaL_dofile(lua, "tests/native/scripting/bluetooth_control_test.lua") != LUA_OK) {
+            std::cerr << "Bluetooth control scenarios: " << lua_tostring(lua, -1) << '\n';
+            lua_close(lua);
+            return 1;
+        }
+        lua_close(lua);
+    }
+    {
         std::ifstream input("docs/public/scripts/bluetooth-default-sink.lua");
         assert(input);
         const std::string source((std::istreambuf_iterator<char>(input)), {});

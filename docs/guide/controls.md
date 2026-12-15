@@ -64,7 +64,7 @@ Enable **Invert ON/OFF indicator** in the control editor when the button's
 label describes the opposite state, for example a bypass toggle labeled
 "Mute". This changes only the indicator, not what the button does.
 
-Script buttons emulate the LED of a MIDI pad. They show the script's idle or
+Script (MIDI emulation / Run) buttons emulate the LED of a MIDI pad. They show the script's idle or
 pressed velocity, the value set by `light()` while the script runs, and any
 Note On, Note Off, or CC message the script sends with `midi.*`. Note and CC
 buttons use their own channel and number. Run buttons use the script's MIDI
@@ -75,6 +75,14 @@ message or light change takes priority. A light set with `midi.note_on` stays
 on after the script ends until the script sends a Note Off or another value. Scripts that have a
 virtual control can use `light()` and `midi.*` without a connected controller.
 If a controller is connected, it receives the messages too.
+
+For a script-controlled appearance instead, choose **Script button** as the
+action, select a script, and enter its button key. This is separate from the
+**Script (MIDI emulation / Run)** action: it sends control press/release events,
+not MIDI or Run events. The script can set the label, status, color, and enabled
+state on both screens. Buttons sharing a script and key share their appearance.
+See the [Lua API](../lua/api#control-surface-buttons) and the
+[Bluetooth button example](../lua/cookbook#bluetooth-connect-disconnect-button).
 
 Sliders adjust horizontally; rotary knobs adjust with a vertical drag or the
 arrow keys. Home/End select the minimum/maximum. Sliders show a filled track
@@ -91,7 +99,8 @@ Button labels are centered and automatically grow with the button size, while
 small buttons keep the standard font. Long labels shrink or truncate to fit;
 toggle buttons leave space below the label for their centered ON/OFF indicator.
 
-Direct script buttons use the script's `run` hook. Copied note mappings send
+Script (MIDI emulation / Run) buttons configured for Run use the script's
+`run` hook. Copied note mappings send
 `note_on`/`note_off` to that script alone, retaining its original channel and
 number. Script sliders and knobs send `cc` events. The matching hook must exist.
 As with other WebUI script actions, MIDI passthrough-only mode pauses scripts.

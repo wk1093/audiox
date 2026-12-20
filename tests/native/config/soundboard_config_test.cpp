@@ -80,6 +80,12 @@ extern "C" int __wrap_open(const char *path, int flags, ...) {
     return __real_open(path, flags);
 }
 
+extern "C" int __real___open_2(const char *, int);
+extern "C" int __wrap___open_2(const char *path, int flags) {
+    if (fakeUsbMidi && strcmp(path, "/dev/snd/midiC7D0") == 0) return dup(fakeUsbFd);
+    return __real___open_2(path, flags);
+}
+
 extern "C" ssize_t write(int fd, const void *buffer, size_t count) {
     if (fd == limitedWriteFd && count > limitedWriteSize) count = limitedWriteSize;
     return syscall(SYS_write, fd, buffer, count);

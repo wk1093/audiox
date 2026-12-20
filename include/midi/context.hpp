@@ -13,6 +13,7 @@ struct MidiInput {
     char id[512]{};
     char name[128]{};
     bool keyboard{false};
+    bool host{false};
     uint8_t runningStatus{0};
     uint8_t dataBuf[2]{};
     int dataHave{0};
@@ -20,6 +21,8 @@ struct MidiInput {
     MidiStream stream;
     bool toggleDown[16][128]{};
     bool sustain[16]{};
+    uint8_t hostNotes[16][128]{};
+    uint8_t hostSustain[16]{};
 };
 
 struct MidiContext {

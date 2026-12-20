@@ -42,7 +42,7 @@ void MidiUsbOutput::cancelChords() {
     releaseMs = 0;
 }
 
-static bool usbHostConfigured() {
+bool usbHostConfigured() {
     FILE *file = fopen("/sys/class/udc/" AUDIOX_USB_GADGET_UDC "/state", "r");
     if (!file) {
         if (errno != ENOENT) printf("[MIDI] [WARN] Cannot read USB host state: %s\n", strerror(errno));
@@ -135,11 +135,12 @@ void MidiUsbOutput::closeDevices() {
     closeMidiDevice(true);
 }
 
-void MidiUsbOutput::forward(const uint8_t *bytes, size_t count, bool mapped, bool forcePass) {
+void MidiUsbOutput::forward(const uint8_t *bytes, size_t count, bool mapped, bool forcePass,
+                            bool trackNotePolicy) {
     if (!mode || midiFd < 0 || !count) return;
     bool pass = forcePass || mode == 2 || !mapped;
     unsigned kind = bytes[0] & 0xf0, channel = bytes[0] & 15;
-    if (count == 3 && (kind == 0x80 || kind == 0x90)) {
+    if (trackNotePolicy && count == 3 && (kind == 0x80 || kind == 0x90)) {
         bool on = kind == 0x90 && bytes[2] != 0;
         auto &policy = notePolicy[channel][bytes[1]];
         if (!on && policy && !forcePass) pass = policy == 2;

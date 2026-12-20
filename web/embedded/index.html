@@ -426,7 +426,7 @@ end)
       <div class="midi-layout">
         <section class="card stack">
           <h2>MIDI Devices</h2>
-          <p class="small">Normal uses soundboard, actions, and channel-based keyboard controls. Synth / Keyboard sends every channel to the selected sampler or active instrument without triggering soundboard controls. Assignments are saved per device connection/USB port.</p>
+          <p class="small">Normal uses soundboard, actions, and channel-based keyboard controls. Synth / Keyboard sends every channel to the selected sampler or active instrument without triggering soundboard controls. USB computer appears when USB MIDI is enabled and connected; its mode is saved independently. Other assignments are saved per device connection/USB port.</p>
           <button id="btn-midi-devices-refresh">Refresh Devices</button>
           <div id="midi-devices" class="stack" aria-live="polite"></div>
         </section>
@@ -465,7 +465,7 @@ end)
             </div>
           </div>
           <button id="btn-passthrough-only" aria-pressed="false">Enable Passthrough Only</button>
-          <p class="small">Temporary: clears lights and pauses scripts and MIDI controls. All messages on every channel go to the USB host except this toggle. Enable USB MIDI in Config and restart first. Toggle again to restore controls.</p>
+          <p class="small">Temporary: clears lights and pauses scripts and Normal-mode MIDI controls. Controller messages on every channel go to the USB host except this toggle; computer input is not echoed. Synth / Keyboard devices keep playing locally. Enable USB MIDI in Config and restart first. Toggle again to restore controls.</p>
         </section>
 
         <section class="card stack">
@@ -570,7 +570,7 @@ end)
               <option value="1">Enabled</option>
             </select>
           </div>
-          <p class="small">Save stages settings. To apply USB changes, Save Config, then use System &gt; Restart Device (recommended). MIDI passthrough sends controller input to the host only. Unmapped excludes messages assigned to AudioX controls.</p>
+          <p class="small">Save stages settings. To apply USB changes, Save Config, then use System &gt; Restart Device (recommended). MIDI passthrough sends controller input to the host; Unmapped excludes messages assigned to AudioX controls. Host input mode is set on the MIDI page.</p>
           <p id="usb-reload-warning" class="small"><strong>Warning:</strong> Reload Config is unreliable and may cause instability or leave the system unresponsive until rebooted. It disconnects USB audio, MIDI, keyboard, and networking. Rebooting after saving USB changes is recommended instead.</p>
           <div class="actions-3">
             <button id="btn-load">Load Config</button>

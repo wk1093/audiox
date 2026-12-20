@@ -6,6 +6,7 @@
 #include "../audio/soundfont_fixture.hpp"
 
 #include <cassert>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -32,6 +33,8 @@ static uint64_t testNowMs = 0;
 static unsigned midiPathChecks = 0;
 static bool midiPathPresent = true;
 static constexpr const char *testMidiPath = "/audiox-test-midi-device";
+static bool fakeUsbMidi = false, fakeUsbConnected = false;
+static int fakeUsbFd = -1;
 static int limitedWriteFd = -1;
 static size_t limitedWriteSize = SIZE_MAX;
 static unsigned failFsyncAt = 0, fsyncCalls = 0;
@@ -43,8 +46,38 @@ extern "C" int fsync(int fd) {
 
 extern "C" DIR *__real_opendir(const char *);
 extern "C" DIR *__wrap_opendir(const char *path) {
-    if (strcmp(path, "/dev/snd") == 0) { errno = ENOENT; return nullptr; }
+    if (strcmp(path, "/dev/snd") == 0) {
+        if (fakeUsbMidi) return __real_opendir("test-midi-nodes");
+        errno = ENOENT;
+        return nullptr;
+    }
     return __real_opendir(path);
+}
+
+extern "C" FILE *__real_fopen(const char *, const char *);
+extern "C" FILE *__wrap_fopen(const char *path, const char *mode) {
+    const char *content = nullptr;
+    if (fakeUsbMidi && strcmp(path, "/sys/class/sound/card7/id") == 0) content = "AudioXMIDI\n";
+    if (fakeUsbMidi && strncmp(path, "/sys/class/udc/", 15) == 0)
+        content = fakeUsbConnected ? "configured\n" : "not attached\n";
+    if (!content) return __real_fopen(path, mode);
+    FILE *file = tmpfile();
+    assert(file && fputs(content, file) >= 0);
+    rewind(file);
+    return file;
+}
+
+extern "C" int __real_open(const char *, int, ...);
+extern "C" int __wrap_open(const char *path, int flags, ...) {
+    if (fakeUsbMidi && strcmp(path, "/dev/snd/midiC7D0") == 0) return dup(fakeUsbFd);
+    if (flags & O_CREAT) {
+        va_list args;
+        va_start(args, flags);
+        const mode_t mode = va_arg(args, int);
+        va_end(args);
+        return __real_open(path, flags, mode);
+    }
+    return __real_open(path, flags);
 }
 
 extern "C" ssize_t write(int fd, const void *buffer, size_t count) {
@@ -67,6 +100,7 @@ extern "C" int clock_gettime(clockid_t clock, struct timespec *ts) noexcept {
 }
 
 extern "C" int access(const char *path, int mode) noexcept {
+    if (fakeUsbMidi && strcmp(path, "/dev/snd/midiC7D0") == 0) return 0;
     if (testClockEnabled && strcmp(path, testMidiPath) == 0) {
         ++midiPathChecks;
         if (midiPathPresent) return 0;
@@ -684,6 +718,51 @@ void testMultipleMidiInputs() {
     assert(deviceRequest("POST", "id_hex=746573743a6b6579626f617264&mode=invalid").find("400 Bad Request") != std::string::npos);
     assert(deviceRequest("POST", "id_hex=6d697373696e67&mode=keyboard").find("409 Conflict") != std::string::npos);
     assert(deviceRequest("POST", "id_hex=746573743a6b6579626f617264&mode=keyboard").find("200 OK") != std::string::npos);
+    {
+        int usb[2];
+        assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, usb) == 0);
+        midi->scripts.usb.midiFd = usb[0];
+        midi->scripts.usb.nextProbeMs = UINT64_MAX;
+        midi->cachedMidiMap.actionMappings[1] = {120, MIDI_ACTION_PASSTHROUGH_TOGGLE, 9};
+        midi->cachedMidiMap.actionMappingCount = 2;
+        const uint8_t messages[] = {0x89, 42, 0, 0x99, 42, 100, 42, 0, 120, 100, 120, 0,
+                                    0xb9, 51, 64, 0xe9, 0, 64, 0xf8, 0xf0, 0x7d, 1, 0xf7};
+        const uint8_t expected[] = {0x89, 42, 0, 0x99, 42, 100, 0x99, 42, 0, 0x99, 120, 100, 0x99, 120, 0,
+                                    0xb9, 51, 64, 0xe9, 0, 64, 0xf8, 0xf0, 0x7d, 1, 0xf7};
+        struct TestMode { uint8_t mode; bool passthroughOnly; };
+        for (const TestMode test : {TestMode{0, false}, TestMode{1, false},
+                                    TestMode{2, false}, TestMode{1, true}}) {
+            midi->passthroughMode = midi->scripts.usb.mode = test.mode;
+            midi->passthroughOnly = test.passthroughOnly;
+            midi->scripts.usb.notePolicy[9][42] = 1;
+            const auto localBefore = audio->midiQueueWrite.load();
+            assert(write(keyboard[1], messages, sizeof(messages)) == sizeof(messages));
+            midi->pollInput(midi->inputs[1], testNowMs);
+            assert(audio->midiQueueWrite.load() > localBefore);
+            uint8_t forwarded[sizeof(expected)]{};
+            const ssize_t count = read(usb[1], forwarded, sizeof(forwarded));
+            if (!test.mode) assert(count == -1 && errno == EAGAIN);
+            else {
+                assert(count == sizeof(expected));
+                assert(memcmp(forwarded, expected, sizeof(expected)) == 0);
+            }
+            assert(midi->passthroughOnly == test.passthroughOnly);
+            if (test.mode && !test.passthroughOnly) {
+                midi->cachedMidiMap.actionMappingCount = 0;
+                const uint8_t release[] = {0x89, 42, 0};
+                assert(write(normal[1], release, sizeof(release)) == sizeof(release));
+                midi->pollInput(midi->inputs[0], testNowMs);
+                assert(read(usb[1], forwarded, sizeof(forwarded)) == -1 && errno == EAGAIN);
+                midi->cachedMidiMap.actionMappingCount = 2;
+            }
+        }
+        midi->passthroughOnly = false;
+        midi->passthroughMode = 0;
+        midi->scripts.usb.closeMidiDevice(false);
+        midi->scripts.usb.mode = 0;
+        close(usb[1]);
+        midi->cachedMidiMap = *map;
+    }
     audio->midiQueueRead.store(audio->midiQueueWrite.load());
     auto feed = [&](int socket, std::initializer_list<uint8_t> bytes) {
         assert(write(socket, bytes.begin(), bytes.size()) == static_cast<ssize_t>(bytes.size()));
@@ -742,6 +821,93 @@ void testMultipleMidiInputs() {
     midi->disconnect();
     close(normal[1]);
     close(keyboard[1]);
+    {
+        int host[2];
+        assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, host) == 0);
+        assert(mkdir("test-midi-nodes", 0700) == 0);
+        touch("test-midi-nodes/midiC7D0");
+        fakeUsbFd = host[0];
+        fakeUsbMidi = fakeUsbConnected = true;
+        midi->passthroughMode = midi->scripts.usb.mode = 2;
+        midi->scripts.usb.nextProbeMs = 0;
+        midi->nextProbeMs = 0;
+        midi->nextUsbConfigMs = midi->nextMidiMapReloadMs = UINT64_MAX;
+        midi->poll();
+        assert(midi->connected && midi->fd < 0 && midi->inputs.size() == 1);
+        assert(midi->inputs[0].host && strcmp(midi->inputs[0].id, AUDIOX_MIDI_HOST_ID) == 0);
+        assert(deviceRequest("GET", "").find("\"name\":\"USB computer\"") != std::string::npos);
+        const auto stops = audio->pendingSfxStopAll.load();
+        const uint8_t action[] = {0x90, 42, 100, 0x80, 42, 0};
+        assert(write(host[1], action, sizeof(action)) == sizeof(action));
+        midi->pollInput(midi->inputs[0], testNowMs);
+        assert(audio->pendingSfxStopAll.load() == stops + 1);
+        uint8_t received[32];
+        assert(read(host[1], received, sizeof(received)) == -1 && errno == EAGAIN);
+
+        midi->setActiveInstrument(synth);
+        midi->cachedMidiMap.samplerKeyboardEnabled = 1;
+        midi->cachedMidiMap.samplerKeyboardChannel = 9;
+        audio->midiQueueRead.store(audio->midiQueueWrite.load());
+        const uint8_t normalPlay[] = {0x99, 55, 100, 0xb9, 64, 127};
+        assert(write(host[1], normalPlay, sizeof(normalPlay)) == sizeof(normalPlay));
+        midi->pollInput(midi->inputs[0], testNowMs);
+        assert(audio->midiQueueWrite.load() - audio->midiQueueRead.load() == 2 && midi->sustainActive);
+        const auto normalRelease = audio->midiQueueWrite.load();
+        assert(deviceRequest("POST", "id_hex=617564696f783a7573622d686f7374&mode=keyboard")
+               .find("200 OK") != std::string::npos);
+        assert(audio->midiQueueWrite.load() - normalRelease == 2 && !midi->sustainActive);
+        *saved = config.readMidiMapFile();
+        assert(std::any_of(saved->deviceModes.begin(), saved->deviceModes.end(), [](const MidiDeviceMode &mode) {
+            return strcmp(mode.id, AUDIOX_MIDI_HOST_ID) == 0 && mode.keyboard;
+        }));
+        audio->midiQueueRead.store(audio->midiQueueWrite.load());
+        const uint8_t play[] = {0x99, 42, 100, 0xb9, 64, 127};
+        assert(write(host[1], play, sizeof(play)) == sizeof(play));
+        midi->pollInput(midi->inputs[0], testNowMs);
+        assert(audio->pendingSfxStopAll.load() == stops + 1);
+        assert(audio->midiQueueWrite.load() - audio->midiQueueRead.load() == 2);
+        assert(read(host[1], received, sizeof(received)) == -1 && errno == EAGAIN);
+
+        const auto beforeRelease = audio->midiQueueWrite.load();
+        assert(deviceRequest("POST", "id_hex=617564696f783a7573622d686f7374&mode=normal")
+               .find("200 OK") != std::string::npos);
+        assert(audio->midiQueueWrite.load() - beforeRelease == 2);
+        midi->passthroughOnly = true;
+        assert(write(host[1], action, sizeof(action)) == sizeof(action));
+        midi->pollInput(midi->inputs[0], testNowMs);
+        assert(audio->pendingSfxStopAll.load() == stops + 1);
+        assert(read(host[1], received, sizeof(received)) == -1 && errno == EAGAIN);
+        midi->passthroughOnly = false;
+        assert(midi->setDeviceMode(AUDIOX_MIDI_HOST_ID, true) == RET_OK);
+        assert(write(host[1], play, sizeof(play)) == sizeof(play));
+        midi->pollInput(midi->inputs[0], testNowMs);
+        const auto beforeDisconnect = audio->midiQueueWrite.load();
+        fakeUsbConnected = false;
+        midi->nextProbeMs = 0;
+        midi->scripts.usb.nextProbeMs = 0;
+        midi->poll();
+        assert(audio->midiQueueWrite.load() - beforeDisconnect == 2);
+        assert(!midi->connected && midi->inputs.empty());
+        fakeUsbConnected = true;
+        midi->passthroughMode = 0;
+        midi->nextProbeMs = 0;
+        midi->poll();
+        assert(midi->inputs.empty());
+        midi->passthroughMode = 2;
+        midi->nextProbeMs = 0;
+        midi->poll();
+        assert(midi->inputs.size() == 1 && midi->inputs[0].keyboard);
+        fakeUsbConnected = false;
+        midi->nextProbeMs = midi->scripts.usb.nextProbeMs = 0;
+        midi->poll();
+        assert(midi->inputs.empty());
+        fakeUsbMidi = false;
+        fakeUsbFd = -1;
+        close(host[0]);
+        close(host[1]);
+        assert(unlink("test-midi-nodes/midiC7D0") == 0);
+        assert(rmdir("test-midi-nodes") == 0);
+    }
     assert(unlink("sfx/midi-device-test.wav") == 0);
 }
 

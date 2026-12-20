@@ -10,6 +10,7 @@ test('MIDI device modes list independently, save encoded identities, and restore
   let fail = false, devices = [
     { id: 'usb:1-2&D0', name: '<Keyboard>', path: '/dev/snd/midiC2D0', mode: 'keyboard' },
     { id: 'usb:1-3:D0', name: 'Pads', path: '/dev/snd/midiC3D0', mode: 'normal' },
+    { id: 'audiox:usb-host', name: 'USB computer', path: '/dev/snd/midiC1D0', mode: 'normal' },
   ];
   const element = () => ({
     children: [], dataset: {}, append(...items) { this.children.push(...items); },
@@ -39,12 +40,17 @@ test('MIDI device modes list independently, save encoded identities, and restore
     source.indexOf('function chordHexDecode(')), context);
   await context.loadMidiDevices();
   const container = elements.get('midi-devices');
-  assert.equal(container.children.length, 2);
+  assert.equal(container.children.length, 3);
   assert.equal(container.children[0].children[0].textContent, '<Keyboard> (/dev/snd/midiC2D0)');
+  assert.equal(container.children[2].children[0].textContent, 'USB computer (/dev/snd/midiC1D0)');
   const select = container.children[0].children[1];
   assert.equal(select.value, 'keyboard');
   await context.loadMidiDevices();
   assert.equal(container.children[0].children[1], select);
+  const hostSelect = container.children[2].children[1];
+  hostSelect.value = 'keyboard';
+  await hostSelect.change();
+  assert.equal(calls.at(-1).body, 'id_hex=617564696f783a7573622d686f7374&mode=keyboard');
   select.value = 'normal';
   await select.change();
   assert.equal(calls.at(-1).body, 'id_hex=7573623a312d32264430&mode=normal');

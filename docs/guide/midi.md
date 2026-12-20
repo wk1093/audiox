@@ -5,8 +5,8 @@ effect bypass, volume/effect CC control, and script triggers. The controller
 must appear as a compatible ALSA raw-MIDI device. Proprietary drivers or LED
 protocols may not be supported.
 
-AudioX discovers multiple controllers automatically, excluding its own gadget
-MIDI endpoint. Under **MIDI > MIDI Devices**, assign each device:
+AudioX discovers multiple controllers automatically. Under **MIDI > MIDI Devices**,
+assign each device:
 
 - **Normal** (default): existing soundboard/actions/scripts/CC mappings and the
   configured sampler keyboard channel.
@@ -20,9 +20,15 @@ hardware connection path and raw-MIDI port, not the changing ALSA card number.
 Keep identical keyboards on their assigned USB ports; moving a device to another
 port may require reassigning it. Sample and instrument selection remain shared
 between keyboards. The first Normal controller is the LED/Lua MIDI-output target.
-Keyboard-mode devices are not forwarded to the USB host, including in Passthrough Only.
 GET `/api/midi/devices` lists connected devices; POST accepts `id_hex=...&mode=normal`
 or `mode=keyboard`.
+
+When USB MIDI is enabled and a computer is connected, **USB computer** also
+appears in this list. Its saved mode defaults to Normal. Set it to Synth /
+Keyboard to play the selected instrument or sampler from the computer; Normal
+uses the same mappings and channel-based keyboard controls as a controller.
+Changing the mode takes effect immediately. Computer input is not echoed back to
+the computer, and is never the controller LED/Lua MIDI-output target.
 
 ## What goes on each page?
 
@@ -85,8 +91,9 @@ audio continue playing.
 
 Enable USB MIDI passthrough in Config (Unmapped or All) and restart first.
 Then use **Enable Passthrough Only**, or **Assign MIDI** beside Passthrough Only
-and press a pad. While active, every message on every channel is forwarded to
-the USB host except that toggle's note messages. The toggle has priority over
+and press a pad. While active, controller messages on every channel are forwarded
+to the USB host except that toggle's note messages. Normal-mode computer input
+is ignored except for the toggle, and is never echoed. The toggle has priority over
 sampler, scene, effect, soundboard and script bindings, even in All mode.
 Only the learned channel and note toggle this mode; the same note on a different
 channel is forwarded normally while the mode is active. Channels are shown as
@@ -95,7 +102,8 @@ use Assign MIDI again to capture the desired button's channel.
 Press it again, or choose **Restore MIDI Controls**, to restore normal control
 and lighting. The binding is saved; the active mode resets at process restart.
 Controller reconnects retain the mode and clear lighting again. Exit the mode
-before learning other bindings.
+before learning other bindings. Synth / Keyboard devices continue playing locally
+and forward all messages, including the toggle note, while this mode is active.
 
 ## Play a sound at different pitches
 
@@ -214,8 +222,11 @@ Choose **Save Config**, then **System > Restart Device** (recommended).
 **Reload Config** is unreliable: it disconnects all USB gadget functions,
 including networking, and can cause instability requiring a reboot.
 
-Forwarding is **one way: Normal controllers to USB host**. Host MIDI is not
-routed back into AudioX, to controller LEDs, or to local script triggers.
+Controller forwarding goes **to the USB host**, including Synth / Keyboard
+devices. Their messages are forwarded in both Unmapped and All modes, even while
+they play a local instrument or sampler. In the other direction, the USB computer
+can control AudioX or play its instruments as described above; received messages
+are not echoed back to the computer or sent to controller LEDs.
 Lua's `midi.*` functions send to the **controller**, not this host endpoint.
 
 Start with **Unmapped** to avoid a pad triggering a sound both locally and in

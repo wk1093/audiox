@@ -926,6 +926,7 @@
   const midiDevices = [
     { id: 'demo:controller', name: 'Akai MPD218', path: '/dev/snd/midiC2D0', mode: 'normal' },
     { id: 'demo:keyboard', name: 'USB Keyboard', path: '/dev/snd/midiC3D0', mode: 'keyboard' },
+    { id: 'audiox:usb-host', name: 'USB computer', path: '/dev/snd/midiC1D0', mode: 'normal' },
   ];
   on('GET', '/api/midi/devices', () => reply({ devices: midiDevices }));
   on('POST', '/api/midi/devices', ({ body }) => {

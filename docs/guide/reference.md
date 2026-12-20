@@ -217,6 +217,7 @@ See [Routing](./routing) for connection syntax and graph limitations, and
 | `POST /api/soundboard/reload` | Reload clips and clean up missing-file mappings |
 | `GET /api/soundboard/modes`, `POST /api/soundboard/mode/set` | Inspect/set per-sound playback mode |
 | `GET /api/midi/last_note`, `/api/midi/last_cc` | Latest input values, sequence counters, and connection status for learning |
+| `GET /api/midi/devices`, `POST /api/midi/devices` | List MIDI inputs, including the USB computer; save `id_hex` and `mode=normal` or `keyboard` |
 | `GET /api/midi/mappings`, `POST /api/midi/mapping/set`, `/delete` | Sound note bindings |
 | `GET /api/midi/actions`, `POST /api/midi/action/set`, `/delete` | `stop_all`, `sampler_toggle`, and `passthrough_toggle` note mappings |
 | `GET` / `POST /api/midi/sampler_config` | Sampler keyboard enable, channel, and root note |

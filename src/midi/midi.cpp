@@ -35,10 +35,16 @@ enum LightStateKind : uint8_t {
     LIGHT_STATE_ACTION = 3,
 };
 
+enum HostMidiRoute : uint8_t {
+    HOST_MIDI_CONTROLLER = 1,
+    HOST_MIDI_KEYBOARD = 2,
+};
+
 struct MidiCandidate {
     char path[256];
     int cardIndex;
     int isUsb;
+    bool host;
 };
 
 static uint64_t monotonicMillis() {
@@ -108,7 +114,7 @@ static int midiCandidateCmp(const void *a, const void *b) {
     return strcmp(ma->path, mb->path);
 }
 
-static size_t midiCollectCandidates(MidiCandidate *out, size_t cap) {
+static size_t midiCollectCandidates(MidiCandidate *out, size_t cap, bool includeHost) {
     DIR *dir = opendir("/dev/snd");
     if (!dir) {
         return 0;
@@ -120,7 +126,8 @@ static size_t midiCollectCandidates(MidiCandidate *out, size_t cap) {
         if (!midiNameMatchesNode(entry->d_name)) {
             continue;
         }
-        if (midiGadgetNode(entry->d_name)) continue;
+        const bool host = midiGadgetNode(entry->d_name);
+        if (host && !includeHost) continue;
 
         int cardIndex = midiCardIndexFromName(entry->d_name);
         if (cardIndex < 0) {
@@ -134,6 +141,7 @@ static size_t midiCollectCandidates(MidiCandidate *out, size_t cap) {
 
         out[count].cardIndex = cardIndex;
         out[count].isUsb = midiDeviceIsUsb(entry->d_name);
+        out[count].host = host;
         ++count;
     }
 
@@ -144,6 +152,19 @@ static size_t midiCollectCandidates(MidiCandidate *out, size_t cap) {
     }
 
     return count;
+}
+
+static void trackHostMidi(MidiInput &input, uint8_t status, uint8_t data0, uint8_t data1, uint8_t route) {
+    if (!input.host || input.keyboard) return;
+    const uint8_t channel = status & 15u;
+    const uint8_t kind = status & 0xf0u;
+    if (kind == 0x80 || kind == 0x90) {
+        if (kind == 0x90 && data1) input.hostNotes[channel][data0] |= route;
+        else input.hostNotes[channel][data0] &= ~route;
+    } else if (kind == 0xb0 && data0 == 64) {
+        if (data1 >= 64) input.hostSustain[channel] |= route;
+        else input.hostSustain[channel] &= ~route;
+    }
 }
 
 static int midiStatusDataLen(uint8_t status) {
@@ -657,6 +678,9 @@ int MidiContext::setPassthroughOnly(bool enabled) {
     if (enabled == passthroughOnly) return RET_OK;
     passthroughOnly = enabled;
     if (enabled) {
+        for (auto &input : inputs) {
+            if (input.host && !input.keyboard) releaseKeyboardNotes(input);
+        }
         scripts.controllerPendingSize = 0;
         scripts.stopMacros();
         if (app && app->audio) {
@@ -845,20 +869,27 @@ void MidiContext::poll() {
 
     if (now >= nextProbeMs) {
         nextProbeMs = now + AUDIOX_DEVICE_POLL_INTERVAL_MS;
+        const bool hostReady = passthroughMode && usbHostConfigured();
         for (auto &input : inputs) {
-            if (input.fd >= 0 && access(input.path, F_OK) != 0) closeInput(input);
+            if (input.fd >= 0 && ((input.host && !hostReady) || access(input.path, F_OK) != 0))
+                closeInput(input);
         }
         inputs.erase(std::remove_if(inputs.begin(), inputs.end(),
             [](const MidiInput &input) { return input.fd < 0; }), inputs.end());
         MidiCandidate candidates[32];
-        size_t count = midiCollectCandidates(candidates, 32);
+        size_t count = midiCollectCandidates(candidates, 32, hostReady);
         for (size_t i = 0; i < count; ++i) {
             if (std::any_of(inputs.begin(), inputs.end(), [&](const MidiInput &input) {
                 return strcmp(input.path, candidates[i].path) == 0;
             })) continue;
-            int maybeFd = open(candidates[i].path, O_RDWR | O_NONBLOCK);
+            int maybeFd = open(candidates[i].path,
+                               (candidates[i].host ? O_RDONLY : O_RDWR) | O_NONBLOCK | O_CLOEXEC);
             if (maybeFd < 0) {
                 // Fall back to read-only if the device doesn't support write.
+                if (candidates[i].host) {
+                    printf("[MIDI] [WARN] Cannot open USB MIDI input: %s\n", strerror(errno));
+                    continue;
+                }
                 maybeFd = open(candidates[i].path, O_RDONLY | O_NONBLOCK);
                 if (maybeFd < 0) {
                     continue;
@@ -867,11 +898,14 @@ void MidiContext::poll() {
 
             MidiInput input;
             input.fd = maybeFd;
+            input.host = candidates[i].host;
             copyBounded(input.path, sizeof(input.path), candidates[i].path);
             char sysfs[PATH_MAX], resolved[PATH_MAX];
             const char *node = strrchr(input.path, '/') + 1;
             snprintf(sysfs, sizeof(sysfs), "/sys/class/sound/%s/device", node);
-            if (realpath(sysfs, resolved)) {
+            if (input.host) {
+                copyBounded(input.id, sizeof(input.id), AUDIOX_MIDI_HOST_ID);
+            } else if (realpath(sysfs, resolved)) {
                 char *sound = strstr(resolved, "/sound/");
                 if (sound) *sound = '\0';
                 const char *port = strchr(node, 'D');
@@ -886,11 +920,15 @@ void MidiContext::poll() {
                 close(maybeFd);
                 continue;
             }
-            snprintf(sysfs, sizeof(sysfs), "/sys/class/sound/card%d/id", candidates[i].cardIndex);
-            FILE *name = fopen(sysfs, "r");
-            if (name) {
-                if (fgets(input.name, sizeof(input.name), name)) input.name[strcspn(input.name, "\r\n")] = '\0';
-                fclose(name);
+            if (input.host) {
+                copyBounded(input.name, sizeof(input.name), "USB computer");
+            } else {
+                snprintf(sysfs, sizeof(sysfs), "/sys/class/sound/card%d/id", candidates[i].cardIndex);
+                FILE *name = fopen(sysfs, "r");
+                if (name) {
+                    if (fgets(input.name, sizeof(input.name), name)) input.name[strcspn(input.name, "\r\n")] = '\0';
+                    fclose(name);
+                }
             }
             if (!input.name[0]) copyBounded(input.name, sizeof(input.name), node);
             for (const auto &mode : cachedMidiMap.deviceModes) {
@@ -912,7 +950,7 @@ void MidiContext::poll() {
     connected = std::any_of(inputs.begin(), inputs.end(), [](const MidiInput &input) { return input.fd >= 0; });
     if (fd < 0) {
         for (const auto &input : inputs) {
-            if (input.fd >= 0 && !input.keyboard) {
+            if (input.fd >= 0 && !input.keyboard && !input.host) {
                 fd = input.fd;
                 copyBounded(devPath, sizeof(devPath), input.path);
                 refreshAllLighting();
@@ -942,7 +980,11 @@ void MidiContext::pollInput(MidiInput &input, uint64_t now) {
             for (ssize_t i = 0; i < n; ++i) {
                 bool capturedToggle = false;
                 input.stream.feed(buf[i], [&](const uint8_t *message, size_t length) {
-                    if (input.keyboard) return;
+                    if (input.keyboard) {
+                        // Keyboard notes must not overwrite normal controllers' filtering state.
+                        if (!input.host) scripts.usb.forward(message, length, false, true, false);
+                        return;
+                    }
                     uint8_t kind = message[0] & 0xf0;
                     uint8_t channel = message[0] & 15;
                     uint8_t number = length > 1 ? message[1] : 0;
@@ -960,7 +1002,7 @@ void MidiContext::pollInput(MidiInput &input, uint64_t now) {
                         return;
                     }
                     if (passthroughOnly) {
-                        scripts.usb.forward(message, length, false, true);
+                        if (!input.host) scripts.usb.forward(message, length, false, true);
                         return;
                     }
                     bool mapped = false;
@@ -1009,7 +1051,7 @@ void MidiContext::pollInput(MidiInput &input, uint64_t now) {
                             }
                         }
                     }
-                    scripts.usb.forward(message, length, mapped);
+                    if (!input.host) scripts.usb.forward(message, length, mapped);
                 });
                 uint8_t status = 0;
                 uint8_t d0 = 0;
@@ -1029,6 +1071,7 @@ void MidiContext::pollInput(MidiInput &input, uint64_t now) {
                 if (!input.keyboard && (!cachedMidiMap.samplerKeyboardEnabled ||
                     channel != (cachedMidiMap.samplerKeyboardChannel & 15u)) &&
                     (isNoteOn || isNoteOff || isCc || isPitchBend)) {
+                    trackHostMidi(input, status, d0, d1, HOST_MIDI_CONTROLLER);
                     dispatchAlwaysMidi(status, d0, d1, true);
                 }
 
@@ -1058,6 +1101,7 @@ void MidiContext::pollInput(MidiInput &input, uint64_t now) {
                         channel != (cachedMidiMap.samplerKeyboardChannel & 0x0Fu)) {
                         return;
                     }
+                    trackHostMidi(input, msgStatus, msgD0, msgD1, HOST_MIDI_KEYBOARD);
                     dispatchKeyboardMidi(msgStatus, msgD0, msgD1);
                 };
 
@@ -1360,6 +1404,27 @@ void MidiContext::pollInput(MidiInput &input, uint64_t now) {
 }
 
 void MidiContext::releaseKeyboardNotes(MidiInput &input) {
+    if (input.host && !input.keyboard) {
+        bool releaseSustain = false;
+        for (unsigned ch = 0; ch < 16; ++ch) {
+            if (input.hostSustain[ch] & HOST_MIDI_CONTROLLER) dispatchAlwaysMidi(0xB0u | ch, 64, 0, true);
+            if (input.hostSustain[ch] & HOST_MIDI_KEYBOARD) {
+                dispatchKeyboardMidi(0xB0u | ch, 64, 0);
+                releaseSustain = true;
+            }
+            for (unsigned note = 0; note < 128; ++note) {
+                if (input.hostNotes[ch][note] & HOST_MIDI_CONTROLLER) dispatchAlwaysMidi(0x80u | ch, note, 0, true);
+                if (input.hostNotes[ch][note] & HOST_MIDI_KEYBOARD) dispatchKeyboardMidi(0x80u | ch, note, 0);
+            }
+        }
+        memset(input.hostSustain, 0, sizeof(input.hostSustain));
+        memset(input.hostNotes, 0, sizeof(input.hostNotes));
+        if (releaseSustain) {
+            sustainActive = 0;
+            refreshLightingFromState();
+        }
+        return;
+    }
     if (!input.keyboard) return;
     for (unsigned ch = 0; ch < 16; ++ch) {
         if (input.sustain[ch]) dispatchKeyboardMidi(0xB0u | ch, 64, 0);

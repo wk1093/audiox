@@ -411,7 +411,7 @@ $(OUT_DIR)/host/audiox-soundboard-config-test: $(SOUNDBOARD_CONFIG_TEST_SRCS) te
 	$(call step_msg,TESTCC,$@)
 	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Wno-format-truncation -Wno-unused-parameter -Iinclude -I$(HOST_LUA_INCLUDE_DIR) \
 		-DROOT_MOUNT_POINT='"."' -ffunction-sections -fdata-sections \
-		-Wl,--gc-sections -Wl,--wrap=opendir -o "$@" $(SOUNDBOARD_CONFIG_TEST_SRCS) $(SOUNDBOARD_FRAMEBUFFER_TEST_SRCS) src/audio/graph.cpp src/audio/hotplug.cpp src/config/router.cpp \
+		-Wl,--gc-sections -Wl,--wrap=opendir -Wl,--wrap=fopen -Wl,--wrap=open -o "$@" $(SOUNDBOARD_CONFIG_TEST_SRCS) $(SOUNDBOARD_FRAMEBUFFER_TEST_SRCS) src/audio/graph.cpp src/audio/hotplug.cpp src/config/router.cpp \
 		$(HOST_LUA_STATIC_LIB) $(shell pkg-config --cflags --libs alsa) -pthread -lm
 
 test-boot-recovery: $(OUT_DIR)/host/audiox-boot-recovery-test

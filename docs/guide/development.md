@@ -30,6 +30,7 @@ Pi 4 Model B and Pi 5 are hardware-tested targets. The Pi 5 framebuffer UI remai
 | `tools/qemu/`, `tools/dev/`, `tools/release/` | VM, card-export, and release tooling |
 | `config/Kconfig`, `.config` | Configuration definitions and local selected values |
 | `config/modules/` | Runtime (`depmod.txt`) and bootloader (`bootmod.txt`) module seeds |
+| `config/overlays/` | Local device-tree overlay sources |
 | `config/imager/os_list.json` | Raspberry Pi Imager entry catalog |
 | `assets/branding/` | Shared logos and boot splash; docs icons link to these files |
 | `tests/native/` | C++ regressions grouped by subsystem, including direct audio-runtime tests |
@@ -87,11 +88,20 @@ sudo apt-get update
 sudo apt-get install -y \
   build-essential autoconf automake libtool \
   gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
-  cpio curl wget parted e2fsprogs dosfstools mtools \
+  cpio curl wget parted e2fsprogs dosfstools mtools device-tree-compiler \
   libarchive-tools libncurses-dev xz-utils jq pkg-config cmake ninja-build
 ```
 
 You also need Git to obtain the repository/dependencies. Image creation uses Linux loop devices, mounting tools, and `sudo`; a working cross compiler alone does not provide those facilities. Build as your normal user; only the image script's privileged disk operations should require elevation.
+
+`make overlays` compiles the local `.dts` files to `out/overlays/*.dtbo`.
+Runtime images include them under `/usr/share/audiox/overlays/`; compiling and
+packaging an overlay does not load it or establish hardware compatibility.
+The experimental AudioX HAT v1 overlays use stock simple-audio-card and SPDIF
+stub codec drivers in consumer mode. After passive detection and WebUI
+confirmation, AudioX applies the board overlay through configfs, holds its
+outputs muted while validating both streams, and mutes on loss of progress.
+Clock-pin behavior, fan behavior and audio still require testing on the HAT.
 
 Additional tools depend on the workflow:
 

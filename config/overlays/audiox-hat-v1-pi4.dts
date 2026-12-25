@@ -1,0 +1,70 @@
+/dts-v1/;
+/plugin/;
+
+/ {
+    compatible = "brcm,bcm2711";
+
+    fragment@0 {
+        target = <&i2s_clk_consumer>;
+        __overlay__ {
+            #sound-dai-cells = <0>;
+            status = "okay";
+        };
+    };
+
+    fragment@1 {
+        target-path = "/";
+        __overlay__ {
+            audiox_dac: audiox-dac {
+                #sound-dai-cells = <0>;
+                compatible = "linux,spdif-dit";
+                status = "okay";
+            };
+
+            audiox_adc: audiox-adc {
+                #sound-dai-cells = <0>;
+                compatible = "linux,spdif-dir";
+                status = "okay";
+            };
+
+            audiox_sound: audiox-sound {
+                compatible = "simple-audio-card";
+                simple-audio-card,name = "AudioX-v1-Pi4";
+                #address-cells = <1>;
+                #size-cells = <0>;
+
+                simple-audio-card,dai-link@0 {
+                    reg = <0>;
+                    format = "i2s";
+                    bitclock-master = <&dac_codec>;
+                    frame-master = <&dac_codec>;
+                    playback-only;
+
+                    cpu {
+                        sound-dai = <&i2s_clk_consumer>;
+                    };
+
+                    dac_codec: codec {
+                        sound-dai = <&audiox_dac>;
+                    };
+                };
+
+                simple-audio-card,dai-link@1 {
+                    reg = <1>;
+                    format = "i2s";
+                    bitclock-master = <&adc_codec>;
+                    frame-master = <&adc_codec>;
+                    capture-only;
+
+                    cpu {
+                        sound-dai = <&i2s_clk_consumer>;
+                    };
+
+                    adc_codec: codec {
+                        sound-dai = <&audiox_adc>;
+                    };
+                };
+            };
+        };
+    };
+};

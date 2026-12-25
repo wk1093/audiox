@@ -75,6 +75,15 @@ test('demo gateway answers every API path the UI requests', async () => {
   assert.deepEqual(missing, [], `API paths not simulated: ${missing.join(', ')}`);
 });
 
+test('demo reports no HAT and rejects confirmation without a detected signature', async () => {
+  const context = demoContext();
+  const info = await (await context.apiFetch('/api/system/info')).json();
+  assert.equal(info.hat.detection, 'absent');
+  assert.equal((await context.apiFetch('/api/system/hat', { method: 'POST', body: 'confirmed=1' })).status, 409);
+  const forget = await context.apiFetch('/api/system/hat', { method: 'POST', body: 'confirmed=0' });
+  assert.deepEqual(await forget.json(), { confirmed: false });
+});
+
 test('virtual controls copy and move one exact binding while preserving independent actions', async () => {
   const context = demoContext();
   const get = () => context.apiFetch('/api/controls').then(r => r.json());

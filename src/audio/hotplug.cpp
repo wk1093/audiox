@@ -114,6 +114,23 @@ static int loadCardId(uint32_t card, char *out, size_t outSize) {
     return readProcTextFile(path, out, outSize);
 }
 
+static int hatCardChannels(uint32_t card, const char *cardId) {
+    char node[128];
+    snprintf(node, sizeof(node), "/sys/class/sound/card%u/device/of_node", (unsigned)card);
+    struct stat actual{}, expected{};
+    if (stat(node, &actual) != 0 ||
+        stat("/sys/firmware/devicetree/base/audiox-sound", &expected) != 0 ||
+        actual.st_dev != expected.st_dev || actual.st_ino != expected.st_ino) {
+        return 0;
+    }
+    if (!cardId) return -1;
+    if (strncasecmp(cardId, "AudioXv1Pi4", 11) == 0 &&
+        (cardId[11] == '\0' || cardId[11] == '_')) return 2;
+    if (strncasecmp(cardId, "AudioXv1Pi5", 11) == 0 &&
+        (cardId[11] == '\0' || cardId[11] == '_')) return 8;
+    return -1;
+}
+
 static void sanitizeCardIdSlug(const char *cardId, char *out, size_t outSize);
 
 static int loadUsbStableCardId(uint32_t card, char *out, size_t outSize) {
@@ -720,11 +737,23 @@ int AudioContext::rescanDevices() {
         info.hasCapture = p.hasCapture;
         info.isUsb = 0;
         info.isGadget = 0;
-        info.playbackChannels = (uint8_t)(p.hasPlayback ? probePcmChannels(p.card, p.device, 0) : 0);
-        info.captureChannels = (uint8_t)(p.hasCapture ? probePcmChannels(p.card, p.device, 1) : 0);
+        char rawCardId[64] = {};
+        (void)loadCardId(p.card, rawCardId, sizeof(rawCardId));
+        const int hatChannels = hatCardChannels(p.card, rawCardId);
+        if (hatChannels < 0) {
+            printf("[AUDIO] [ERR] AudioX HAT card %u has an unrecognized ALSA ID; ignoring it\n",
+                   (unsigned)p.card);
+            continue;
+        }
+        info.hatChannels = static_cast<uint8_t>(hatChannels);
+        info.playbackChannels = (uint8_t)(p.hasPlayback ?
+            (info.hatChannels ? info.hatChannels : probePcmChannels(p.card, p.device, 0)) : 0);
+        info.captureChannels = (uint8_t)(p.hasCapture ?
+            (info.hatChannels ? info.hatChannels : probePcmChannels(p.card, p.device, 1)) : 0);
         uint8_t streamPlaybackMax = 0;
         uint8_t streamCaptureMax = 0;
-        if (loadCardStreamChannelCaps(p.card, &streamPlaybackMax, &streamCaptureMax) == RET_OK) {
+        if (!info.hatChannels &&
+            loadCardStreamChannelCaps(p.card, &streamPlaybackMax, &streamCaptureMax) == RET_OK) {
             if (info.hasPlayback && streamPlaybackMax > info.playbackChannels) {
                 info.playbackChannels = streamPlaybackMax;
             }
@@ -740,11 +769,14 @@ int AudioContext::rescanDevices() {
                          sizeof(info.displayName),
                          &info.isGadget,
                          &info.isUsb);
+        if (info.hatChannels) {
+            info.isGadget = 0;
+            info.isUsb = 0;
+        }
 
         // Preserve the ALSA ID as an alias while preferring physical USB identity.
         {
-            char rawCardId[64] = {};
-            if (loadCardId(p.card, rawCardId, sizeof(rawCardId)) == RET_OK && rawCardId[0]) {
+            if (rawCardId[0]) {
                 sanitizeCardIdSlug(rawCardId, info.legacyCardId, sizeof(info.legacyCardId));
             }
             snprintf(info.stableCardId, sizeof(info.stableCardId), "%s", info.legacyCardId);
@@ -783,6 +815,7 @@ int AudioContext::rescanDevices() {
                 strcmp(entry.second.stableCardId, previous->second.stableCardId) != 0 ||
                 strcmp(entry.second.displayName, previous->second.displayName) != 0 ||
                 entry.second.isGadget != previous->second.isGadget ||
+                entry.second.hatChannels != previous->second.hatChannels ||
                 entry.second.playbackChannels != previous->second.playbackChannels ||
                 entry.second.captureChannels != previous->second.captureChannels ||
                 entry.second.hasPlayback != previous->second.hasPlayback ||

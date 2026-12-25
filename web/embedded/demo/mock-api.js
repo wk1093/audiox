@@ -344,6 +344,7 @@
       kernel: '6.12.34-v8-16k+ #1 SMP PREEMPT',
       board: 'pi5',
       model: 'Raspberry Pi 5 Model B Rev 1.0',
+      hat: { detection: 'absent', confirmed: false, activation: 'inactive' },
       cpu_freq_mhz: stressed ? 2400 : Math.round(pick([1500, 1800, 2400])),
       cpu_count: 4,
       cpu_times: { total_ticks: cpuTicks.total, idle_ticks: cpuTicks.idle,
@@ -482,6 +483,15 @@
   on('POST', '/api/telemetry', () => reply({ error: 'Telemetry is disabled in the demo.' }, 403));
   on('POST', '/api/telemetry/ack', () => reply({ error: 'Telemetry is disabled in the demo.' }, 403));
   on('GET', '/api/system/info', () => reply(systemInfo()));
+  on('GET', '/api/system/hat', () => fail('method not allowed', 405));
+  const setHat = ({ body }) => {
+    const confirmed = form(body).confirmed;
+    if (confirmed !== '0' && confirmed !== '1') return fail('expected confirmed=0|1', 400);
+    if (confirmed === '1') return fail('HAT signature was not detected at boot', 409);
+    return reply({ confirmed: false });
+  };
+  on('POST', '/api/system/hat', setHat);
+  on('PUT', '/api/system/hat', setHat);
   on('GET', '/api/system/audio-worker', () => reply(systemInfo().audio_worker));
   on('POST', '/api/system/audio-worker', () => {
     voices.length = 0;

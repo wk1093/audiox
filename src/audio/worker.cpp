@@ -94,6 +94,8 @@ struct AudioWorkerSupervisor::State {
         control.captureGain = context.gadgetVolume.captureGain.load(std::memory_order_acquire);
         control.playbackGain = context.gadgetVolume.playbackGain.load(std::memory_order_acquire);
         control.muted = context.sceneMuted.load(std::memory_order_acquire);
+        control.hatAudioEnabled = context.hatAudioEnabled.load(std::memory_order_acquire);
+        control.hatSilenceRequest = context.hatSilenceRequest.load(std::memory_order_acquire);
         control.sceneEpoch = context.sceneMuteEpoch.load(std::memory_order_acquire);
         control.releaseGeneration = context.sceneReleaseGeneration.load(std::memory_order_acquire);
         control.pluginsDisabled = recovery.pluginsDisabled;
@@ -224,6 +226,10 @@ struct AudioWorkerSupervisor::State {
             for (unsigned i = 0; i < data.playingCount; ++i)
                 data.playing[i][MIDI_SFX_PATH_MAX - 1] = '\0';
             context.deviceHealth.publish(data.devices);
+            context.hatCaptureProgressAtMs.store(data.hatCaptureProgressAtMs, std::memory_order_release);
+            context.hatPlaybackProgressAtMs.store(data.hatPlaybackProgressAtMs, std::memory_order_release);
+            context.hatStreamFaultSequence.store(data.hatStreamFaultSequence, std::memory_order_release);
+            context.hatSilenceAck.store(data.hatSilenceAck, std::memory_order_release);
             lastDevices = data.devices;
             context.processingGraphGeneration.store(data.graphGeneration, std::memory_order_release);
             context.nativeCompileStatus.requestedGeneration.store(data.compileRequested, std::memory_order_release);
@@ -289,6 +295,11 @@ struct AudioWorkerSupervisor::State {
     }
 
     void resetAfterExit() {
+        context.hatCaptureProgressAtMs.store(0, std::memory_order_release);
+        context.hatPlaybackProgressAtMs.store(0, std::memory_order_release);
+        context.hatStreamFaultSequence.fetch_add(1, std::memory_order_acq_rel);
+        context.hatAudioEnabled.store(false, std::memory_order_release);
+        context.hatSilenceAck.store(0, std::memory_order_release);
         std::lock_guard<std::mutex> lifecycle(context.workerStateMutex);
         std::lock_guard<std::mutex> queue(context.sfxQueueMutex);
         std::lock_guard<std::mutex> midiLock(context.midiQueueMutex);
@@ -659,6 +670,8 @@ bool applyControl(AudioContext &ctx, const Control &control,
     }
     ctx.gadgetVolume.captureGain.store(control.captureGain, std::memory_order_release);
     ctx.gadgetVolume.playbackGain.store(control.playbackGain, std::memory_order_release);
+    ctx.hatAudioEnabled.store(control.hatAudioEnabled, std::memory_order_release);
+    ctx.hatSilenceRequest.store(control.hatSilenceRequest, std::memory_order_release);
     const bool released = control.releaseGeneration &&
         ctx.processingGraphGeneration.load(std::memory_order_acquire) >= control.releaseGeneration;
     ctx.sceneMuted.store(control.muted && !released, std::memory_order_release);
@@ -765,6 +778,10 @@ void updateSpectrum(AudioContext &ctx, SpectrumState &state) {
 
 void publishTelemetry(AudioContext &ctx, Shared &shared, const SpectrumState &spectrum) {
     Telemetry data;
+    data.hatCaptureProgressAtMs = ctx.hatCaptureProgressAtMs.load(std::memory_order_acquire);
+    data.hatPlaybackProgressAtMs = ctx.hatPlaybackProgressAtMs.load(std::memory_order_acquire);
+    data.hatStreamFaultSequence = ctx.hatStreamFaultSequence.load(std::memory_order_acquire);
+    data.hatSilenceAck = ctx.hatSilenceAck.load(std::memory_order_acquire);
     data.spectrumNode = spectrum.node;
     std::copy_n(spectrum.bands, AudioContext::kSpectrumBands, data.spectrum);
     for (const auto &entry : ctx.pluginRuntimeStates) {

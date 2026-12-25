@@ -69,6 +69,71 @@ static uint64_t monotonicMs() {
     return (uint64_t)ts.tv_sec * 1000U + (uint64_t)ts.tv_nsec / 1000000U;
 }
 
+static void pollHat(Audiox &app, AudioContext &audio, HardwareModules &modules,
+                    HatActivation &hat, HatStreamGate &gate, uint64_t now, bool shuttingDown) {
+    std::lock_guard<std::mutex> lock(app.hatControlMutex);
+    HatActivationState state = app.hatActivation.load(std::memory_order_acquire);
+    const bool confirmed = !shuttingDown && app.hatDetection == HatDetection::Detected &&
+        app.hatConfirmed.load(std::memory_order_acquire);
+    if (!confirmed) {
+        gate.update(now, 0, 0, false, audio.hatStreamFaultSequence.load(std::memory_order_acquire));
+        if (state != HatActivationState::Inactive && !hat.setUnmuted(false)) {
+            audio.hatAudioEnabled.store(false, std::memory_order_release);
+            app.hatActivation.store(HatActivationState::Error, std::memory_order_release);
+            return;
+        }
+        audio.hatAudioEnabled.store(false, std::memory_order_release);
+        if (state != HatActivationState::Inactive)
+            audio.hatSilenceRequest.fetch_add(1, std::memory_order_acq_rel);
+        app.hatActivation.store(HatActivationState::Inactive, std::memory_order_release);
+        return;
+    }
+    if (state == HatActivationState::Error) {
+        audio.hatAudioEnabled.store(false, std::memory_order_release);
+        (void)hat.setUnmuted(false);
+        return;
+    }
+    if (state == HatActivationState::Inactive) {
+        app.hatActivation.store(HatActivationState::Applying, std::memory_order_release);
+        if (!hat.start(audioxDetectBoard())) {
+            audio.hatAudioEnabled.store(false, std::memory_order_release);
+            app.hatActivation.store(HatActivationState::Error, std::memory_order_release);
+            return;
+        }
+        (void)modules.coldplug();
+        audio.hatSilenceRequest.fetch_add(1, std::memory_order_acq_rel);
+        state = HatActivationState::WaitingForStreams;
+        app.hatActivation.store(state, std::memory_order_release);
+    }
+    const bool locked = gate.update(now,
+        audio.hatCaptureProgressAtMs.load(std::memory_order_acquire),
+        audio.hatPlaybackProgressAtMs.load(std::memory_order_acquire),
+        app.hatConfirmed.load(std::memory_order_acquire) &&
+            audio.hatSilenceAck.load(std::memory_order_acquire) ==
+                audio.hatSilenceRequest.load(std::memory_order_acquire) &&
+            (state != HatActivationState::Active ||
+             audio.hatAudioEnabled.load(std::memory_order_acquire)),
+        audio.hatStreamFaultSequence.load(std::memory_order_acquire));
+    if (!locked && state == HatActivationState::Active) {
+        const bool muted = hat.setUnmuted(false);
+        audio.hatAudioEnabled.store(false, std::memory_order_release);
+        audio.hatSilenceRequest.fetch_add(1, std::memory_order_acq_rel);
+        app.hatActivation.store(muted ? HatActivationState::WaitingForStreams :
+                                      HatActivationState::Error, std::memory_order_release);
+        if (muted) printf("[HAT] [WARN] stream progress lost; outputs muted\n");
+    } else if (locked && state == HatActivationState::WaitingForStreams) {
+        if (!hat.setUnmuted(true)) {
+            audio.hatAudioEnabled.store(false, std::memory_order_release);
+            (void)hat.setUnmuted(false);
+            app.hatActivation.store(HatActivationState::Error, std::memory_order_release);
+            return;
+        }
+        audio.hatAudioEnabled.store(true, std::memory_order_release);
+        app.hatActivation.store(HatActivationState::Active, std::memory_order_release);
+        printf("[HAT] streams progressing; outputs enabled\n");
+    }
+}
+
 static void drawPowerButtonStatus(FramebufferContext *fb, const char *title,
                                   const char *detail, unsigned char r,
                                   unsigned char g, unsigned char b) {
@@ -200,6 +265,11 @@ int main() {
     fb.bootStatus("Loading configuration...");
     ConfigStore config(&mainContext);
     const ConfigData bootConfig = config.readConfigFile();
+    mainContext.hatDetection = detectAudioxHat(audioxDetectBoard());
+    mainContext.hatConfirmed.store(bootConfig.hatV1Confirmed != 0, std::memory_order_release);
+    HatActivation hat;
+    HatStreamGate hatGate;
+    mainContext.hatController = &hat;
     printf("[INIT] config: sampleRate=%u, playbackChannels=%u, captureChannels=%u, sampleSize=%u\n",
            bootConfig.sampleRate,
            bootConfig.playbackChannels,
@@ -282,6 +352,8 @@ int main() {
         audiox::system::pollSystemHistory(nowMs);
         audiox::telemetry::poll(mainContext, nowMs);
         http.poll();
+        pollHat(mainContext, audio, hardware, hat, hatGate, nowMs,
+                poweroffPending || mainContext.hatShutdownRequested.load(std::memory_order_acquire));
         mdns.poll();
         audio.poll(); // no audio processing, only hotplug/talking to config for device/routing settings.
         midi.poll();
@@ -312,6 +384,7 @@ int main() {
                 flushLogs();
             }
         } else if (powerButton.pollPressed()) {
+            pollHat(mainContext, audio, hardware, hat, hatGate, nowMs, true);
             poweroffFailed = false;
             drawPowerButtonStatus(&fb, "Shutting down...", nullptr, 240, 245, 255);
             flushLogs();

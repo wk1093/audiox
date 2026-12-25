@@ -57,6 +57,7 @@ static inline void normalizeConfig(ConfigData *cfg) {
     if (cfg->midiPassthrough > 2) cfg->midiPassthrough = 0;
     cfg->keyboardMacros = cfg->keyboardMacros ? 1 : 0;
     cfg->updateNotificationsOff = cfg->updateNotificationsOff ? 1 : 0;
+    cfg->hatV1Confirmed = cfg->hatV1Confirmed ? 1 : 0;
     if (cfg->updateChannel != UPDATE_CHANNEL_STABLE && cfg->updateChannel != UPDATE_CHANNEL_NIGHTLY) {
         cfg->updateChannel = UPDATE_CHANNEL_STABLE;
 #if defined(AUDIOX_VERSION_STRING)
@@ -150,6 +151,8 @@ static int readConfigPath(const char *path, ConfigData *out, int warnIfMissing) 
             cfg.keyboardMacros = strcmp(value, "1") == 0;
         } else if (strcmp(key, "update_notifications") == 0) {
             cfg.updateNotificationsOff = strcmp(value, "0") == 0;
+        } else if (strcmp(key, "hat_v1_confirmed") == 0) {
+            cfg.hatV1Confirmed = strcmp(value, "1") == 0;
         } else if (strcmp(key, "update_channel") == 0) {
             if (strcmp(value, "stable") == 0) cfg.updateChannel = UPDATE_CHANNEL_STABLE;
             else if (strcmp(value, "nightly") == 0) cfg.updateChannel = UPDATE_CHANNEL_NIGHTLY;
@@ -452,12 +455,13 @@ int ConfigStore::writeConfigFile(ConfigData *cfg) {
     }
     int n = dprintf(fd, "config_version=%u\nusb_sample_rate=%u\nusb_playback_channels=%u\nusb_capture_channels=%u\n"
                    "usb_sample_size=%u\nsoundboard_mode=%s\nframebuffer_view=%s\n"
-                   "midi_passthrough=%s\nkeyboard_macros=%u\nupdate_notifications=%u\nupdate_channel=%s\n",
+                   "midi_passthrough=%s\nkeyboard_macros=%u\nupdate_notifications=%u\nupdate_channel=%s\nhat_v1_confirmed=%u\n",
                    cfg->schemaVersion, cfg->sampleRate, cfg->playbackChannels, cfg->captureChannels, cfg->sampleSize,
                    soundboardModeToString(cfg->soundboardMode), cfg->framebufferSoundboard ? "soundboard" : "meters",
                    cfg->midiPassthrough == 1 ? "unmapped" : cfg->midiPassthrough == 2 ? "all" : "off",
                    cfg->keyboardMacros, cfg->updateNotificationsOff ? 0u : 1u,
-                   cfg->updateChannel == UPDATE_CHANNEL_NIGHTLY ? "nightly" : "stable");
+                   cfg->updateChannel == UPDATE_CHANNEL_NIGHTLY ? "nightly" : "stable",
+                   cfg->hatV1Confirmed);
     bool ok = n >= 0 && fsync(fd) == 0;
     int error = errno;
     if (close(fd) < 0 && ok) { ok = false; error = errno; }

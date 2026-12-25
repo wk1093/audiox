@@ -111,6 +111,8 @@ struct RuntimeGraph {
         uint16_t nodeIndex;
         uint8_t channels;
         uint8_t isGadget;
+        uint8_t hatChannels;
+        bool hatWasEnabled;
         uint32_t card;
         uint32_t device;
         uint32_t sampleRate;
@@ -131,6 +133,7 @@ struct RuntimeGraph {
         snd_pcm_format_t format;
         int mmapAccess;
         uint64_t xruns;
+        uint64_t lastTransferMs;
         char path[64];
         int16_t pendingBlock[BUFFER_FRAMES * kMaxChannelsPerThing];
         int32_t pendingBlock32[BUFFER_FRAMES * kMaxChannelsPerThing];
@@ -200,6 +203,7 @@ struct AlsaCaptureBackend {
         uint16_t nodeIndex;
         uint8_t channels;
         uint8_t isGadget;
+        uint8_t hatChannels;
         uint32_t card;
         uint32_t device;
         uint32_t sampleRate;
@@ -210,6 +214,7 @@ struct AlsaCaptureBackend {
         snd_pcm_format_t format;
         int mmapAccess;
         uint64_t xruns;
+        uint64_t lastTransferMs;
         AdaptiveSrcController src;
         char path[64];
         int16_t ioBlock[BUFFER_FRAMES * kMaxChannelsPerThing];
@@ -537,6 +542,16 @@ static bool isGadgetDevice(AudioContext *ctx, uint32_t card, uint32_t device) {
     return false;
 }
 
+static uint8_t hatDeviceChannels(AudioContext *ctx, uint32_t card, uint32_t device) {
+    if (!ctx) return 0;
+    std::lock_guard<std::mutex> lock(ctx->devicesMutex);
+    for (const auto &entry : ctx->devices) {
+        const AudioDeviceInfo &info = entry.second;
+        if (info.cardIndex == card && info.deviceIndex == device) return info.hatChannels;
+    }
+    return 0;
+}
+
 static void captureRingReset(AlsaCaptureStream *s) {
     if (!s) {
         return;
@@ -568,6 +583,7 @@ static void closeCaptureStream(AlsaCaptureStream *s) {
     }
     s->periodFrames = 0;
     s->bufferFrames = 0;
+    s->lastTransferMs = 0;
 }
 
 static void closePlaybackStream(RuntimeGraph::AlsaPlaybackStream *s) {
@@ -580,6 +596,8 @@ static void closePlaybackStream(RuntimeGraph::AlsaPlaybackStream *s) {
     }
     s->periodFrames = 0;
     s->bufferFrames = 0;
+    s->lastTransferMs = 0;
+    s->hatWasEnabled = false;
     resetPlaybackSrc(*s);
 }
 
@@ -589,6 +607,11 @@ static audiox::PcmRetryRegistry gPcmRetry;
 // Runs on the PCM opener thread (or inline when no opener is running).
 static void performPcmOpen(const audiox::PcmOpenRequest &request, audiox::PcmOpenResult *out) {
     const snd_pcm_stream_t direction = request.capture ? SND_PCM_STREAM_CAPTURE : SND_PCM_STREAM_PLAYBACK;
+
+    if (request.hatChannels && request.hatChannels != 2 && request.hatChannels != 8) {
+        out->err = -EINVAL;
+        return;
+    }
 
     // A device that refuses to open at all (e.g. HDMI without a sink) fails the
     // same way for every format/rate, so skip the negotiation sweep.
@@ -604,16 +627,18 @@ static void performPcmOpen(const audiox::PcmOpenRequest &request, audiox::PcmOpe
     const size_t profileCount = buildPcmTimingProfiles(request.targetPeriod, profiles,
                                                         sizeof(profiles) / sizeof(profiles[0]));
 
-    const unsigned rates[] = {SAMPLE_RATE, AUDIO_INPUT_FALLBACK_RATE};
+    const unsigned rates[] = {request.hatChannels ? 48000U : SAMPLE_RATE, AUDIO_INPUT_FALLBACK_RATE};
     uint8_t chAttempts[3] = {};
     size_t chCount = 0;
-    if (request.channels > 0 && request.channels <= kMaxChannelsPerThing) {
+    if (request.hatChannels == 2 || request.hatChannels == 8) {
+        chAttempts[chCount++] = request.hatChannels;
+    } else if (request.channels > 0 && request.channels <= kMaxChannelsPerThing) {
         chAttempts[chCount++] = request.channels;
     }
-    if (chCount == 0 || chAttempts[0] != 2) {
+    if (!request.hatChannels && (chCount == 0 || chAttempts[0] != 2)) {
         chAttempts[chCount++] = 2;
     }
-    if (chAttempts[0] != 1 && (chCount < 2 || chAttempts[1] != 1)) {
+    if (!request.hatChannels && chAttempts[0] != 1 && (chCount < 2 || chAttempts[1] != 1)) {
         chAttempts[chCount++] = 1;
     }
 
@@ -623,12 +648,15 @@ static void performPcmOpen(const audiox::PcmOpenRequest &request, audiox::PcmOpe
 
     int lastErr = 0;
     for (size_t r = 0; r < (sizeof(rates) / sizeof(rates[0])); ++r) {
+        if (request.hatChannels && r != 0) break;
         for (size_t c = 0; c < chCount; ++c) {
             const uint8_t ch = chAttempts[c];
             if (ch == 0 || ch > kMaxChannelsPerThing) {
                 continue;
             }
             for (size_t f = 0; f < 2; ++f) {
+                if (request.hatChannels && f != 0) break;
+                const snd_pcm_format_t format = request.hatChannels ? SND_PCM_FORMAT_S32_LE : formats[f];
                 for (size_t p = 0; p < profileCount; ++p) {
                     snd_pcm_t *pcm = nullptr;
                     snd_pcm_uframes_t period = 0;
@@ -641,7 +669,7 @@ static void performPcmOpen(const audiox::PcmOpenRequest &request, audiox::PcmOpe
                                                            direction,
                                                            rates[r],
                                                            ch,
-                                                           formats[f],
+                                                           format,
                                                            &access,
                                                            profiles[p].periodFrames,
                                                            profiles[p].periods,
@@ -653,12 +681,17 @@ static void performPcmOpen(const audiox::PcmOpenRequest &request, audiox::PcmOpe
                                                            &negotiatedRate);
                     if (openRc != 0 || !pcm) {
                         lastErr = openRc;
-                        out->format = formats[f];
+                        out->format = format;
+                        continue;
+                    }
+                    if (request.hatChannels && negotiatedRate != 48000U) {
+                        audio_pcm_close(pcm, request.path, "HAT rate mismatch");
+                        lastErr = -EINVAL;
                         continue;
                     }
                     out->err = 0;
                     out->pcm = pcm;
-                    out->format = formats[f];
+                    out->format = format;
                     out->channels = ch;
                     out->sampleRate = negotiatedRate;
                     out->periodFrames = static_cast<uint32_t>(period);
@@ -753,6 +786,7 @@ static void maybeReopenStream(Stream *s, bool capture) {
     audiox::PcmOpenRequest request{};
     request.capture = capture;
     request.channels = s->channels;
+    request.hatChannels = s->hatChannels;
     request.bufferLevel = audiox::adaptiveAudioBuffer.level();
     request.targetPeriod = audiox::adaptiveAudioBuffer.targetPeriodFrames(BUFFER_FRAMES);
     snprintf(request.path, sizeof(request.path), "%s", s->path);
@@ -769,14 +803,23 @@ static void maybeReopenStream(Stream *s, bool capture) {
 
 template <typename Stream>
 static Stream *findOpenOwner(Stream *streams, uint16_t count, const audiox::PcmOpenResult &r) {
+    const auto compatible = [&](const Stream &stream) {
+        return !r.pcm || !stream.hatChannels ||
+            (r.channels == stream.hatChannels && r.sampleRate == 48000U &&
+             r.format == SND_PCM_FORMAT_S32_LE);
+    };
     for (uint16_t i = 0; i < count; ++i) {
-        if (streams[i].active && streams[i].openTicket == r.ticket) return &streams[i];
+        if (streams[i].active && streams[i].openTicket == r.ticket) {
+            if (compatible(streams[i])) return &streams[i];
+            streams[i].openTicket = 0;
+        }
     }
     // The stream was rebuilt while the open was in flight: let an offline stream
     // for the same device adopt the handle instead of failing on EBUSY.
     if (!r.pcm) return nullptr;
     for (uint16_t i = 0; i < count; ++i) {
-        if (streams[i].active && !streams[i].pcm && strcmp(streams[i].path, r.path) == 0) return &streams[i];
+        if (streams[i].active && !streams[i].pcm && strcmp(streams[i].path, r.path) == 0 &&
+            compatible(streams[i])) return &streams[i];
     }
     return nullptr;
 }
@@ -839,9 +882,11 @@ bool AlsaCaptureBackend::attachSource(AudioContext *ctx,
     stream.card = card;
     stream.device = device;
     stream.isGadget = isGadgetDevice(ctx, card, device) ? 1U : 0U;
+    stream.hatChannels = hatDeviceChannels(ctx, card, device);
     stream.sampleRate = SAMPLE_RATE;
     stream.channels = static_cast<uint8_t>(thing.outputs == 0
         ? 1U : (thing.outputs > kMaxChannelsPerThing ? kMaxChannelsPerThing : thing.outputs));
+    if (stream.hatChannels) stream.channels = stream.hatChannels;
     snprintf(stream.path, sizeof(stream.path), "hw:%u,%u", static_cast<unsigned>(card), static_cast<unsigned>(device));
     initAdaptiveSrc(&stream.src, 0.50f, 1.0f);
     captureRingReset(&stream);
@@ -1034,6 +1079,7 @@ static void serviceCaptureIo(AlsaCaptureBackend *backend) {
             }
 
             if (framesRead > 0) {
+                if (s.hatChannels) s.lastTransferMs = monotonicMs();
                 if (!s.mmapAccess) {
                     if (s.format == SND_PCM_FORMAT_S32_LE) {
                         int16_t converted[BUFFER_FRAMES * kMaxChannelsPerThing];
@@ -1064,6 +1110,7 @@ static void serviceCaptureIo(AlsaCaptureBackend *backend) {
             }
 
             int err = (framesRead < 0) ? (int)(-framesRead) : EIO;
+            if (s.hatChannels) s.lastTransferMs = 0;
             if (err == EPIPE) ++s.xruns;
             if (err == EPIPE || err == ESTRPIPE || err == EIO) {
                 if (audio_pcm_recover_capture(s.pcm, -err, s.path) < 0) {
@@ -1221,6 +1268,20 @@ static void servicePlaybackIo(AudioContext *ctx, RuntimeGraph *rt) {
             continue;
         }
 
+        const bool hatEnabled = ctx->hatAudioEnabled.load(std::memory_order_acquire);
+        if (s.hatChannels && s.hatWasEnabled && !hatEnabled) {
+            int rc = snd_pcm_drop(s.pcm);
+            if (rc >= 0) rc = snd_pcm_prepare(s.pcm);
+            resetPlaybackSrc(s);
+            s.lastTransferMs = 0;
+            if (rc < 0) {
+                printf("[AUDIO] [ERR] cannot silence HAT playback: %s\n", snd_strerror(rc));
+                closePlaybackStream(&s);
+                s.hatWasEnabled = false;
+                continue;
+            }
+        }
+        s.hatWasEnabled = s.hatChannels && hatEnabled;
         snd_pcm_sframes_t available = snd_pcm_avail_update(s.pcm);
         if (available == -EAGAIN || available == -EINTR) available = 0;
         if (available >= 0) {
@@ -1234,7 +1295,13 @@ static void servicePlaybackIo(AudioContext *ctx, RuntimeGraph *rt) {
             if (s.sourceStep == 0.0) resetPlaybackSrc(s);
             const float gain = s.isGadget
                 ? ctx->gadgetVolume.playbackGain.load(std::memory_order_relaxed) : 1.0f;
-            preparePlaybackBlock(s, rt->inputs[s.nodeIndex], inChannels, gain);
+            float *silent[kMaxChannelsPerThing];
+            for (float *&channel : silent) channel = rt->silence;
+            preparePlaybackBlock(s, s.hatChannels && !hatEnabled ? silent : rt->inputs[s.nodeIndex],
+                                 inChannels, gain);
+            if (s.hatChannels && !hatEnabled)
+                ctx->hatSilenceAck.store(ctx->hatSilenceRequest.load(std::memory_order_acquire),
+                                         std::memory_order_release);
             updatePlaybackClock(s, available);
         }
 
@@ -1253,6 +1320,7 @@ static void servicePlaybackIo(AudioContext *ctx, RuntimeGraph *rt) {
                                       : snd_pcm_writei(s.pcm, buffer, request);
             }
             if (written > 0) {
+                if (s.hatChannels) s.lastTransferMs = monotonicMs();
                 s.pendingOffsetFrames += static_cast<uint32_t>(written);
                 if (s.pendingOffsetFrames == s.pendingFrames)
                     s.pendingFrames = s.pendingOffsetFrames = 0;
@@ -1263,6 +1331,7 @@ static void servicePlaybackIo(AudioContext *ctx, RuntimeGraph *rt) {
             }
             if (written == 0 || written == -EAGAIN || written == -EINTR) break;
             const int err = static_cast<int>(-written);
+            if (s.hatChannels) s.lastTransferMs = 0;
             if (err == EPIPE) ++s.xruns;
             if (err == EPIPE || err == ESTRPIPE || err == EIO) {
                 if (audio_pcm_recover_playback(s.pcm, -err, s.path) < 0) {
@@ -2529,8 +2598,10 @@ static void rebuildRuntimeGraph(AudioContext *ctx,
                     s.card = card;
                     s.device = device;
                     s.isGadget = isGadgetDevice(ctx, card, device) ? 1U : 0U;
+                    s.hatChannels = hatDeviceChannels(ctx, card, device);
                     s.sampleRate = SAMPLE_RATE;
                     s.channels = (thing.inputs == 0) ? 1U : ((thing.inputs > kMaxChannelsPerThing) ? kMaxChannelsPerThing : thing.inputs);
+                    if (s.hatChannels) s.channels = s.hatChannels;
                     snprintf(s.path, sizeof(s.path), "hw:%u,%u", (unsigned)card, (unsigned)device);
                     maybeReopenStream(&s, false);
                     rt->nodeToPlaybackStream[i] = (int16_t)rt->playbackCount;
@@ -2990,6 +3061,23 @@ static void processGraphBlock(AudioContext *ctx, RuntimeGraph *rt, AlsaCaptureBa
     }
     audiox::adaptiveAudioBuffer.publishObserved(activeStreams, largestPeriodFrames,
                                                  largestBufferFrames);
+    uint64_t captureProgress = 0, playbackProgress = 0;
+    for (uint16_t i = 0; i < captureBackend->count; ++i) {
+        const auto &s = captureBackend->streams[i];
+        if (s.hatChannels && s.channels == s.hatChannels && s.pcm && s.sampleRate == 48000 &&
+            s.format == SND_PCM_FORMAT_S32_LE && snd_pcm_state(s.pcm) == SND_PCM_STATE_RUNNING)
+            captureProgress = s.lastTransferMs;
+    }
+    for (uint16_t i = 0; i < rt->playbackCount; ++i) {
+        const auto &s = rt->playback[i];
+        if (s.hatChannels && s.channels == s.hatChannels && s.pcm && s.sampleRate == 48000 &&
+            s.format == SND_PCM_FORMAT_S32_LE && snd_pcm_state(s.pcm) == SND_PCM_STATE_RUNNING)
+            playbackProgress = s.lastTransferMs;
+    }
+    const uint64_t oldCapture = ctx->hatCaptureProgressAtMs.exchange(captureProgress, std::memory_order_acq_rel);
+    const uint64_t oldPlayback = ctx->hatPlaybackProgressAtMs.exchange(playbackProgress, std::memory_order_acq_rel);
+    if ((oldCapture && !captureProgress) || (oldPlayback && !playbackProgress))
+        ctx->hatStreamFaultSequence.fetch_add(1, std::memory_order_release);
 #if AUDIOX_ENABLE_STRESS_TEST
     audiox::audioStressTest.processAudioBlock();
 #endif
@@ -3143,6 +3231,8 @@ static void *audioProcessingThreadMain(void *arg) {
     }
 
     closeAllStreams(&runtime, &captureBackend);
+    ctx->hatCaptureProgressAtMs.store(0, std::memory_order_release);
+    ctx->hatPlaybackProgressAtMs.store(0, std::memory_order_release);
     gPcmOpener = nullptr;
     publishDeviceHealth(ctx, runtime, captureBackend, monotonicMs());
 

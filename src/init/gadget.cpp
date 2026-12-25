@@ -429,6 +429,7 @@ int reloadAudioGadget(void *_context) {
         // The staged file only carries USB settings; keep the live WebUI preferences.
         nextCfg.updateNotificationsOff = saved.updateNotificationsOff;
         nextCfg.updateChannel = saved.updateChannel;
+        nextCfg.hatV1Confirmed = saved.hatV1Confirmed;
         if (context->config->writeConfigFile(&nextCfg) < 0) {
             printf("[INIT] [WARN] gadget reload succeeded but failed to commit staged config\n");
             restore();

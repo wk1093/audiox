@@ -1070,6 +1070,10 @@ static int handleSoundboardMode(HttpServer *server,
 		static const char err[] = "failed to write config\n";
 		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8", err, sizeof(err) - 1);
 	}
+	{
+		std::lock_guard<std::mutex> lock(server->app->hatControlMutex);
+		server->app->hatConfirmed.store(cfg.hatV1Confirmed != 0, std::memory_order_release);
+	}
 
 	if (server->app->audio) {
 		server->app->audio->setSoundboardMode(mode);
@@ -1158,6 +1162,30 @@ static int handleUpdateNotifications(HttpServer *server, int cfd, const char *me
 		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8", err, sizeof(err) - 1);
 	}
 	return replyState(cfg);
+}
+
+static int handleHatConfirmation(HttpServer *server, int cfd, const char *method,
+                                 const char *body, size_t body_len) {
+	if (!server->app || !server->app->config) return -1;
+	if (strcmp(method, "POST") && strcmp(method, "PUT")) return sendMethodNotAllowed(server, cfd);
+	char value[8];
+	if (!body || !body_get_value(body, body_len, "confirmed", value, sizeof(value)) ||
+	    (strcmp(value, "0") && strcmp(value, "1"))) {
+		static const char bad[] = "expected confirmed=0|1\n";
+		return server->sendResponse(cfd, "400 Bad Request", "text/plain", bad, sizeof(bad) - 1);
+	}
+	if (!strcmp(value, "1") && server->app->hatDetection != HatDetection::Detected) {
+		static const char conflict[] = "HAT signature was not detected at boot\n";
+		return server->sendResponse(cfd, "409 Conflict", "text/plain", conflict, sizeof(conflict) - 1);
+	}
+	ConfigData cfg = server->app->config->readConfigFile();
+	cfg.hatV1Confirmed = !strcmp(value, "1");
+	if (server->app->config->writeConfigFile(&cfg) != RET_OK) {
+		static const char error[] = "failed to save HAT confirmation\n";
+		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain", error, sizeof(error) - 1);
+	}
+	const char *result = cfg.hatV1Confirmed ? "{\"confirmed\":true}\n" : "{\"confirmed\":false}\n";
+	return server->sendResponse(cfd, "200 OK", "application/json", result, strlen(result));
 }
 
 static int handleSoundboardOrder(HttpServer *server, int cfd, const char *method,
@@ -5626,6 +5654,11 @@ static int buildSystemInfo(HttpServer *server, char *out, size_t capacity) {
 	const std::string hardware = audiox::system::hardwareTelemetryJson();
 	const std::string worker = server->app && server->app->audio
 		? server->app->audio->audioWorkerStatusJson() : "null";
+	const HatDetection hat = server->app ? server->app->hatDetection : HatDetection::Unsupported;
+	const bool hatConfirmed = server->app && server->app->config &&
+		server->app->config->readConfigFile().hatV1Confirmed;
+	const HatActivationState hatActivation = server->app ?
+		server->app->hatActivation.load(std::memory_order_acquire) : HatActivationState::Inactive;
 	int n = snprintf(out, capacity,
 					 "{\"version\":\"%s\",\"kernel\":\"%s\","
 					 "\"board\":\"%s\","
@@ -5641,6 +5674,7 @@ static int buildSystemInfo(HttpServer *server, char *out, size_t capacity) {
 					 "\"ffmpeg\":\"%s\","
 					 "\"storage\":%s,"
 					 "\"hardware\":%s,"
+					 "\"hat\":{\"detection\":\"%s\",\"confirmed\":%s,\"activation\":\"%s\"},"
 					 "\"audio_worker\":%s,"
 					 "\"audio_health\":{\"xruns\":%llu,\"warning_id\":\"%llu\","
 					 "\"warning_active\":%s},"
@@ -5656,7 +5690,8 @@ static int buildSystemInfo(HttpServer *server, char *out, size_t capacity) {
 					 version_str, kernel_buf, audioxDetectBoard(), model_buf, cpu_freq_mhz,
 					 cpu_count, cpu_times_json, temperature_json,
 					 uptime_secs, mem_total_mb, mem_avail_mb, load1,
-					 ffmpeg_version, storage_json, hardware.c_str(), worker.c_str(),
+					 ffmpeg_version, storage_json, hardware.c_str(), hatDetectionName(hat),
+					 hatConfirmed ? "true" : "false", hatActivationName(hatActivation), worker.c_str(),
 					 (unsigned long long)audiox::audioHealth.total(),
 					 (unsigned long long)warningAt,
 					 audiox::audioHealth.warningActive(now) ? "true" : "false",
@@ -7097,6 +7132,7 @@ int handleApiRequest(HttpServer *server,
 	    return handlePlugins(server, cfd, method, path, body, body_len);
 
 	if (strcmp(path, "/api/system/logs") == 0) return handleSystemLogs(server, cfd, method, query);
+	if (strcmp(path, "/api/system/hat") == 0) return handleHatConfirmation(server, cfd, method, body, body_len);
 	if (strcmp(path, "/api/scenes") == 0 || strncmp(path, "/api/scenes/", 12) == 0)
 		return handleSceneRequest(server, cfd, method, path, query);
 	if (strcmp(path, "/api/system/audio-devices") == 0) return handleAudioDeviceHealth(server, cfd, method);

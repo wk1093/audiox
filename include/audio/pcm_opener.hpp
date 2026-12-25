@@ -16,6 +16,7 @@ struct PcmOpenRequest {
     uint32_t ticket{};
     bool capture{};
     uint8_t channels{};
+    uint8_t hatChannels{};
     uint32_t bufferLevel{};
     uint32_t targetPeriod{};
     char path[64]{};

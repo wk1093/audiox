@@ -117,6 +117,7 @@ struct AudioDeviceInfo {
     uint8_t hasCapture;
     uint8_t isUsb;
     uint8_t isGadget;
+    uint8_t hatChannels;
     uint8_t playbackChannels;
     uint8_t captureChannels;
     char nodeName[64];
@@ -201,6 +202,12 @@ struct AudioContext {
     int processingThreadStarted;
     std::atomic<int> processingThreadRun;
     std::atomic<uint64_t> processingProgressAtMs{0};
+    std::atomic<bool> hatAudioEnabled{false};
+    std::atomic<uint64_t> hatCaptureProgressAtMs{0};
+    std::atomic<uint64_t> hatPlaybackProgressAtMs{0};
+    std::atomic<uint64_t> hatStreamFaultSequence{0};
+    std::atomic<uint64_t> hatSilenceRequest{1};
+    std::atomic<uint64_t> hatSilenceAck{0};
     std::atomic<uint32_t> processingGraphGeneration{0};
     audiox::graph::CompileStatus nativeCompileStatus;
     AudioWorkerSupervisor *workerSupervisor{nullptr};

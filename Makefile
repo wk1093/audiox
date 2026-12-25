@@ -178,6 +178,7 @@ AUDIOX_VERSION_STRING = $(AUDIOX_VERSION_BASE)$(if $(AUDIOX_VERSION_FULL_PRERELE
 # Kernel-style configuration.
 AUDIOX_CONFIG_FILE ?= $(CURDIR)/.config
 HOSTCXX ?= g++
+DTC ?= dtc
 HOST_CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -Werror
 HOST_CXXFLAGS += -isystem $(dir $(TSF_HEADER))
 HOST_NCURSES_CFLAGS ?= $(shell pkg-config --cflags ncursesw 2>/dev/null)
@@ -234,6 +235,8 @@ SHARED_OUT_DIR = $(OUT_DIR)
 endif
 BOOTLOADER_ROOTFS_DIR = $(OUT_DIR)/bootloader_rootfs
 ROOTFS_DIR = $(OUT_DIR)/program_rootfs
+OVERLAY_SRCS = $(sort $(wildcard config/overlays/*.dts))
+OVERLAY_BLOBS = $(patsubst config/overlays/%.dts,$(OUT_DIR)/overlays/%.dtbo,$(OVERLAY_SRCS))
 PROGRAM_STAGE_DIR = $(OUT_DIR)/program_stage
 BOOTLOADER_STAGE_DIR = $(OUT_DIR)/bootloader_stage
 INITRAMFS = $(OUT_DIR)/initramfs.cpio.gz
@@ -779,7 +782,16 @@ $(CURDIR)/web/embedded/node_modules/.audiox-assets-installed: $(CURDIR)/web/embe
 	npm ci --prefix "$(CURDIR)/web/embedded" --ignore-scripts --no-audit --no-fund
 	touch "$@"
 
-rootfs: $(ROOTFS_DIR)/init $(ROOTFS_DIR)/sbin/audiox-main $(ROOTFS_DIR)/sbin/audiox-audio-worker $(GRAPH_COMPILER_BIN) $(DSP_BITCODE_FILES) $(MODULE_LOAD_LIST) $(MODULE_LOAD_BASE_LIST) $(MODULE_LOAD_NORMAL_LIST) bluetooth_firmware $(SBC_STATIC_LIB) $(LUA_STAGED_LICENSE) $(DNSMASQ_BIN) check_dnsmasq_conf web_assets
+.PHONY: overlays
+overlays: $(OVERLAY_BLOBS)
+
+$(OUT_DIR)/overlays/%.dtbo: config/overlays/%.dts
+	$(call step_msg,DTC,$<)
+	$(Q)mkdir -p "$(dir $@)"
+	$(Q)$(DTC) -@ -I dts -O dtb -o "$@.tmp" "$<"
+	$(Q)mv "$@.tmp" "$@"
+
+rootfs: $(ROOTFS_DIR)/init $(ROOTFS_DIR)/sbin/audiox-main $(ROOTFS_DIR)/sbin/audiox-audio-worker $(GRAPH_COMPILER_BIN) $(DSP_BITCODE_FILES) $(MODULE_LOAD_LIST) $(MODULE_LOAD_BASE_LIST) $(MODULE_LOAD_NORMAL_LIST) $(OVERLAY_BLOBS) bluetooth_firmware $(SBC_STATIC_LIB) $(LUA_STAGED_LICENSE) $(DNSMASQ_BIN) check_dnsmasq_conf web_assets
 	$(call step_msg,STAGE,runtime rootfs)
 	$(Q)rm -f "$(ROOTFS_DIR)/sbin/audiox-plugin-worker"
 	$(Q)mkdir -p $(ROOTFS_DIR)/bin $(ROOTFS_DIR)/sbin $(ROOTFS_DIR)/etc
@@ -787,6 +799,8 @@ rootfs: $(ROOTFS_DIR)/init $(ROOTFS_DIR)/sbin/audiox-main $(ROOTFS_DIR)/sbin/aud
 	$(Q)mkdir -p $(ROOTFS_DIR)/etc/www
 	$(Q)mkdir -p "$(ROOTFS_DIR)/usr/share/audiox/dsp"
 	$(Q)cp $(DSP_BITCODE_FILES) "$(ROOTFS_DIR)/usr/share/audiox/dsp/"
+	$(Q)mkdir -p "$(ROOTFS_DIR)/usr/share/audiox/overlays"
+	$(Q)$(if $(OVERLAY_BLOBS),install -m 0644 $(OVERLAY_BLOBS) "$(ROOTFS_DIR)/usr/share/audiox/overlays/",:)
 	$(Q)mkdir -p "$(ROOTFS_DIR)/usr/share/licenses/audiox/tinysoundfont"
 	$(Q)sed -n '22,41p' "$(TSF_HEADER)" > "$(ROOTFS_DIR)/usr/share/licenses/audiox/tinysoundfont/LICENSE"
 	$(Q)mkdir -p $(ROOTFS_DIR)/lib/modules

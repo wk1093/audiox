@@ -39,6 +39,8 @@ static int16_t captureSample;
 static unsigned captureReads;
 static unsigned playbackWrites;
 static int16_t playbackSample;
+static int32_t playbackSample32;
+static bool inspectPlayback32;
 static bool modelPlayback = false;
 static snd_pcm_state_t modeledState = SND_PCM_STATE_PREPARED;
 static snd_pcm_uframes_t modeledQueued = 0, modeledBuffer = 0;
@@ -83,6 +85,8 @@ extern "C" snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buffer, 
     assert(pcm == &testPcm);
     ++playbackWrites;
     playbackSample = static_cast<const int16_t *>(buffer)[(frames - 1U) * 2U];
+    if (inspectPlayback32)
+        playbackSample32 = static_cast<const int32_t *>(buffer)[(frames - 1U) * 2U];
     if (modelPlayback) {
         if (modeledState == SND_PCM_STATE_XRUN) return -EPIPE;
         if (modeledBlocked) return -EAGAIN;
@@ -1253,6 +1257,89 @@ static void fakeSlowOpen(const audiox::PcmOpenRequest &request, audiox::PcmOpenR
 
 static void fakeDiscard(audiox::PcmOpenResult &result) { result.pcm = nullptr; }
 
+static void testHatSilentPlayback() {
+    auto context = std::make_unique<AudioContext>(nullptr);
+    auto runtime = std::make_unique<RuntimeGraph>();
+    runtime->snapshot.thingCount = 1;
+    runtime->snapshot.things[0].inputs = 2;
+    runtime->playbackCount = 1;
+    auto &output = runtime->playback[0];
+    output.pcm = &testPcm;
+    output.channels = output.hatChannels = 2;
+    output.format = SND_PCM_FORMAT_S16_LE;
+    output.sampleRate = 48000;
+    for (unsigned ch = 0; ch < 2; ++ch) {
+        runtime->inputs[0][ch] = runtime->inputStorage[0][ch];
+        std::fill_n(runtime->inputs[0][ch], BUFFER_FRAMES, 0.5f);
+    }
+    playbackSample = -1;
+    servicePlaybackIo(context.get(), runtime.get());
+    assert(playbackSample == 0);
+    assert(context->hatSilenceAck.load() == context->hatSilenceRequest.load());
+    assert(runtime->inputs[0][0][0] == 0.5f);
+    context->hatAudioEnabled.store(true);
+    for (unsigned i = 0; i < 10 && playbackSample == 0; ++i)
+        servicePlaybackIo(context.get(), runtime.get());
+    assert(playbackSample > 0);
+    output.hatWasEnabled = false;
+    output.format = SND_PCM_FORMAT_S32_LE;
+    resetPlaybackSrc(output);
+    context->hatAudioEnabled.store(false);
+    inspectPlayback32 = true;
+    playbackSample32 = -1;
+    servicePlaybackIo(context.get(), runtime.get());
+    assert(playbackSample32 == 0);
+    context->hatAudioEnabled.store(true);
+    for (unsigned i = 0; i < 10 && playbackSample32 == 0; ++i)
+        servicePlaybackIo(context.get(), runtime.get());
+    assert(playbackSample32 > 0);
+    inspectPlayback32 = false;
+    output.pcm = nullptr;
+}
+
+static void testHatPcmFormat() {
+    for (bool capture : {false, true}) {
+        for (uint8_t channels : {uint8_t{2}, uint8_t{8}}) {
+            audiox::PcmOpenRequest request{};
+            snprintf(request.path, sizeof(request.path), "null");
+            request.capture = capture;
+            request.channels = 1;
+            request.hatChannels = channels;
+            request.targetPeriod = BUFFER_FRAMES;
+            audiox::PcmOpenResult result{};
+            performPcmOpen(request, &result);
+            assert(result.err == 0 && result.pcm);
+            assert(result.channels == channels && result.sampleRate == 48000);
+            assert(result.format == SND_PCM_FORMAT_S32_LE);
+            assert(snd_pcm_close(result.pcm) == 0);
+        }
+    }
+    audiox::PcmOpenRequest invalid{};
+    snprintf(invalid.path, sizeof(invalid.path), "null");
+    invalid.hatChannels = 3;
+    audiox::PcmOpenResult rejected{};
+    performPcmOpen(invalid, &rejected);
+    assert(rejected.err == -EINVAL && !rejected.pcm);
+
+    RuntimeGraph::AlsaPlaybackStream stream{};
+    stream.active = 1;
+    stream.hatChannels = 8;
+    stream.openTicket = 7;
+    snprintf(stream.path, sizeof(stream.path), "hw:1,0");
+    audiox::PcmOpenResult stale{};
+    stale.ticket = 7;
+    stale.pcm = &testPcm;
+    stale.channels = 2;
+    stale.sampleRate = 48000;
+    stale.format = SND_PCM_FORMAT_S16_LE;
+    snprintf(stale.path, sizeof(stale.path), "hw:1,0");
+    assert(!findOpenOwner(&stream, 1, stale));
+    assert(stream.openTicket == 0);
+    stale.channels = 8;
+    stale.format = SND_PCM_FORMAT_S32_LE;
+    assert(findOpenOwner(&stream, 1, stale) == &stream);
+}
+
 static void testPcmOpenBackoff() {
     audiox::PcmRetryRegistry registry;
     assert(registry.shouldAttempt("hw:4,0", false, 0));
@@ -1330,6 +1417,8 @@ static void testPcmOpenBackoff() {
 }
 
 int main(int argc, char **argv) {
+    testHatSilentPlayback();
+    testHatPcmFormat();
     if (argc == 2 && strcmp(argv[1], "--playback-only") == 0) {
         testAdaptivePlaybackPriming();
         testPlaybackClockDrift();

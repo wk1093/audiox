@@ -147,6 +147,7 @@ struct ConfigData {
     // Zero (the default for configs without the key) keeps WebUI update notifications enabled.
     uint8_t updateNotificationsOff;
     uint8_t updateChannel;
+    uint8_t hatV1Confirmed;
     uint32_t schemaVersion;
 };
 

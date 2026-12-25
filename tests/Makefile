@@ -54,6 +54,25 @@ $(OUT_DIR)/host/audiox-system-history-test: tests/native/system/system_history_t
 test-hardware-power-button: $(OUT_DIR)/host/audiox-hardware-power-button-test
 	$(call run_test,test-hardware-power-button,"$<")
 
+.PHONY: test-hardware-hat
+test-native: test-hardware-hat
+test-hardware-hat: $(OUT_DIR)/host/audiox-hardware-hat-test $(OUT_DIR)/host/audiox-hat-activation-test
+	$(call run_test,test-hardware-hat,"$<")
+	$(call run_test,audiox-hat-activation-test,"$(OUT_DIR)/host/audiox-hat-activation-test")
+
+$(OUT_DIR)/host/audiox-hardware-hat-test: tests/native/hardware/hardware_hat_test.cpp src/system/hardware_hat.cpp include/hardware_hat.hpp
+	@mkdir -p "$(dir $@)"
+	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Iinclude -Wl,--wrap=ioctl -Wl,--wrap=close -Wl,--wrap=usleep \
+		-Wl,--wrap=opendir -Wl,--wrap=readdir -Wl,--wrap=closedir -Wl,--wrap=open \
+		-Wl,--wrap=fstat -Wl,--wrap=read -Wl,--wrap=write -Wl,--wrap=mkdir -Wl,--wrap=rmdir \
+		-o "$@" tests/native/hardware/hardware_hat_test.cpp src/system/hardware_hat.cpp
+
+$(OUT_DIR)/host/audiox-hat-activation-test: tests/native/hardware/hardware_hat_activation_test.cpp src/init/init.cpp src/context.cpp include/hardware_hat.hpp include/context.hpp $(wildcard include/audio/*.hpp)
+	@mkdir -p "$(dir $@)"
+	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Wno-unused-function -Wno-unused-parameter -Iinclude \
+		-ffunction-sections -fdata-sections -Wl,--gc-sections \
+		-o "$@" tests/native/hardware/hardware_hat_activation_test.cpp src/context.cpp -pthread
+
 $(OUT_DIR)/host/audiox-hardware-telemetry-test: tests/native/hardware/hardware_telemetry_test.cpp src/system/hardware_telemetry.cpp src/init/power_button.cpp include/hardware_telemetry.hpp include/hardware_power_button.hpp
 	@mkdir -p "$(dir $@)"
 	$(call step_msg,TESTCC,$@)
@@ -75,6 +94,11 @@ test-build-dependencies:
 	$(call run_test,build_parallelism_test.sh,bash tests/build/build_parallelism_test.sh)
 	$(call run_test,graph_llvm_release_test.sh,bash tests/build/graph_llvm_release_test.sh)
 	$(call run_test,dev_target_test.sh,bash tests/build/dev_target_test.sh)
+
+.PHONY: test-overlays
+test-native: test-overlays
+test-overlays:
+	$(call run_test,overlay_build_test.sh,bash tests/build/overlay_build_test.sh)
 
 .PHONY: test-image-layout
 test-native: test-image-layout
@@ -372,7 +396,7 @@ SOUNDBOARD_CONFIG_TEST_SRCS = tests/native/config/soundboard_config_test.cpp src
 	src/system/usage_telemetry_store.cpp src/system/usage_telemetry.cpp \
 	src/config/basic.cpp src/config/midi_map.cpp src/config/backup.cpp src/config/storage.cpp \
 	src/midi/midi.cpp src/midi/controls.cpp src/scripting/runtime.cpp src/midi/usb.cpp src/scripting/keyboard.cpp src/scripting/script.cpp src/scripting/storage.cpp src/scripting/utilities.cpp src/audio/setup.cpp src/audio/worker.cpp src/audio/plugins.cpp src/audio/gadget_volume.cpp src/audio/processing_fx.cpp src/audio/midi_clip.cpp \
-	src/http/server.cpp src/http/logs.cpp src/init/recovery.cpp src/touch/touch.cpp src/bluetooth/hci.cpp \
+	src/http/server.cpp src/http/logs.cpp src/init/recovery.cpp src/system/hardware_hat.cpp src/touch/touch.cpp src/bluetooth/hci.cpp \
 	$(AUDIO_EFFECT_SRCS)
 
 SOUNDBOARD_FRAMEBUFFER_TEST_SRCS = src/framebuffer/hardware.cpp src/framebuffer/drawing.cpp src/framebuffer/kms.cpp
@@ -442,13 +466,13 @@ $(OUT_DIR)/host/audiox-config-backup-test: tests/native/config/config_backup_tes
 	$(call step_msg,TESTCC,$@)
 	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Iinclude -Wl,--wrap=fsync -o "$@" tests/native/config/config_backup_test.cpp src/config/backup.cpp
 
-$(OUT_DIR)/host/audiox-config-backup-http-test: tests/native/config/config_backup_http_test.cpp tests/native/audio/soundfont_fixture.hpp src/config/backup.cpp src/http/server.cpp src/http/api.cpp src/http/soundfonts.cpp src/audio/effects/soundfont.cpp src/scripting/keyboard.cpp $(TSF_HEADER) src/audio/midi_clip.cpp $(wildcard include/config/*.hpp include/http/*.hpp include/desktop/*.hpp) include/json.hpp include/update_archive.hpp include/watchdog_heartbeat.hpp $(wildcard include/midi/*.hpp include/scripting/*.hpp)
+$(OUT_DIR)/host/audiox-config-backup-http-test: tests/native/config/config_backup_http_test.cpp tests/native/audio/soundfont_fixture.hpp src/config/backup.cpp src/http/server.cpp src/http/api.cpp src/http/soundfonts.cpp src/system/hardware_hat.cpp src/audio/effects/soundfont.cpp src/scripting/keyboard.cpp $(TSF_HEADER) src/audio/midi_clip.cpp $(wildcard include/config/*.hpp include/http/*.hpp include/desktop/*.hpp) include/json.hpp include/update_archive.hpp include/watchdog_heartbeat.hpp $(wildcard include/midi/*.hpp include/scripting/*.hpp)
 	@mkdir -p "$(dir $@)"
 	$(call step_msg,TESTCC,$@)
 	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Wno-format-truncation -Wno-unused-parameter -Iinclude \
 		-DROOT_MOUNT_POINT='"."' -ffunction-sections -fdata-sections -Wl,--gc-sections \
 		-o "$@" tests/native/config/config_backup_http_test.cpp src/config/backup.cpp src/audio/midi_clip.cpp \
-		src/http/soundfonts.cpp src/audio/effects/soundfont.cpp src/scripting/keyboard.cpp -pthread
+		src/http/soundfonts.cpp src/system/hardware_hat.cpp src/audio/effects/soundfont.cpp src/scripting/keyboard.cpp -pthread
 
 test-audio-pcm-recover: $(OUT_DIR)/host/audiox-audio-pcm-recover-test $(OUT_DIR)/host/audiox-audio-pcm-setup-test
 	$(call run_test,test-audio-pcm-recover,"$<")
@@ -525,12 +549,12 @@ $(OUT_DIR)/host/audiox-audio-worker-fixture: tests/native/audio/audio_worker_fix
 	$(call step_msg,TESTCC,$@)
 	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Iinclude -o "$@" "$<" -pthread
 
-$(OUT_DIR)/host/audiox-audio-worker-api-test: tests/native/audio/audio_worker_api_test.cpp src/audio/worker.cpp src/audio/plugin_registry.cpp src/audio/midi_clip.cpp src/http/api.cpp src/http/server.cpp $(wildcard include/audio/*.hpp)
+$(OUT_DIR)/host/audiox-audio-worker-api-test: tests/native/audio/audio_worker_api_test.cpp src/audio/worker.cpp src/audio/plugin_registry.cpp src/audio/midi_clip.cpp src/http/api.cpp src/http/server.cpp src/system/hardware_hat.cpp $(wildcard include/audio/*.hpp)
 	@mkdir -p "$(dir $@)"
 	$(call step_msg,TESTCC,$@)
 	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Wno-unused-function -Wno-unused-parameter -Wno-format-truncation -Iinclude \
 		-ffunction-sections -fdata-sections -Wl,--gc-sections \
-		-o "$@" tests/native/audio/audio_worker_api_test.cpp src/audio/worker.cpp src/audio/plugin_registry.cpp src/audio/midi_clip.cpp src/http/server.cpp -pthread -lm
+		-o "$@" tests/native/audio/audio_worker_api_test.cpp src/audio/worker.cpp src/audio/plugin_registry.cpp src/audio/midi_clip.cpp src/http/server.cpp src/system/hardware_hat.cpp -pthread -lm
 
 .PHONY: test-audio-worker-plugins
 test-native: test-audio-worker-plugins

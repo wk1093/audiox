@@ -1,0 +1,72 @@
+/dts-v1/;
+/plugin/;
+
+/ {
+    compatible = "brcm,bcm2712";
+
+    fragment@0 {
+        target = <&i2s_clk_consumer>;
+        __overlay__ {
+            #sound-dai-cells = <0>;
+            pinctrl-names = "default";
+            pinctrl-0 = <&audiox_i2s1_18_27>;
+            status = "okay";
+        };
+    };
+
+    fragment@1 {
+        target = <&rp1_gpio>;
+        __overlay__ {
+            audiox_i2s1_18_27: audiox_i2s1_18_27 {
+                function = "i2s1";
+                pins = "gpio18", "gpio19", "gpio20", "gpio21",
+                       "gpio22", "gpio23", "gpio24", "gpio25",
+                       "gpio26", "gpio27";
+                bias-disable;
+            };
+
+        };
+    };
+
+    fragment@2 {
+        target-path = "/";
+        __overlay__ {
+            audiox_dac: audiox-dac {
+                #sound-dai-cells = <0>;
+                compatible = "linux,spdif-dit";
+            };
+
+            audiox_adc: audiox-adc {
+                #sound-dai-cells = <0>;
+                compatible = "linux,spdif-dir";
+            };
+
+            audiox_sound: audiox-sound {
+                compatible = "simple-audio-card";
+                simple-audio-card,name = "AudioX-v1-Pi5";
+                #address-cells = <1>;
+                #size-cells = <0>;
+
+                simple-audio-card,dai-link@0 {
+                    reg = <0>;
+                    format = "i2s";
+                    bitclock-master = <&dac_codec>;
+                    frame-master = <&dac_codec>;
+                    playback-only;
+                    cpu { sound-dai = <&i2s_clk_consumer>; };
+                    dac_codec: codec { sound-dai = <&audiox_dac>; };
+                };
+
+                simple-audio-card,dai-link@1 {
+                    reg = <1>;
+                    format = "i2s";
+                    bitclock-master = <&adc_codec>;
+                    frame-master = <&adc_codec>;
+                    capture-only;
+                    cpu { sound-dai = <&i2s_clk_consumer>; };
+                    adc_codec: codec { sound-dai = <&audiox_adc>; };
+                };
+            };
+        };
+    };
+};

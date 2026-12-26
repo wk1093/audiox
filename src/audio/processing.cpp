@@ -1764,18 +1764,27 @@ static bool consumeMidiEvents(AudioContext *ctx, RuntimeGraph *rt) {
     if (!ctx || !rt) {
         return false;
     }
-    uint32_t read = ctx->midiQueueRead.load(std::memory_order_relaxed);
-    const uint32_t write = ctx->midiQueueWrite.load(std::memory_order_acquire);
+    uint32_t read = ctx->midiRingRead->load(std::memory_order_relaxed);
+    const uint32_t write = ctx->midiRingWrite->load(std::memory_order_acquire);
     if (read == write) {
         return false;
     }
     bool delivered = false;
     while (read != write) {
-        const AudioMidiEvent ev = ctx->midiQueue[read % AudioContext::kMidiQueueCap];
+        const AudioMidiEvent ev = ctx->midiRing[read % AudioContext::kMidiQueueCap];
         ++read;
+        if (ev.queuedAtMs != 0) {
+            const uint64_t now = audiox::healthMonotonicMs();
+            if (now >= ev.queuedAtMs) {
+                const uint64_t delay = now - ev.queuedAtMs;
+                if (delay > ctx->midiPeakQueueMs.load(std::memory_order_relaxed))
+                    ctx->midiPeakQueueMs.store(delay, std::memory_order_relaxed);
+                ctx->midiTimedNoteOns.fetch_add(1, std::memory_order_release);
+            }
+        }
         delivered |= dispatchMidiToGraph(rt, ev.status, ev.data0, ev.data1, ev.targetId, true);
     }
-    ctx->midiQueueRead.store(read, std::memory_order_release);
+    ctx->midiRingRead->store(read, std::memory_order_release);
     return delivered;
 }
 

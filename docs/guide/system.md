@@ -97,6 +97,23 @@ redaction of arbitrary log text. Missing logs are marked unavailable. Use the
 normal log viewer separately when you need details, and review private logs
 before sharing them.
 
+On Raspberry Pi 5, the summary also reports how many note-on events the audio
+worker received and the longest delay from queuing one to processing it
+(`midi_timing`). These counts apply to the current audio worker run and do not
+record which notes were played.
+`input_thread` is `true` when MIDI devices are read on the dedicated input
+thread.
+It also reports the longest main control-loop pass after startup
+(`main_loop_peak_ms`), how many passes took 20 ms or more, and the slowest step
+in the longest pass (for example `display` or `http`). With the input thread
+running, long passes delay MIDI mappings, lights and scripts but not
+keyboard-mode notes.
+The slowest web request handled after startup is reported as
+`slowest_http_request` (method and route only; names, IDs and query strings are
+replaced with `*` or dropped) with its duration in `slowest_http_request_ms`.
+Web UI files (pages, scripts, styles and fonts) are served by the network
+thread and do not appear there; only API requests use the control loop.
+
 ### Fan curve
 
 Open **Fan curve** in the CPU Temperature card to configure the four automatic speed steps. Drag the graph points or focus one and use the arrow keys (Shift + arrow adjusts speed more finely); temperature thresholds must increase and stay farther apart than the hysteresis. A fan must be connected to the Pi 5 fan header; this does not control USB, GPIO, or case-specific fans.

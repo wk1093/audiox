@@ -2714,6 +2714,19 @@ static int openUploadStage() {
     return open(HTTP_STAGE_DIR, O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
 }
 
+// Web UI files only read html_path, so they are answered here instead of waiting behind API calls on the
+// main loop. Anything not found falls through to the main loop's normal handling.
+static bool serveStaticOnTransport(HttpServer *server, HttpExchange &request, const char *path) {
+    exchange = &request;
+    const bool index = !strcmp(path, "/") || !strcmp(path, "/index.html");
+    const int rc = index ? server->sendFilePath(-1, server->html_path, "text/html; charset=utf-8")
+                         : server->sendStaticFromWebRoot(-1, path);
+    exchange = nullptr;
+    if (rc == 0) return true;
+    request.response.clear();
+    return false;
+}
+
 static bool receiveHttp(HttpServer *server, HttpConnection &connection,
                         WebSocketDelivery *delivery, std::weak_ptr<HttpExchange> &largeUpload,
                         uint64_t now) {
@@ -2809,6 +2822,13 @@ static bool receiveHttp(HttpServer *server, HttpConnection &connection,
                 return true;
             }
             largeUpload = connection.request;
+        }
+        if (!strcmp(method, "GET") && !request.api && !headers.contentLength &&
+            serveStaticOnTransport(server, request, path)) {
+            request.header.resize(end);
+            request.complete.store(true);
+            connection.queued = true;
+            return true;
         }
         connection.parsed = true;
         connection.remaining = headers.contentLength;
@@ -3189,6 +3209,33 @@ int HttpServer::startSocket() {
     return RET_OK;
 }
 
+void HttpServer::recordSlowRequest(const std::string &header, uint64_t elapsedMs) {
+    if (elapsedMs <= slowestRequestMs) return;
+    // Keep "METHOD /route/words" only: stop at a query or at a segment that may name user content.
+    std::string route;
+    const size_t space = header.find(' ');
+    if (space == std::string::npos || space > 8) return;
+    route.assign(header, 0, space + 1);
+    unsigned segments = 0;
+    for (size_t i = space + 1; i < header.size() && segments < 4; ++segments) {
+        if (header[i] != '/') break;
+        size_t end = i + 1;
+        while (end < header.size() && header[end] != '/' && header[end] != '?' && header[end] != ' ') ++end;
+        bool plain = end > i + 1;
+        for (size_t c = i + 1; c < end && plain; ++c)
+            plain = (header[c] >= 'a' && header[c] <= 'z') || (header[c] >= '0' && header[c] <= '9') ||
+                    header[c] == '-' || header[c] == '_';
+        if (!plain) {
+            route += "/*";
+            break;
+        }
+        route.append(header, i, end - i);
+        i = end;
+    }
+    slowestRequestMs = elapsedMs;
+    snprintf(slowestRequest, sizeof(slowestRequest), "%s", route.c_str());
+}
+
 void HttpServer::poll() {
     if (!transport) return;
     const uint64_t now = httpMonotonicMs();
@@ -3198,23 +3245,31 @@ void HttpServer::poll() {
             printf("[HTTP] [ERR] reboot/shutdown failed: %s\n", strerror(errno));
     }
     pollSoundImport(this, now);
-    std::shared_ptr<HttpExchange> request;
-    {
-        std::lock_guard<std::mutex> lock(transport->mutex);
-        if (!transport->requests.empty()) {
+    // Drain a burst of page-load requests in one tick instead of one per main-loop iteration,
+    // but stop after a short budget so slow handlers cannot starve the rest of the loop.
+    const uint64_t budgetEnd = now + 8;
+    while (true) {
+        std::shared_ptr<HttpExchange> request;
+        {
+            std::lock_guard<std::mutex> lock(transport->mutex);
+            if (transport->requests.empty()) break;
             request = std::move(transport->requests.front());
             transport->requests.pop_front();
         }
-    }
-    if (request && !request->disconnected.load()) {
-        exchange = request.get();
-        handleClient(this, -1);
-        exchange = nullptr;
-        if (request->soundImport && transport->sound.pid >= 0 && !transport->sound.request) {
-            transport->sound.request = request;
-        } else {
-            request->complete.store(true);
+        if (!request->disconnected.load()) {
+            const bool timed = app && app->mainLoopTimingEnabled && bootStartupStable();
+            const uint64_t startedMs = timed ? httpMonotonicMs() : 0;
+            exchange = request.get();
+            handleClient(this, -1);
+            exchange = nullptr;
+            if (timed) recordSlowRequest(request->header, httpMonotonicMs() - startedMs);
+            if (request->soundImport && transport->sound.pid >= 0 && !transport->sound.request) {
+                transport->sound.request = request;
+            } else {
+                request->complete.store(true);
+            }
         }
+        if (transport->rebootAt || httpMonotonicMs() >= budgetEnd) break;
     }
     publishWebSocketEvents(this, httpMonotonicMs());
 }

@@ -67,6 +67,9 @@ struct HttpServer {
     size_t body_len;
     char requestHost[256]{};
     bool apiRequest{};
+    // Pi 5 MIDI diagnostics: slowest request handled on the main loop after startup.
+    uint64_t slowestRequestMs{};
+    char slowestRequest[64]{};
     std::unique_ptr<HttpTransport> transport;
     // Transport-owned after start; kept here for the protocol helpers.
     HttpWebSocketClient websocketClients[HTTP_WEBSOCKET_CLIENTS]{};
@@ -79,6 +82,7 @@ struct HttpServer {
     int startSocket() WARN_UNUSED;
 
     void poll();
+    void recordSlowRequest(const std::string &header, uint64_t elapsedMs);
     void rebootAfterResponse(int command);
     bool canRespond(int cfd) const;
     int requestDesktopRoute(uint32_t stream, uint32_t sink, uint32_t *id = nullptr,

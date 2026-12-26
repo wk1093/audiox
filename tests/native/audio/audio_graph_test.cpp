@@ -192,6 +192,42 @@ int main() {
         assert(diagnostics.find("\"line_limit\":128") != std::string::npos);
         assert(diagnostics.find(escaped) == std::string::npos);
         assert(diagnostics.find("alsa_") == std::string::npos);
+        assert(diagnostics.find("\"midi_timing\"") == std::string::npos);
+        audio->midiTimingEnabled = true;
+        const auto midiDiagnostics = [&] {
+            return request([&](int fd) { return handleDiagnosticSummary(&http, fd, "GET"); });
+        };
+        assert(midiDiagnostics().find("\"midi_timing\":{\"note_on_events\":0,\"peak_queue_ms\":null}") != std::string::npos);
+        audio->midiPeakQueueMs.store(23);
+        audio->midiTimedNoteOns.store(2);
+        assert(midiDiagnostics().find("\"midi_timing\":{\"note_on_events\":2,\"peak_queue_ms\":23}") != std::string::npos);
+        app.mainLoopTimingEnabled = true;
+        app.mainLoopPeakMs = 34;
+        app.mainLoopStalls = 3;
+        app.mainLoopPeakStep = "display";
+        app.mainLoopPeakStepMs = 31;
+        assert(midiDiagnostics().find("\"peak_queue_ms\":23,\"main_loop_peak_ms\":34,"
+                                      "\"main_loop_stalls_over_20ms\":3,\"main_loop_peak_step\":\"display\","
+                                      "\"main_loop_peak_step_ms\":31,\"slowest_http_request\":null,"
+                                      "\"slowest_http_request_ms\":0}") != std::string::npos);
+        http.recordSlowRequest("GET /api/system/info?x=1 HTTP/1.1\r\n", 40);
+        http.recordSlowRequest("GET /api/sfx/My%20Song.wav HTTP/1.1\r\n", 30);
+        assert(midiDiagnostics().find("\"slowest_http_request\":\"GET /api/system/info\","
+                                      "\"slowest_http_request_ms\":40}") != std::string::npos);
+        http.recordSlowRequest("DELETE /api/sfx/My%20Song.wav HTTP/1.1\r\n", 50);
+        assert(midiDiagnostics().find("\"slowest_http_request\":\"DELETE /api/sfx/*\"") != std::string::npos);
+        http.slowestRequestMs = 0;
+        http.slowestRequest[0] = '\0';
+        assert(midiDiagnostics().find("input_thread") == std::string::npos);
+        {
+            MidiContext midi(&app);
+            const std::string withMidi = midiDiagnostics();
+            assert(withMidi.find(std::string("\"slowest_http_request_ms\":0,\"input_thread\":") +
+                                 (midi.inputThreadRunning() ? "true}" : "false}")) != std::string::npos);
+        }
+        app.midi = nullptr;
+        app.mainLoopTimingEnabled = false;
+        audio->midiTimingEnabled = false;
         if (strcmp(audioxDetectBoard(), "pi5") != 0) {
             const auto unavailableFan = request([&](int fd) {
                 return handlePi5FanConfig(&http, fd, "GET", nullptr, 0);

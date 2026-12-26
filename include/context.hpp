@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 
 struct AudioContext;
 struct MidiContext;
@@ -13,7 +14,7 @@ struct BluetoothContext;
 
 struct Audiox {
     AudioContext *audio;
-    MidiContext *midi;
+    MidiContext *midi{nullptr};
     ScriptContext *scripts{nullptr};
     TouchContext *touch;
     FramebufferContext *fb;
@@ -21,6 +22,12 @@ struct Audiox {
     HttpServer *http;
     BluetoothContext *bluetooth;
     bool ready;
+    // Pi 5 main-loop stall diagnostics, written and read on the main thread only.
+    bool mainLoopTimingEnabled{false};
+    uint64_t mainLoopPeakMs{0};
+    uint64_t mainLoopStalls{0};
+    const char *mainLoopPeakStep{nullptr};
+    uint64_t mainLoopPeakStepMs{0};
 
     Audiox();
 

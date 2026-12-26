@@ -313,6 +313,15 @@ void testHarp() {
                     fastDampParams, state.get());
     }
     assert(!harpHasPendingAudio(*state));
+
+    // Note-Off in the same block as its Note-On (fast "slap") still releases the string.
+    harpMidiEvent(state.get(), 0x90, 64, 120);
+    harpMidiEvent(state.get(), 0x80, 64, 0);
+    for (int block = 0; block < 120 && harpHasPendingAudio(*state); ++block) {
+        processHarp({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()),
+                    fastDampParams, state.get());
+    }
+    assert(!harpHasPendingAudio(*state));
 }
 
 void testPiano() {
@@ -345,6 +354,15 @@ void testPiano() {
 
     // Releasing sustain pedal triggers voice release and eventual silence.
     pianoMidiEvent(state.get(), 0xB0, 64, 0);
+    for (int block = 0; block < 60 && pianoHasPendingAudio(*state); ++block) {
+        processPiano({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()), params,
+                     state.get());
+    }
+    assert(!pianoHasPendingAudio(*state));
+
+    // Note-Off in the same block as its Note-On (fast chord "slap") still releases every key.
+    for (uint8_t n : {uint8_t(57), uint8_t(60), uint8_t(64)}) pianoMidiEvent(state.get(), 0x90, n, 110);
+    for (uint8_t n : {uint8_t(57), uint8_t(60), uint8_t(64)}) pianoMidiEvent(state.get(), 0x80, n, 0);
     for (int block = 0; block < 60 && pianoHasPendingAudio(*state); ++block) {
         processPiano({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()), params,
                      state.get());
@@ -469,6 +487,16 @@ void testPrimitiveSynth() {
         }
         assert(!primitiveSynthHasPendingAudio(*state));
     }
+
+    // Note-Off in the same block as its Note-On still releases the voice.
+    resetPrimitiveSynth(state.get());
+    primitiveSynthMidiEvent(state.get(), 0x90, 67, 110);
+    primitiveSynthMidiEvent(state.get(), 0x80, 67, 0);
+    for (int block = 0; block < 80 && primitiveSynthHasPendingAudio(*state); ++block) {
+        processPrimitiveSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
+                              uint32_t(outL.size()), params, state.get());
+    }
+    assert(!primitiveSynthHasPendingAudio(*state));
 
     // Sustain pedal holds note until released.
     resetPrimitiveSynth(state.get());

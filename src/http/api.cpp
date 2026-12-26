@@ -27,6 +27,9 @@
 #include "json.hpp"
 #include "audio/plugin_registry.hpp"
 #include <algorithm>
+#include <mutex>
+#include <string>
+#include <pthread.h>
 
 #include <ctype.h>
 #include <cmath>
@@ -5171,6 +5174,35 @@ static int handleSystemShutdown(HttpServer *server,
 	return ret;
 }
 
+static void runFfmpegVersion(const char *ffmpeg_path, char *out, size_t out_sz);
+
+static struct {
+	std::mutex mutex;
+	struct stat checkedStat{}, pendingStat{};
+	char path[256] = {};
+	char cached[256] = {};
+	bool checking = false, checked = false;
+} ffmpegVersionCheck;
+
+static void *runFfmpegVersionCheck(void *) {
+	auto &check = ffmpegVersionCheck;
+	char path[sizeof(check.path)];
+	{
+		std::lock_guard<std::mutex> lock(check.mutex);
+		snprintf(path, sizeof(path), "%s", check.path);
+	}
+	char version[sizeof(check.cached)];
+	runFfmpegVersion(path, version, sizeof(version));
+	std::lock_guard<std::mutex> lock(check.mutex);
+	snprintf(check.cached, sizeof(check.cached), "%s", version);
+	check.checkedStat = check.pendingStat;
+	check.checked = true;
+	check.checking = false;
+	return nullptr;
+}
+
+// Polled every 3 s by each open web UI. Running ffmpeg can take hundreds of ms (cold binary load), and HTTP
+// handlers run on the main loop that also reads MIDI input, so the check runs on a background thread.
 static void getFfmpegVersion(char *out, size_t out_sz) {
 	if (!out || out_sz < 2) {
 		printf("[API] getFfmpegVersion: invalid output buffer\n");
@@ -5183,7 +5215,32 @@ static void getFfmpegVersion(char *out, size_t out_sz) {
 		snprintf(out, out_sz, "Unavailable");
 		return;
 	}
+	struct stat current{};
+	const bool exists = stat(ffmpeg_path, &current) == 0;
+	std::lock_guard<std::mutex> lock(ffmpegVersionCheck.mutex);
+	auto &check = ffmpegVersionCheck;
+	const bool changed = !check.checked || current.st_ino != check.checkedStat.st_ino ||
+		current.st_size != check.checkedStat.st_size || current.st_mtim.tv_sec != check.checkedStat.st_mtim.tv_sec ||
+		current.st_mtim.tv_nsec != check.checkedStat.st_mtim.tv_nsec;
+	if (exists && changed && !check.checking) {
+		check.checking = true;
+		check.pendingStat = current;
+		snprintf(check.path, sizeof(check.path), "%s", ffmpeg_path);
+		pthread_attr_t attr;
+		pthread_t thread;
+		bool started = pthread_attr_init(&attr) == 0;
+		if (started) {
+			pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+			started = pthread_create(&thread, &attr, runFfmpegVersionCheck, nullptr) == 0;
+			pthread_attr_destroy(&attr);
+		}
+		if (!started) check.checking = false;
+	}
+	const char *cached = check.cached;
+	snprintf(out, out_sz, "%s", cached[0] ? cached : (exists ? "Checking" : "Unavailable"));
+}
 
+static void runFfmpegVersion(const char *ffmpeg_path, char *out, size_t out_sz) {
 	int pipefd[2];
 	if (pipe(pipefd) < 0) {
 		printf("[API] getFfmpegVersion: pipe() failed\n");
@@ -6071,6 +6128,28 @@ static int handleDiagnosticSummary(HttpServer *server, int cfd, const char *meth
 	}
 	std::string response = "{\"format\":\"audiox-diagnostics-v1\",\"system\":";
 	response += system;
+	const auto *audio = server->app ? server->app->audio : nullptr;
+	if (audio && audio->midiTimingEnabled) {
+		const auto samples = audio->midiTimedNoteOns.load(std::memory_order_acquire);
+		const auto peak = audio->midiPeakQueueMs.load(std::memory_order_relaxed);
+		response += ",\"midi_timing\":{\"note_on_events\":" + std::to_string(samples) +
+			",\"peak_queue_ms\":" + (samples ? std::to_string(peak) : "null");
+		if (server->app && server->app->mainLoopTimingEnabled) {
+			const auto &app = *server->app;
+			response += ",\"main_loop_peak_ms\":" + std::to_string(app.mainLoopPeakMs) +
+				",\"main_loop_stalls_over_20ms\":" + std::to_string(app.mainLoopStalls) +
+				",\"main_loop_peak_step\":" +
+				(app.mainLoopPeakStep ? "\"" + std::string(app.mainLoopPeakStep) + "\"" : std::string("null")) +
+				",\"main_loop_peak_step_ms\":" + std::to_string(app.mainLoopPeakStepMs) +
+				",\"slowest_http_request\":" +
+				(server->slowestRequest[0] ? "\"" + audiox::json::escape(server->slowestRequest) + "\""
+										   : std::string("null")) +
+				",\"slowest_http_request_ms\":" + std::to_string(server->slowestRequestMs);
+		}
+		if (server->app && server->app->midi)
+			response += ",\"input_thread\":" + std::string(server->app->midi->inputThreadRunning() ? "true" : "false");
+		response += "}";
+	}
 	response += ",\"privacy\":\"Raw log messages, device identifiers, configuration, pairing records, scripts and audio are omitted.\",\"logs\":[";
 	for (unsigned i = 0; i < 2; ++i) {
 		const char *source = i == 0 ? "stdout" : "stderr";

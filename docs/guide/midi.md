@@ -137,6 +137,15 @@ input generally. **Reload** reads the saved sampler configuration.
 
 ## MIDI instruments and synthesizers
 
+AudioX reads MIDI devices on a dedicated real-time input thread. Notes,
+sustain, controllers and pitch bend from devices in **Keyboard** mode go from
+that thread straight to the active instrument's audio thread through shared
+memory, so they do not wait for screen drawing, web requests or other control
+work. Mappings, lights, scripts and passthrough are still handled by the
+control loop, which wakes as soon as input arrives. Audio buffer settings are
+unchanged. If the input thread cannot start, AudioX logs a warning and reads
+MIDI on the control loop instead.
+
 Built-in synthesizers (**Harp Synth** and **Piano Synth (WIP)**) and MIDI-capable
 `.axm` plugins (`midi=1`) can hook into the same configured **Keyboard Channel**
 as the sampler:

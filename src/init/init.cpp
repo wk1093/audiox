@@ -69,6 +69,43 @@ static uint64_t monotonicMs() {
     return (uint64_t)ts.tv_sec * 1000U + (uint64_t)ts.tv_nsec / 1000000U;
 }
 
+// Attributes main-loop time to its slowest step; MIDI input waits for the whole loop body.
+struct MainLoopTimer {
+    Audiox &app;
+    uint64_t startMs{}, lastMs{}, slowestMs{};
+    const char *current{}, *slowest{};
+
+    void begin() {
+        if (!app.mainLoopTimingEnabled) return;
+        startMs = lastMs = monotonicMs();
+        slowestMs = 0;
+        current = slowest = nullptr;
+    }
+    void step(const char *next) {
+        if (!app.mainLoopTimingEnabled) return;
+        const uint64_t now = monotonicMs();
+        if (current && now - lastMs > slowestMs) {
+            slowestMs = now - lastMs;
+            slowest = current;
+        }
+        current = next;
+        lastMs = now;
+    }
+    void end() {
+        if (!app.mainLoopTimingEnabled) return;
+        step(nullptr);
+        // Startup work (config load, first scans) is not what delays notes while playing.
+        if (!bootStartupStable()) return;
+        const uint64_t total = lastMs - startMs;
+        if (total >= 20) ++app.mainLoopStalls;
+        if (total > app.mainLoopPeakMs) {
+            app.mainLoopPeakMs = total;
+            app.mainLoopPeakStep = slowest;
+            app.mainLoopPeakStepMs = slowestMs;
+        }
+    }
+};
+
 static void drawPowerButtonStatus(FramebufferContext *fb, const char *title,
                                   const char *detail, unsigned char r,
                                   unsigned char g, unsigned char b) {
@@ -234,7 +271,10 @@ int main() {
     fb.bootStatus("Starting HTTP server...");
     HttpServer http(&mainContext);
     BluetoothContext bluetooth(&mainContext);
-    PowerButton powerButton(strcmp(audioxDetectBoard(), "pi5") == 0);
+    const bool isPi5 = strcmp(audioxDetectBoard(), "pi5") == 0;
+    audio.midiTimingEnabled = isPi5;
+    mainContext.mainLoopTimingEnabled = isPi5;
+    PowerButton powerButton(isPi5);
 
     // starts the initial worker threads
     // these might get removed or new threads added based on config, and auto device discovery
@@ -243,6 +283,9 @@ int main() {
 
     fb.bootStatus("Starting bluetooth thread...");
     HANDLE_ERROR(bluetooth.start());
+
+    // Keyboard notes reach the synth from this thread instead of waiting for the main loop.
+    if (!midi.startInputThread()) printf("[MIDI] [WARN] input thread unavailable; reading MIDI on the main loop\n");
 
     HANDLE_ERROR(http.startSocket());
     audiox::mdns::Responder mdns(USB_NET_IFACE, AUDIOX_MDNS_HOSTNAME);
@@ -257,35 +300,51 @@ int main() {
     int poweroffResultFd = -1;
     bool poweroffPending = false;
     bool poweroffFailed = false;
+    MainLoopTimer loopTimer{mainContext};
     while (1) {
-        // nothing in this loop is super high-importance, so I am going to add a small delay to give the kernel 
-        // more of an opportunity to dedicate resources to audio processing.
-        usleep(10000); // 10ms
+        // Keep the control-loop pause while still handling MIDI input as soon as it arrives.
+        midi.serviceInputWhileIdle(10);
+        loopTimer.begin();
         const uint64_t nowMs = monotonicMs();
+        loopTimer.step("logs");
         if (nowMs - lastHeartbeatMs >= 1000) {
             flushLogsPeriodic(nowMs);
             lastHeartbeatMs = nowMs;
             audioxWatchdogHeartbeat();
         }
+        loopTimer.step("events");
         mainContext.eventLoop();
+        loopTimer.step("kernel_log");
         audiox::diagnostics::pollKernelLog();
+        loopTimer.step("boot_recovery");
         pollBootRecovery(audio.processingProgressAtMs.load(std::memory_order_acquire));
+        loopTimer.step("hardware");
         if (hardware.poll().displayChanged) fb.displayEvent();
         fb.checkForFramebuffer();
+        loopTimer.step("touch");
         if (fb.isReady()) {
             touch.checkForDevice();
             touch.poll();
+            loopTimer.step("display");
             if (!poweroffPending && !poweroffFailed) fb.drawMain(&touch.state);
         } else if (touch.isReady()) {
             touch.suspend();
         }
+        loopTimer.step("history");
         audiox::system::pollSystemHistory(nowMs);
+        loopTimer.step("telemetry");
         audiox::telemetry::poll(mainContext, nowMs);
+        loopTimer.step("http");
         http.poll();
+        loopTimer.step("mdns");
         mdns.poll();
+        loopTimer.step("audio");
         audio.poll(); // no audio processing, only hotplug/talking to config for device/routing settings.
+        loopTimer.step("midi");
         midi.poll();
+        loopTimer.step("scripts");
         mainContext.scripts->pollScriptLifecycle(nowMs, bootStartupStable());
+        loopTimer.end();
         if (poweroffPending) {
             int rebootError = 0;
             const ssize_t count = read(poweroffResultFd, &rebootError, sizeof(rebootError));

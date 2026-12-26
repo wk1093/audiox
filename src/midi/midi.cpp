@@ -4,6 +4,7 @@
 
 #include <dirent.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <errno.h>
 #include <fcntl.h>
@@ -16,7 +17,14 @@
 #include <sys/stat.h>
 #include <sys/reboot.h>
 #include <time.h>
+#include <stdint.h>
 #include <unistd.h>
+#include <mutex>
+#include <pthread.h>
+#include <sched.h>
+#include <string>
+#include <sys/eventfd.h>
+#include <vector>
 
 #include "audio/context.hpp"
 #include "audio/processing_fx.hpp"
@@ -370,6 +378,238 @@ static int sfxInPlayingList(const MidiContext *midi, const char *sfxPath) {
 
 } // namespace
 
+// Reads every device input on its own real-time thread. Keyboard-mode notes go straight to the synth from
+// here; all bytes are then handed to the main loop for mappings, lights, scripts and passthrough.
+class MidiInputLane {
+public:
+    struct Chunk {
+        bool dispatched;
+        std::string bytes;
+    };
+
+    explicit MidiInputLane(MidiContext &midi) : midi_(midi) {}
+    ~MidiInputLane() { stop(); }
+
+    bool start() {
+        control_ = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        mainWake_ = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        if (control_ < 0 || mainWake_ < 0) {
+            printf("[MIDI] [WARN] input thread unavailable: eventfd: %s\n", strerror(errno));
+            return false;
+        }
+        const int rc = pthread_create(&thread_, nullptr, threadMain, this);
+        if (rc != 0) {
+            printf("[MIDI] [WARN] input thread unavailable: %s\n", strerror(rc));
+            return false;
+        }
+        started_ = true;
+        return true;
+    }
+
+    void stop() {
+        if (started_) {
+            stopping_.store(true, std::memory_order_release);
+            signal(control_);
+            pthread_join(thread_, nullptr);
+            started_ = false;
+        }
+        for (auto &entry : entries_) close(entry->fd);
+        entries_.clear();
+        if (control_ >= 0) close(control_);
+        if (mainWake_ >= 0) close(mainWake_);
+        control_ = mainWake_ = -1;
+    }
+
+    int wakeFd() const { return mainWake_; }
+
+    uint64_t add(int fd, bool keyboard, const char *path) {
+        const int owned = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+        if (owned < 0) {
+            printf("[MIDI] [WARN] %s: input thread cannot share device: %s\n", path, strerror(errno));
+            return 0;
+        }
+        auto entry = std::make_unique<Entry>();
+        entry->fd = owned;
+        entry->keyboard = keyboard;
+        copyBounded(entry->path, sizeof(entry->path), path);
+        std::lock_guard<std::mutex> lock(mutex_);
+        entry->serial = nextSerial_++;
+        const uint64_t serial = entry->serial;
+        entries_.push_back(std::move(entry));
+        signal(control_);
+        return serial;
+    }
+
+    // Stops reading the device; bytes already read are returned so the main loop's note state stays complete.
+    void remove(uint64_t serial, std::vector<Chunk> &rest) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (Entry *entry = find(serial)) {
+            rest.swap(entry->pending);
+            entry->pendingBytes = 0;
+            entry->removed = true;
+            signal(control_);
+        }
+    }
+
+    // Returns true once the device failed or disconnected.
+    bool take(uint64_t serial, std::vector<Chunk> &out) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        Entry *entry = find(serial);
+        if (!entry) return true;
+        out.swap(entry->pending);
+        entry->pendingBytes = 0;
+        return entry->failed;
+    }
+
+    void setKeyboard(uint64_t serial, bool keyboard) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (Entry *entry = find(serial)) {
+            entry->keyboard = keyboard;
+            entry->parser = {};
+        }
+    }
+
+    void setInstrument(const char *id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        copyBounded(instrument_, sizeof(instrument_), id ? id : "");
+    }
+
+private:
+    struct Entry {
+        uint64_t serial{};
+        int fd{-1};
+        bool keyboard{}, failed{}, removed{}, overflowWarned{};
+        char path[256]{};
+        MidiInput parser;
+        std::vector<Chunk> pending;
+        size_t pendingBytes{};
+    };
+    // Bounds memory if the main loop stops draining; normal playing stays far below this.
+    static constexpr size_t kMaxPendingBytes = 64 * 1024;
+    static constexpr int kRealtimePriority = 70;
+
+    static void signal(int fd) {
+        const uint64_t one = 1;
+        if (fd >= 0) (void)!write(fd, &one, sizeof(one));
+    }
+
+    Entry *find(uint64_t serial) {
+        for (auto &entry : entries_) {
+            if (entry->serial == serial && !entry->removed) return entry.get();
+        }
+        return nullptr;
+    }
+
+    static void *threadMain(void *arg) {
+        static_cast<MidiInputLane *>(arg)->run();
+        return nullptr;
+    }
+
+    void run() {
+        pthread_setname_np(pthread_self(), "audiox-midi");
+        sched_param priority{};
+        priority.sched_priority = kRealtimePriority;
+        const int rc = pthread_setschedparam(pthread_self(), SCHED_FIFO, &priority);
+        if (rc != 0) printf("[MIDI] [WARN] input thread runs without real-time priority: %s\n", strerror(rc));
+        std::vector<pollfd> fds;
+        std::vector<Entry *> polled;
+        while (!stopping_.load(std::memory_order_acquire)) {
+            fds.assign(1, pollfd{control_, POLLIN, 0});
+            polled.clear();
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                for (auto it = entries_.begin(); it != entries_.end();) {
+                    if ((*it)->removed) {
+                        close((*it)->fd);
+                        it = entries_.erase(it);
+                        continue;
+                    }
+                    if (!(*it)->failed) {
+                        fds.push_back({(*it)->fd, POLLIN, 0});
+                        polled.push_back(it->get());
+                    }
+                    ++it;
+                }
+            }
+            if (::poll(fds.data(), fds.size(), -1) < 0) {
+                if (errno == EINTR) continue;
+                printf("[MIDI] [WARN] input thread wait failed: %s\n", strerror(errno));
+                usleep(10000);
+                continue;
+            }
+            if (fds[0].revents) {
+                uint64_t count;
+                (void)!read(control_, &count, sizeof(count));
+            }
+            bool notify = false;
+            for (size_t i = 0; i < polled.size(); ++i) {
+                if (!fds[i + 1].revents) continue;
+                std::lock_guard<std::mutex> lock(mutex_);
+                // Entries are only erased by this thread, so the pointer is still valid.
+                if (!polled[i]->removed) notify |= service(*polled[i], fds[i + 1].revents);
+            }
+            if (notify) signal(mainWake_);
+        }
+    }
+
+    bool service(Entry &entry, short revents) {
+        uint8_t buf[4096];
+        bool changed = false;
+        for (unsigned batch = 0; batch < 64; ++batch) {
+            const ssize_t n = read(entry.fd, buf, sizeof(buf));
+            if (n > 0) {
+                if (entry.keyboard) {
+                    for (ssize_t i = 0; i < n; ++i) {
+                        uint8_t status = 0, d0 = 0, d1 = 0;
+                        if (!midiParseByte(&entry.parser, buf[i], &status, &d0, &d1)) continue;
+                        const uint8_t kind = status & 0xF0;
+                        if (kind == 0x80 || kind == 0x90 || kind == 0xB0 || kind == 0xE0)
+                            midi_.dispatchKeyboardMidi(status, d0, d1, instrument_);
+                    }
+                }
+                changed |= append(entry, buf, static_cast<size_t>(n));
+                continue;
+            }
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0) printf("[MIDI] [WARN] read %s failed: %s\n", entry.path, strerror(errno));
+            entry.failed = true;
+            return true;
+        }
+        if (revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            entry.failed = true;
+            changed = true;
+        }
+        return changed;
+    }
+
+    bool append(Entry &entry, const uint8_t *bytes, size_t length) {
+        if (!length) return false;
+        if (entry.pendingBytes + length > kMaxPendingBytes) {
+            if (!entry.overflowWarned) printf("[MIDI] [WARN] %s: main loop is not draining MIDI input\n", entry.path);
+            entry.overflowWarned = true;
+            return true;
+        }
+        entry.overflowWarned = false;
+        if (entry.pending.empty() || entry.pending.back().dispatched != entry.keyboard)
+            entry.pending.push_back({entry.keyboard, {}});
+        entry.pending.back().bytes.append(reinterpret_cast<const char *>(bytes), length);
+        entry.pendingBytes += length;
+        return true;
+    }
+
+    MidiContext &midi_;
+    std::mutex mutex_;
+    std::vector<std::unique_ptr<Entry>> entries_;
+    uint64_t nextSerial_{1};
+    char instrument_[sizeof(MidiContext::activeInstrumentId)]{};
+    int control_{-1};
+    int mainWake_{-1};
+    pthread_t thread_{};
+    bool started_{false};
+    std::atomic<bool> stopping_{false};
+};
+
 MidiContext::MidiContext(Audiox *context)
     : app(context),
       fd(-1),
@@ -406,6 +646,42 @@ MidiContext::MidiContext(Audiox *context)
     for (int i = 0; i < 128; ++i) {
         ledStateByNote[i] = 255;
     }
+}
+
+MidiContext::~MidiContext() { stopInputThread(); }
+
+bool MidiContext::startInputThread() {
+    if (lane) return true;
+    auto next = std::make_unique<MidiInputLane>(*this);
+    if (!next->start()) return false;
+    next->setInstrument(activeInstrumentId);
+    lane = std::move(next);
+    for (auto &input : inputs) {
+        if (input.fd >= 0 && !input.laneSerial)
+            input.laneSerial = lane->add(input.fd, input.keyboard, input.path);
+    }
+    printf("[MIDI] [INFO] input thread started\n");
+    return true;
+}
+
+void MidiContext::stopInputThread() {
+    if (!lane) return;
+    const uint64_t now = monotonicMillis();
+    for (auto &input : inputs) {
+        if (!input.laneSerial) continue;
+        std::vector<MidiInputLane::Chunk> rest;
+        lane->remove(input.laneSerial, rest);
+        input.laneSerial = 0;
+        for (const auto &chunk : rest)
+            consumeInput(input, reinterpret_cast<const uint8_t *>(chunk.bytes.data()), chunk.bytes.size(), now,
+                         chunk.dispatched);
+    }
+    lane.reset();
+}
+
+void MidiContext::addInput(MidiInput input) {
+    if (lane && input.fd >= 0) input.laneSerial = lane->add(input.fd, input.keyboard, input.path);
+    inputs.push_back(input);
 }
 
 void MidiContext::disconnect() {
@@ -531,6 +807,7 @@ int MidiContext::reloadSoundboardMappings() {
         audiox::effects::SlotParams params = {};
         if (app->audio->getEffectParams(activeInstrumentId, &params) != RET_OK) {
             activeInstrumentId[0] = '\0';
+            if (lane) lane->setInstrument(activeInstrumentId);
         }
     }
     cachedMidiMap = data;
@@ -573,6 +850,8 @@ void MidiContext::setActiveInstrument(const char *effectId) {
         refreshLightingFromState();
         return;
     }
+    // Switch the input thread first so no new note reaches the old instrument after its notes-off.
+    if (lane) lane->setInstrument(next);
     if (app && app->audio) {
         if (activeInstrumentId[0]) {
             if (sustainActive) (void)app->audio->sendMidiToEffect(activeInstrumentId, 0xB0u, 64u, 0u);
@@ -630,22 +909,25 @@ void MidiContext::selectSamplerSound(const char *sfxPath) {
     refreshLightingFromState();
 }
 
-void MidiContext::dispatchKeyboardMidi(uint8_t msgStatus, uint8_t msgD0, uint8_t msgD1) {
+void MidiContext::dispatchKeyboardMidi(uint8_t msgStatus, uint8_t msgD0, uint8_t msgD1, const char *instrument) {
     if (!app || !app->audio) return;
+    const char *active = instrument ? instrument : activeInstrumentId;
     const uint8_t msgCh = (uint8_t)(msgStatus & 0x0Fu);
-    if (activeInstrumentId[0]) {
-        (void)app->audio->sendMidiToEffect(activeInstrumentId, msgStatus, msgD0, msgD1, msgCh);
+    if (active[0]) {
+        (void)app->audio->sendMidiToEffect(active, msgStatus, msgD0, msgD1, msgCh);
     }
-    dispatchAlwaysMidi(msgStatus, msgD0, msgD1);
+    dispatchAlwaysMidi(msgStatus, msgD0, msgD1, false, active);
 }
 
-void MidiContext::dispatchAlwaysMidi(uint8_t msgStatus, uint8_t msgD0, uint8_t msgD1, bool controllerOnly) {
+void MidiContext::dispatchAlwaysMidi(uint8_t msgStatus, uint8_t msgD0, uint8_t msgD1, bool controllerOnly,
+                                     const char *instrument) {
     if (!app || !app->audio) return;
+    const char *active = instrument ? instrument : activeInstrumentId;
     const uint8_t msgCh = msgStatus & 15u;
     AudioEffectSlotState fxList[AUDIO_GRAPH_MAX_THINGS] = {};
     const int fxCount = app->audio->listEffects(fxList, AUDIO_GRAPH_MAX_THINGS);
     for (int fi = 0; fi < fxCount; ++fi) {
-        if (strcmp(fxList[fi].thingId, activeInstrumentId) == 0) continue;
+        if (strcmp(fxList[fi].thingId, active) == 0) continue;
         audiox::effects::SlotParams p = {};
         if (app->audio->getEffectParams(fxList[fi].thingId, &p) == RET_OK &&
             p.enabled &&
@@ -934,7 +1216,7 @@ void MidiContext::poll() {
             for (const auto &mode : cachedMidiMap.deviceModes) {
                 if (strcmp(input.id, mode.id) == 0) input.keyboard = mode.keyboard;
             }
-            inputs.push_back(input);
+            addInput(input);
             printf("[MIDI] CONNECTED %s%s (mappings=%u, mapped_vel=%u play_vel=%u)\n",
                    candidates[i].path,
                    candidates[i].isUsb ? " (USB)" : "",
@@ -961,13 +1243,491 @@ void MidiContext::poll() {
     for (auto &input : inputs) if (input.fd >= 0) pollInput(input, now);
 }
 
+void MidiContext::serviceInputWhileIdle(int idleMs) {
+    using namespace std::chrono;
+    const auto deadline = steady_clock::now() + milliseconds(idleMs);
+    std::vector<pollfd> ready;
+    std::vector<size_t> owner;
+    while (true) {
+        const auto remaining = ceil<milliseconds>(deadline - steady_clock::now()).count();
+        if (remaining <= 0) return;
+        ready.clear();
+        owner.clear();
+        if (lane) {
+            ready.push_back({lane->wakeFd(), POLLIN, 0});
+            owner.push_back(SIZE_MAX);
+        }
+        for (size_t i = 0; i < inputs.size(); ++i) {
+            if (inputs[i].fd < 0 || (inputs[i].laneSerial && lane)) continue;
+            ready.push_back({inputs[i].fd, POLLIN, 0});
+            owner.push_back(i);
+        }
+        if (ready.empty()) {
+            usleep(static_cast<useconds_t>(remaining) * 1000U);
+            return;
+        }
+        const int rc = ::poll(ready.data(), ready.size(), static_cast<int>(remaining));
+        if (rc == 0) return;
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            printf("[MIDI] [WARN] input wait failed: %s\n", strerror(errno));
+            usleep(static_cast<useconds_t>(remaining) * 1000U);
+            return;
+        }
+        const uint64_t now = monotonicMillis();
+        for (size_t i = 0; i < ready.size(); ++i) {
+            if (ready[i].revents == 0) continue;
+            if (owner[i] != SIZE_MAX) {
+                if (owner[i] < inputs.size()) processInput(inputs[owner[i]], now, ready[i].revents);
+                continue;
+            }
+            uint64_t count;
+            (void)!read(ready[i].fd, &count, sizeof(count));
+            for (auto &input : inputs) {
+                if (input.fd >= 0 && input.laneSerial && lane) processInput(input, now, 0);
+            }
+        }
+    }
+}
+
 void MidiContext::pollInput(MidiInput &input, uint64_t now) {
+    if (input.laneSerial && lane) {
+        processInput(input, now, 0);
+        return;
+    }
     struct pollfd pfd;
     memset(&pfd, 0, sizeof(pfd));
     pfd.fd = input.fd;
     pfd.events = POLLIN | POLLERR | POLLHUP;
     int prc = ::poll(&pfd, 1, 0);
-    if (prc > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+    processInput(input, now, prc > 0 ? pfd.revents : 0);
+}
+
+// Applies one block of device bytes on the main loop. synthDispatched means the input thread already sent
+// keyboard-mode notes to the synth, so only note state, lights and scripts are updated here.
+void MidiContext::consumeInput(MidiInput &input, const uint8_t *buf, size_t n, uint64_t now, bool synthDispatched) {
+    for (size_t i = 0; i < n; ++i) {
+        bool capturedToggle = false;
+        input.stream.feed(buf[i], [&](const uint8_t *message, size_t length) {
+            if (input.keyboard) {
+                // Keyboard notes must not overwrite normal controllers' filtering state.
+                if (!input.host) scripts.usb.forward(message, length, false, true, false);
+                return;
+            }
+            uint8_t kind = message[0] & 0xf0;
+            uint8_t channel = message[0] & 15;
+            uint8_t number = length > 1 ? message[1] : 0;
+            const bool noteEvent = length == 3 && (kind == 0x80 || kind == 0x90);
+            if ((kind == 0x80 || kind == 0x90 || kind == 0xa0) &&
+                (resolveMappedAction(cachedMidiMap, number, channel) == MIDI_ACTION_PASSTHROUGH_TOGGLE ||
+                 input.toggleDown[channel][number])) {
+                capturedToggle = true;
+                if (noteEvent) {
+                    const bool pressed = kind == 0x90 && message[2] != 0;
+                    const bool wasDown = input.toggleDown[channel][number];
+                    input.toggleDown[channel][number] = pressed;
+                    if (pressed && !wasDown) setPassthroughOnly(!passthroughOnly);
+                }
+                return;
+            }
+            if (passthroughOnly) {
+                if (!input.host) scripts.usb.forward(message, length, false, true);
+                return;
+            }
+            bool mapped = false;
+            if (kind == 0x80 || kind == 0x90 || kind == 0xa0) {
+                mapped = resolveMappedAction(cachedMidiMap, number, channel) != MIDI_ACTION_NONE ||
+                         resolveEffectToggleTarget(cachedMidiMap, number) != nullptr ||
+                         (cachedMidiMap.samplerKeyboardEnabled &&
+                          channel == cachedMidiMap.samplerKeyboardChannel);
+                for (uint32_t j = 0; j < cachedMidiMap.mappingCount; ++j) {
+                    if (cachedMidiMap.mappings[j].note == number) mapped = true;
+                }
+                for (uint32_t j = 0; j < cachedMidiMap.chordCount; ++j) {
+                    const auto &chord = cachedMidiMap.chords[j];
+                    if (!chord.midiEnabled || chord.channel != channel || chord.note != number ||
+                        j >= scripts.compiledMacroCount || !scripts.macroValid[j]) continue;
+                    mapped = true;
+                    if (length == 3 && (kind == 0x80 || kind == 0x90)) {
+                        bool pressed = kind == 0x90 && message[2] != 0;
+                        scripts.macroPressed[j] = pressed;
+                        const auto eventKind = pressed ? ScriptEventKind::NoteOn : ScriptEventKind::NoteOff;
+                        if (scripts.macroEventMasks[j] & (1U << static_cast<unsigned>(eventKind))) {
+                            ScriptEvent event{channel, number, message[2], pressed};
+                            event.kind = eventKind;
+                            scripts.queueMacroEvent(j, event);
+                        }
+                        refreshLightingFromState();
+                    }
+                }
+            } else if (kind == 0xb0 || kind == 0xe0) {
+                if (cachedMidiMap.samplerKeyboardEnabled &&
+                    channel == (cachedMidiMap.samplerKeyboardChannel & 0x0Fu) &&
+                    activeInstrumentId[0]) {
+                    mapped = true;
+                }
+                if (kind == 0xb0) {
+                    for (unsigned j = 0; j < scripts.compiledMacroCount; ++j) {
+                        const auto &macro = scripts.compiledMacros[j];
+                        if (macro.midiEnabled && macro.channel == channel && macro.note == number &&
+                            (scripts.macroEventMasks[j] & 4)) mapped = true;
+                    }
+                    for (uint32_t j = 0; j < cachedMidiMap.ccVolumeMappingCount; ++j) {
+                        if (cachedMidiMap.ccVolumeMappings[j].cc == number) mapped = true;
+                    }
+                    for (uint32_t j = 0; j < cachedMidiMap.effectCcMappingCount; ++j) {
+                        if (cachedMidiMap.effectCcMappings[j].cc == number) mapped = true;
+                    }
+                }
+            }
+            if (!input.host) scripts.usb.forward(message, length, mapped);
+        });
+        uint8_t status = 0;
+        uint8_t d0 = 0;
+        uint8_t d1 = 0;
+        if (!midiParseByte(&input, buf[i], &status, &d0, &d1)) {
+            continue;
+        }
+        if (!input.keyboard && (capturedToggle || passthroughOnly)) continue;
+
+        const uint8_t kind = (uint8_t)(status & 0xF0);
+        const uint8_t channel = (uint8_t)(status & 0x0F);
+        int isNoteOn = (kind == 0x90 && d1 > 0);
+        int isNoteOff = (kind == 0x80) || (kind == 0x90 && d1 == 0);
+        int isCc = (kind == 0xB0);
+        int isPitchBend = (kind == 0xE0);
+
+        if (!input.keyboard && (!cachedMidiMap.samplerKeyboardEnabled ||
+            channel != (cachedMidiMap.samplerKeyboardChannel & 15u)) &&
+            (isNoteOn || isNoteOff || isCc || isPitchBend)) {
+            trackHostMidi(input, status, d0, d1, HOST_MIDI_CONTROLLER);
+            dispatchAlwaysMidi(status, d0, d1, true);
+        }
+
+        if (input.keyboard) {
+            if (isNoteOn || isNoteOff) input.toggleDown[channel][d0] = isNoteOn;
+            if (isCc && d0 == 64) input.sustain[channel] = d1 >= 64;
+            if (isNoteOn) {
+                ++lastNoteSeq;
+                lastNote = d0;
+                lastVelocity = d1;
+                lastChannel = channel;
+            }
+            if (!synthDispatched && (isNoteOn || isNoteOff || isCc || isPitchBend))
+                dispatchKeyboardMidi(status, d0, d1);
+            if (isNoteOn && !activeInstrumentId[0] && samplerSelectedValid && app->audio) {
+                char path[256];
+                if (buildAbsoluteSfxPath(samplerSelectedSfx, path, sizeof(path)) != RET_OK ||
+                    app->audio->triggerSfxPitch(path, audiox::processing::semitoneToPitchRatio(
+                        int(d0) - int(cachedMidiMap.samplerRootNote))) != RET_OK) {
+                    printf("[MIDI] [WARN] keyboard sample trigger failed: %s note=%u\n", input.path, d0);
+                }
+            }
+            continue;
+        }
+
+        auto dispatchKeyboardChannelMidi = [&](uint8_t msgStatus, uint8_t msgD0, uint8_t msgD1) {
+            if (!app->audio || !cachedMidiMap.samplerKeyboardEnabled ||
+                channel != (cachedMidiMap.samplerKeyboardChannel & 0x0Fu)) {
+                return;
+            }
+            trackHostMidi(input, msgStatus, msgD0, msgD1, HOST_MIDI_KEYBOARD);
+            dispatchKeyboardMidi(msgStatus, msgD0, msgD1);
+        };
+
+        if (isPitchBend) {
+            dispatchKeyboardChannelMidi(status, d0, d1);
+            continue;
+        }
+
+        if (isCc) {
+            if (d0 == 64u && cachedMidiMap.samplerKeyboardEnabled &&
+                channel == (cachedMidiMap.samplerKeyboardChannel & 0x0Fu)) {
+                sustainActive = (d1 >= 64u) ? 1U : 0U;
+                refreshLightingFromState();
+            }
+            dispatchKeyboardChannelMidi(status, d0, d1);
+            ScriptEvent event{channel, d0, d1, false};
+            event.kind = ScriptEventKind::ControlChange;
+            scripts.dispatchMacroEvent(event);
+            ++lastCcSeq;
+            lastCc = d0;
+            lastCcValue = d1;
+
+            float gain = ((float)d1 / 127.0f) * 2.0f;
+            uint32_t cvCount = cachedMidiMap.ccVolumeMappingCount;
+            if (cvCount > MIDI_CC_VOLUME_MAPPINGS_MAX) {
+                cvCount = MIDI_CC_VOLUME_MAPPINGS_MAX;
+            }
+            for (uint32_t cvi = 0; cvi < cvCount; ++cvi) {
+                if (cachedMidiMap.ccVolumeMappings[cvi].cc == d0 &&
+                    cachedMidiMap.ccVolumeMappings[cvi].thingId[0] &&
+                    app->audio) {
+                    app->audio->setThingGain(cachedMidiMap.ccVolumeMappings[cvi].thingId, gain);
+                    printf("[MIDI] CC ch=%u n=%u v=%u -> volume %s=%.3f\n",
+                           (unsigned)channel,
+                           (unsigned)d0,
+                           (unsigned)d1,
+                           cachedMidiMap.ccVolumeMappings[cvi].thingId,
+                           (double)gain);
+                }
+            }
+
+            uint32_t fxCcCount = cachedMidiMap.effectCcMappingCount;
+            if (fxCcCount > MIDI_EFFECT_CC_MAPPINGS_MAX) {
+                fxCcCount = MIDI_EFFECT_CC_MAPPINGS_MAX;
+            }
+            for (uint32_t fxi = 0; fxi < fxCcCount; ++fxi) {
+                const MidiEffectCcMapping &fxMap = cachedMidiMap.effectCcMappings[fxi];
+                if (fxMap.cc != d0 || !fxMap.effectId[0] || !fxMap.param[0] || !app->audio) {
+                    continue;
+                }
+
+                float normalized = (float)d1 / 127.0f;
+                if (app->audio->setEffectParamNormalized(fxMap.effectId,
+                                                          fxMap.param,
+                                                          normalized) == RET_OK) {
+                    printf("[MIDI] CC ch=%u n=%u v=%u -> effect %s.%s=%.3f\n",
+                           (unsigned)channel,
+                           (unsigned)d0,
+                           (unsigned)d1,
+                           fxMap.effectId,
+                           fxMap.param,
+                           (double)normalized);
+                }
+            }
+            continue;
+        }
+
+        if (!isNoteOn && !isNoteOff) {
+            continue;
+        }
+
+        if (isNoteOff) {
+            const bool onKeyboardCh = cachedMidiMap.samplerKeyboardEnabled &&
+                channel == (cachedMidiMap.samplerKeyboardChannel & 0x0Fu);
+            if (onKeyboardCh) {
+                dispatchKeyboardChannelMidi(status, d0, d1);
+                if (activeInstrumentId[0]) {
+                    continue;
+                }
+            }
+            // Some controllers send true NOTE OFF (0x80), others NOTE ON vel=0.
+            // Treat both as release and do not depend on mapping lookup.
+            // Stop on any NOTE OFF while hold is active, because some controllers
+            // emit inconsistent note numbers/channels on release.
+            if (holdActive && app->audio) {
+                app->audio->stopHeldSfx();
+                holdActive = 0;
+                heldNote = 255;
+                refreshLightingFromState();
+                printf("[MIDI] NOTE OFF status=0x%02X n=%u v=%u -> hold release\n",
+                       (unsigned)status,
+                       (unsigned)d0,
+                       (unsigned)d1);
+            } else {
+                printf("[MIDI] NOTE OFF status=0x%02X n=%u v=%u\n",
+                       (unsigned)status,
+                       (unsigned)d0,
+                       (unsigned)d1);
+            }
+            continue;
+        }
+
+        if (isNoteOn) {
+            ++lastNoteSeq;
+            lastNote = d0;
+            lastVelocity = d1;
+            lastChannel = channel;
+            if (audiox::scenes::recallMidi(app, channel, d0)) continue;
+        }
+
+        int samplerKeyboardChannel = -1;
+        uint8_t samplerRootNote = cachedMidiMap.samplerRootNote;
+        if (cachedMidiMap.samplerKeyboardEnabled) {
+            samplerKeyboardChannel = (int)(cachedMidiMap.samplerKeyboardChannel & 0x0Fu);
+        }
+
+        if (isNoteOn && samplerKeyboardChannel >= 0 &&
+            channel == (uint8_t)samplerKeyboardChannel &&
+            app->audio) {
+            dispatchKeyboardChannelMidi(status, d0, d1);
+            if (activeInstrumentId[0]) {
+                printf("[MIDI] NOTE ON ch=%u n=%u v=%u -> synth %s\n",
+                       (unsigned)channel,
+                       (unsigned)d0,
+                       (unsigned)d1,
+                       activeInstrumentId);
+                continue;
+            }
+            if (samplerSelectedValid) {
+                char samplerSfxPath[256];
+                if (buildAbsoluteSfxPath(samplerSelectedSfx, samplerSfxPath, sizeof(samplerSfxPath)) == RET_OK) {
+                    int semitones = (int)d0 - (int)samplerRootNote;
+                    float pitchRatio = audiox::processing::semitoneToPitchRatio(semitones);
+                    int samplerRc = app->audio->triggerSfxPitch(samplerSfxPath, pitchRatio);
+                    if (samplerRc == RET_OK) {
+                        printf("[MIDI] NOTE ON ch=%u n=%u v=%u -> sampler %s ratio=%.3f\n",
+                               (unsigned)channel,
+                               (unsigned)d0,
+                               (unsigned)d1,
+                               samplerSfxPath,
+                               (double)pitchRatio);
+                    } else {
+                        printf("[MIDI] [WARN] sampler trigger failed ch=%u n=%u sfx=%s rc=%d\n",
+                               (unsigned)channel,
+                               (unsigned)d0,
+                               samplerSfxPath,
+                               samplerRc);
+                    }
+                }
+            }
+            continue;
+        }
+
+        uint8_t mappedAction = resolveMappedAction(cachedMidiMap, d0, channel);
+        if (mappedAction == MIDI_ACTION_STOP_ALL) {
+            if (app->audio) {
+                app->audio->stopAllSfx();
+            }
+            holdActive = 0;
+            heldNote = 255;
+            refreshLightingFromState();
+            printf("[MIDI] NOTE ON n=%u v=%u -> action stop_all\n", (unsigned)d0, (unsigned)d1);
+            continue;
+        }
+
+        const char *effectToggleId = resolveEffectToggleTarget(cachedMidiMap, d0);
+        if (effectToggleId && app->audio) {
+            if (isInstrumentHooked(effectToggleId)) {
+                toggleInstrument(effectToggleId);
+                printf("[MIDI] NOTE ON n=%u v=%u -> instrument %s (%s)\n",
+                       (unsigned)d0,
+                       (unsigned)d1,
+                       effectToggleId,
+                       strcmp(activeInstrumentId, effectToggleId) == 0 ? "active" : "off");
+            } else {
+                int toggleRc = app->audio->toggleEffectEnabled(effectToggleId);
+                if (toggleRc == RET_OK) {
+                    app->audio->persistEffectBypass(effectToggleId);
+                    refreshLightingFromState();
+                    printf("[MIDI] NOTE ON n=%u v=%u -> toggled bypass %s\n",
+                           (unsigned)d0,
+                           (unsigned)d1,
+                           effectToggleId);
+                } else {
+                    printf("[MIDI] [WARN] NOTE ON n=%u -> effect toggle failed for %s\n",
+                           (unsigned)d0,
+                           effectToggleId);
+                }
+            }
+            continue;
+        }
+        if (mappedAction == MIDI_ACTION_SAMPLER_TOGGLE) {
+            toggleSamplerMode();
+            printf("[MIDI] NOTE ON n=%u v=%u -> action sampler_toggle (%s)\n",
+                   (unsigned)d0,
+                   (unsigned)d1,
+                   samplerModeActive ? "on" : "off");
+            continue;
+        }
+        if (mappedAction == MIDI_ACTION_SUSTAIN_TOGGLE) {
+            toggleSustain();
+            printf("[MIDI] NOTE ON n=%u v=%u -> action sustain_toggle (%s)\n",
+                   (unsigned)d0,
+                   (unsigned)d1,
+                   sustainActive ? "on" : "off");
+            continue;
+        }
+
+        // Look up note in midi_map.txt.
+        const MidiMapData::MidiMapping *mapping = NULL;
+        uint32_t mmCount = cachedMidiMap.mappingCount;
+        if (mmCount > MIDI_MAPPINGS_MAX) {
+            mmCount = MIDI_MAPPINGS_MAX;
+        }
+        for (uint32_t mi = 0; mi < mmCount; ++mi) {
+            if (cachedMidiMap.mappings[mi].note == d0 &&
+                cachedMidiMap.mappings[mi].sfxPath[0]) {
+                mapping = &cachedMidiMap.mappings[mi];
+                break;
+            }
+        }
+        if (!mapping) {
+            continue;
+        }
+
+        if (samplerModeActive) {
+            selectSamplerSound(mapping->sfxPath);
+            printf("[MIDI] NOTE ON n=%u v=%u -> sampler selected %s\n",
+                   (unsigned)d0,
+                   (unsigned)d1,
+                   samplerSelectedSfx);
+            continue;
+        }
+
+        char sfxPath[256];
+        if (buildAbsoluteSfxPath(mapping->sfxPath, sfxPath, sizeof(sfxPath)) != RET_OK) {
+            printf("[MIDI] [WARN] invalid mapped SFX path for note %u: %s\n",
+                   (unsigned)d0,
+                   mapping->sfxPath);
+            continue;
+        }
+
+        if (!app->audio) {
+            printf("[MIDI] [WARN] note %u mapped to %s, but audio subsystem is unavailable\n",
+                   (unsigned)d0,
+                   sfxPath);
+            continue;
+        }
+
+        uint8_t mode = midiSoundMode(cachedMidiMap, mapping->sfxPath);
+        int holdMode = (mode == SOUNDBOARD_MODE_HOLD) ? 1 : 0;
+
+        int triggerRc = RET_ERR;
+        if (holdMode) {
+            if (holdActive && heldNote != d0) {
+                app->audio->stopHeldSfx();
+            }
+            triggerRc = app->audio->startHeldSfx(sfxPath);
+            if (triggerRc == RET_OK) {
+                holdActive = 1;
+                heldNote = d0;
+                refreshLightingFromState();
+                printf("[MIDI] NOTE ON n=%u v=%u -> hold %s\n", (unsigned)d0, (unsigned)d1, sfxPath);
+            }
+        } else {
+            triggerRc = app->audio->triggerSfx(sfxPath);
+            if (triggerRc == RET_OK) {
+                printf("[MIDI] NOTE ON n=%u v=%u -> %s\n", (unsigned)d0, (unsigned)d1, sfxPath);
+            }
+        }
+
+        if (triggerRc != RET_OK) {
+            printf("[MIDI] [WARN] note %u mapped to %s but trigger failed (%d)\n",
+                   (unsigned)d0,
+                   sfxPath,
+                   triggerRc);
+        }
+    }
+    scripts.pollMacros(now);
+    scripts.usb.poll(now, passthroughMode, keyboardEnabled);
+}
+
+void MidiContext::processInput(MidiInput &input, uint64_t now, short revents) {
+    if (input.laneSerial && lane) {
+        std::vector<MidiInputLane::Chunk> chunks;
+        const bool failed = lane->take(input.laneSerial, chunks);
+        for (const auto &chunk : chunks)
+            consumeInput(input, reinterpret_cast<const uint8_t *>(chunk.bytes.data()), chunk.bytes.size(), now,
+                         chunk.dispatched);
+        if (failed || (revents & (POLLERR | POLLHUP | POLLNVAL))) {
+            closeInput(input);
+            nextProbeMs = now + AUDIOX_DEVICE_POLL_INTERVAL_MS;
+        }
+        return;
+    }
+    if (revents & (POLLERR | POLLHUP | POLLNVAL)) {
         closeInput(input);
         nextProbeMs = now + AUDIOX_DEVICE_POLL_INTERVAL_MS;
         return;
@@ -975,413 +1735,9 @@ void MidiContext::pollInput(MidiInput &input, uint64_t now) {
 
     uint8_t buf[128];
     for (unsigned batch = 0; batch < 16; ++batch) {
-        ssize_t n = read(input.fd, buf, sizeof(buf));
+        const ssize_t n = read(input.fd, buf, sizeof(buf));
         if (n > 0) {
-            for (ssize_t i = 0; i < n; ++i) {
-                bool capturedToggle = false;
-                input.stream.feed(buf[i], [&](const uint8_t *message, size_t length) {
-                    if (input.keyboard) {
-                        // Keyboard notes must not overwrite normal controllers' filtering state.
-                        if (!input.host) scripts.usb.forward(message, length, false, true, false);
-                        return;
-                    }
-                    uint8_t kind = message[0] & 0xf0;
-                    uint8_t channel = message[0] & 15;
-                    uint8_t number = length > 1 ? message[1] : 0;
-                    const bool noteEvent = length == 3 && (kind == 0x80 || kind == 0x90);
-                    if ((kind == 0x80 || kind == 0x90 || kind == 0xa0) &&
-                        (resolveMappedAction(cachedMidiMap, number, channel) == MIDI_ACTION_PASSTHROUGH_TOGGLE ||
-                         input.toggleDown[channel][number])) {
-                        capturedToggle = true;
-                        if (noteEvent) {
-                            const bool pressed = kind == 0x90 && message[2] != 0;
-                            const bool wasDown = input.toggleDown[channel][number];
-                            input.toggleDown[channel][number] = pressed;
-                            if (pressed && !wasDown) setPassthroughOnly(!passthroughOnly);
-                        }
-                        return;
-                    }
-                    if (passthroughOnly) {
-                        if (!input.host) scripts.usb.forward(message, length, false, true);
-                        return;
-                    }
-                    bool mapped = false;
-                    if (kind == 0x80 || kind == 0x90 || kind == 0xa0) {
-                        mapped = resolveMappedAction(cachedMidiMap, number, channel) != MIDI_ACTION_NONE ||
-                                 resolveEffectToggleTarget(cachedMidiMap, number) != nullptr ||
-                                 (cachedMidiMap.samplerKeyboardEnabled &&
-                                  channel == cachedMidiMap.samplerKeyboardChannel);
-                        for (uint32_t j = 0; j < cachedMidiMap.mappingCount; ++j) {
-                            if (cachedMidiMap.mappings[j].note == number) mapped = true;
-                        }
-                        for (uint32_t j = 0; j < cachedMidiMap.chordCount; ++j) {
-                            const auto &chord = cachedMidiMap.chords[j];
-                            if (!chord.midiEnabled || chord.channel != channel || chord.note != number ||
-                                j >= scripts.compiledMacroCount || !scripts.macroValid[j]) continue;
-                            mapped = true;
-                            if (length == 3 && (kind == 0x80 || kind == 0x90)) {
-                                bool pressed = kind == 0x90 && message[2] != 0;
-                                scripts.macroPressed[j] = pressed;
-                                const auto eventKind = pressed ? ScriptEventKind::NoteOn : ScriptEventKind::NoteOff;
-                                if (scripts.macroEventMasks[j] & (1U << static_cast<unsigned>(eventKind))) {
-                                    ScriptEvent event{channel, number, message[2], pressed};
-                                    event.kind = eventKind;
-                                    scripts.queueMacroEvent(j, event);
-                                }
-                                refreshLightingFromState();
-                            }
-                        }
-                    } else if (kind == 0xb0 || kind == 0xe0) {
-                        if (cachedMidiMap.samplerKeyboardEnabled &&
-                            channel == (cachedMidiMap.samplerKeyboardChannel & 0x0Fu) &&
-                            activeInstrumentId[0]) {
-                            mapped = true;
-                        }
-                        if (kind == 0xb0) {
-                            for (unsigned j = 0; j < scripts.compiledMacroCount; ++j) {
-                                const auto &macro = scripts.compiledMacros[j];
-                                if (macro.midiEnabled && macro.channel == channel && macro.note == number &&
-                                    (scripts.macroEventMasks[j] & 4)) mapped = true;
-                            }
-                            for (uint32_t j = 0; j < cachedMidiMap.ccVolumeMappingCount; ++j) {
-                                if (cachedMidiMap.ccVolumeMappings[j].cc == number) mapped = true;
-                            }
-                            for (uint32_t j = 0; j < cachedMidiMap.effectCcMappingCount; ++j) {
-                                if (cachedMidiMap.effectCcMappings[j].cc == number) mapped = true;
-                            }
-                        }
-                    }
-                    if (!input.host) scripts.usb.forward(message, length, mapped);
-                });
-                uint8_t status = 0;
-                uint8_t d0 = 0;
-                uint8_t d1 = 0;
-                if (!midiParseByte(&input, buf[i], &status, &d0, &d1)) {
-                    continue;
-                }
-                if (!input.keyboard && (capturedToggle || passthroughOnly)) continue;
-
-                const uint8_t kind = (uint8_t)(status & 0xF0);
-                const uint8_t channel = (uint8_t)(status & 0x0F);
-                int isNoteOn = (kind == 0x90 && d1 > 0);
-                int isNoteOff = (kind == 0x80) || (kind == 0x90 && d1 == 0);
-                int isCc = (kind == 0xB0);
-                int isPitchBend = (kind == 0xE0);
-
-                if (!input.keyboard && (!cachedMidiMap.samplerKeyboardEnabled ||
-                    channel != (cachedMidiMap.samplerKeyboardChannel & 15u)) &&
-                    (isNoteOn || isNoteOff || isCc || isPitchBend)) {
-                    trackHostMidi(input, status, d0, d1, HOST_MIDI_CONTROLLER);
-                    dispatchAlwaysMidi(status, d0, d1, true);
-                }
-
-                if (input.keyboard) {
-                    if (isNoteOn || isNoteOff) input.toggleDown[channel][d0] = isNoteOn;
-                    if (isCc && d0 == 64) input.sustain[channel] = d1 >= 64;
-                    if (isNoteOn) {
-                        ++lastNoteSeq;
-                        lastNote = d0;
-                        lastVelocity = d1;
-                        lastChannel = channel;
-                    }
-                    if (isNoteOn || isNoteOff || isCc || isPitchBend) dispatchKeyboardMidi(status, d0, d1);
-                    if (isNoteOn && !activeInstrumentId[0] && samplerSelectedValid && app->audio) {
-                        char path[256];
-                        if (buildAbsoluteSfxPath(samplerSelectedSfx, path, sizeof(path)) != RET_OK ||
-                            app->audio->triggerSfxPitch(path, audiox::processing::semitoneToPitchRatio(
-                                int(d0) - int(cachedMidiMap.samplerRootNote))) != RET_OK) {
-                            printf("[MIDI] [WARN] keyboard sample trigger failed: %s note=%u\n", input.path, d0);
-                        }
-                    }
-                    continue;
-                }
-
-                auto dispatchKeyboardChannelMidi = [&](uint8_t msgStatus, uint8_t msgD0, uint8_t msgD1) {
-                    if (!app->audio || !cachedMidiMap.samplerKeyboardEnabled ||
-                        channel != (cachedMidiMap.samplerKeyboardChannel & 0x0Fu)) {
-                        return;
-                    }
-                    trackHostMidi(input, msgStatus, msgD0, msgD1, HOST_MIDI_KEYBOARD);
-                    dispatchKeyboardMidi(msgStatus, msgD0, msgD1);
-                };
-
-                if (isPitchBend) {
-                    dispatchKeyboardChannelMidi(status, d0, d1);
-                    continue;
-                }
-
-                if (isCc) {
-                    if (d0 == 64u && cachedMidiMap.samplerKeyboardEnabled &&
-                        channel == (cachedMidiMap.samplerKeyboardChannel & 0x0Fu)) {
-                        sustainActive = (d1 >= 64u) ? 1U : 0U;
-                        refreshLightingFromState();
-                    }
-                    dispatchKeyboardChannelMidi(status, d0, d1);
-                    ScriptEvent event{channel, d0, d1, false};
-                    event.kind = ScriptEventKind::ControlChange;
-                    scripts.dispatchMacroEvent(event);
-                    ++lastCcSeq;
-                    lastCc = d0;
-                    lastCcValue = d1;
-
-                    float gain = ((float)d1 / 127.0f) * 2.0f;
-                    uint32_t cvCount = cachedMidiMap.ccVolumeMappingCount;
-                    if (cvCount > MIDI_CC_VOLUME_MAPPINGS_MAX) {
-                        cvCount = MIDI_CC_VOLUME_MAPPINGS_MAX;
-                    }
-                    for (uint32_t cvi = 0; cvi < cvCount; ++cvi) {
-                        if (cachedMidiMap.ccVolumeMappings[cvi].cc == d0 &&
-                            cachedMidiMap.ccVolumeMappings[cvi].thingId[0] &&
-                            app->audio) {
-                            app->audio->setThingGain(cachedMidiMap.ccVolumeMappings[cvi].thingId, gain);
-                            printf("[MIDI] CC ch=%u n=%u v=%u -> volume %s=%.3f\n",
-                                   (unsigned)channel,
-                                   (unsigned)d0,
-                                   (unsigned)d1,
-                                   cachedMidiMap.ccVolumeMappings[cvi].thingId,
-                                   (double)gain);
-                        }
-                    }
-
-                    uint32_t fxCcCount = cachedMidiMap.effectCcMappingCount;
-                    if (fxCcCount > MIDI_EFFECT_CC_MAPPINGS_MAX) {
-                        fxCcCount = MIDI_EFFECT_CC_MAPPINGS_MAX;
-                    }
-                    for (uint32_t fxi = 0; fxi < fxCcCount; ++fxi) {
-                        const MidiEffectCcMapping &fxMap = cachedMidiMap.effectCcMappings[fxi];
-                        if (fxMap.cc != d0 || !fxMap.effectId[0] || !fxMap.param[0] || !app->audio) {
-                            continue;
-                        }
-
-                        float normalized = (float)d1 / 127.0f;
-                        if (app->audio->setEffectParamNormalized(fxMap.effectId,
-                                                                  fxMap.param,
-                                                                  normalized) == RET_OK) {
-                            printf("[MIDI] CC ch=%u n=%u v=%u -> effect %s.%s=%.3f\n",
-                                   (unsigned)channel,
-                                   (unsigned)d0,
-                                   (unsigned)d1,
-                                   fxMap.effectId,
-                                   fxMap.param,
-                                   (double)normalized);
-                        }
-                    }
-                    continue;
-                }
-
-                if (!isNoteOn && !isNoteOff) {
-                    continue;
-                }
-
-                if (isNoteOff) {
-                    const bool onKeyboardCh = cachedMidiMap.samplerKeyboardEnabled &&
-                        channel == (cachedMidiMap.samplerKeyboardChannel & 0x0Fu);
-                    if (onKeyboardCh) {
-                        dispatchKeyboardChannelMidi(status, d0, d1);
-                        if (activeInstrumentId[0]) {
-                            continue;
-                        }
-                    }
-                    // Some controllers send true NOTE OFF (0x80), others NOTE ON vel=0.
-                    // Treat both as release and do not depend on mapping lookup.
-                    // Stop on any NOTE OFF while hold is active, because some controllers
-                    // emit inconsistent note numbers/channels on release.
-                    if (holdActive && app->audio) {
-                        app->audio->stopHeldSfx();
-                        holdActive = 0;
-                        heldNote = 255;
-                        refreshLightingFromState();
-                        printf("[MIDI] NOTE OFF status=0x%02X n=%u v=%u -> hold release\n",
-                               (unsigned)status,
-                               (unsigned)d0,
-                               (unsigned)d1);
-                    } else {
-                        printf("[MIDI] NOTE OFF status=0x%02X n=%u v=%u\n",
-                               (unsigned)status,
-                               (unsigned)d0,
-                               (unsigned)d1);
-                    }
-                    continue;
-                }
-
-                if (isNoteOn) {
-                    ++lastNoteSeq;
-                    lastNote = d0;
-                    lastVelocity = d1;
-                    lastChannel = channel;
-                    if (audiox::scenes::recallMidi(app, channel, d0)) continue;
-                }
-
-                int samplerKeyboardChannel = -1;
-                uint8_t samplerRootNote = cachedMidiMap.samplerRootNote;
-                if (cachedMidiMap.samplerKeyboardEnabled) {
-                    samplerKeyboardChannel = (int)(cachedMidiMap.samplerKeyboardChannel & 0x0Fu);
-                }
-
-                if (isNoteOn && samplerKeyboardChannel >= 0 &&
-                    channel == (uint8_t)samplerKeyboardChannel &&
-                    app->audio) {
-                    dispatchKeyboardChannelMidi(status, d0, d1);
-                    if (activeInstrumentId[0]) {
-                        printf("[MIDI] NOTE ON ch=%u n=%u v=%u -> synth %s\n",
-                               (unsigned)channel,
-                               (unsigned)d0,
-                               (unsigned)d1,
-                               activeInstrumentId);
-                        continue;
-                    }
-                    if (samplerSelectedValid) {
-                        char samplerSfxPath[256];
-                        if (buildAbsoluteSfxPath(samplerSelectedSfx, samplerSfxPath, sizeof(samplerSfxPath)) == RET_OK) {
-                            int semitones = (int)d0 - (int)samplerRootNote;
-                            float pitchRatio = audiox::processing::semitoneToPitchRatio(semitones);
-                            int samplerRc = app->audio->triggerSfxPitch(samplerSfxPath, pitchRatio);
-                            if (samplerRc == RET_OK) {
-                                printf("[MIDI] NOTE ON ch=%u n=%u v=%u -> sampler %s ratio=%.3f\n",
-                                       (unsigned)channel,
-                                       (unsigned)d0,
-                                       (unsigned)d1,
-                                       samplerSfxPath,
-                                       (double)pitchRatio);
-                            } else {
-                                printf("[MIDI] [WARN] sampler trigger failed ch=%u n=%u sfx=%s rc=%d\n",
-                                       (unsigned)channel,
-                                       (unsigned)d0,
-                                       samplerSfxPath,
-                                       samplerRc);
-                            }
-                        }
-                    }
-                    continue;
-                }
-
-                uint8_t mappedAction = resolveMappedAction(cachedMidiMap, d0, channel);
-                if (mappedAction == MIDI_ACTION_STOP_ALL) {
-                    if (app->audio) {
-                        app->audio->stopAllSfx();
-                    }
-                    holdActive = 0;
-                    heldNote = 255;
-                    refreshLightingFromState();
-                    printf("[MIDI] NOTE ON n=%u v=%u -> action stop_all\n", (unsigned)d0, (unsigned)d1);
-                    continue;
-                }
-
-                const char *effectToggleId = resolveEffectToggleTarget(cachedMidiMap, d0);
-                if (effectToggleId && app->audio) {
-                    if (isInstrumentHooked(effectToggleId)) {
-                        toggleInstrument(effectToggleId);
-                        printf("[MIDI] NOTE ON n=%u v=%u -> instrument %s (%s)\n",
-                               (unsigned)d0,
-                               (unsigned)d1,
-                               effectToggleId,
-                               strcmp(activeInstrumentId, effectToggleId) == 0 ? "active" : "off");
-                    } else {
-                        int toggleRc = app->audio->toggleEffectEnabled(effectToggleId);
-                        if (toggleRc == RET_OK) {
-                            app->audio->persistEffectBypass(effectToggleId);
-                            refreshLightingFromState();
-                            printf("[MIDI] NOTE ON n=%u v=%u -> toggled bypass %s\n",
-                                   (unsigned)d0,
-                                   (unsigned)d1,
-                                   effectToggleId);
-                        } else {
-                            printf("[MIDI] [WARN] NOTE ON n=%u -> effect toggle failed for %s\n",
-                                   (unsigned)d0,
-                                   effectToggleId);
-                        }
-                    }
-                    continue;
-                }
-                if (mappedAction == MIDI_ACTION_SAMPLER_TOGGLE) {
-                    toggleSamplerMode();
-                    printf("[MIDI] NOTE ON n=%u v=%u -> action sampler_toggle (%s)\n",
-                           (unsigned)d0,
-                           (unsigned)d1,
-                           samplerModeActive ? "on" : "off");
-                    continue;
-                }
-                if (mappedAction == MIDI_ACTION_SUSTAIN_TOGGLE) {
-                    toggleSustain();
-                    printf("[MIDI] NOTE ON n=%u v=%u -> action sustain_toggle (%s)\n",
-                           (unsigned)d0,
-                           (unsigned)d1,
-                           sustainActive ? "on" : "off");
-                    continue;
-                }
-
-                // Look up note in midi_map.txt.
-                const MidiMapData::MidiMapping *mapping = NULL;
-                uint32_t mmCount = cachedMidiMap.mappingCount;
-                if (mmCount > MIDI_MAPPINGS_MAX) {
-                    mmCount = MIDI_MAPPINGS_MAX;
-                }
-                for (uint32_t mi = 0; mi < mmCount; ++mi) {
-                    if (cachedMidiMap.mappings[mi].note == d0 &&
-                        cachedMidiMap.mappings[mi].sfxPath[0]) {
-                        mapping = &cachedMidiMap.mappings[mi];
-                        break;
-                    }
-                }
-                if (!mapping) {
-                    continue;
-                }
-
-                if (samplerModeActive) {
-                    selectSamplerSound(mapping->sfxPath);
-                    printf("[MIDI] NOTE ON n=%u v=%u -> sampler selected %s\n",
-                           (unsigned)d0,
-                           (unsigned)d1,
-                           samplerSelectedSfx);
-                    continue;
-                }
-
-                char sfxPath[256];
-                if (buildAbsoluteSfxPath(mapping->sfxPath, sfxPath, sizeof(sfxPath)) != RET_OK) {
-                    printf("[MIDI] [WARN] invalid mapped SFX path for note %u: %s\n",
-                           (unsigned)d0,
-                           mapping->sfxPath);
-                    continue;
-                }
-
-                if (!app->audio) {
-                    printf("[MIDI] [WARN] note %u mapped to %s, but audio subsystem is unavailable\n",
-                           (unsigned)d0,
-                           sfxPath);
-                    continue;
-                }
-
-                uint8_t mode = midiSoundMode(cachedMidiMap, mapping->sfxPath);
-                int holdMode = (mode == SOUNDBOARD_MODE_HOLD) ? 1 : 0;
-
-                int triggerRc = RET_ERR;
-                if (holdMode) {
-                    if (holdActive && heldNote != d0) {
-                        app->audio->stopHeldSfx();
-                    }
-                    triggerRc = app->audio->startHeldSfx(sfxPath);
-                    if (triggerRc == RET_OK) {
-                        holdActive = 1;
-                        heldNote = d0;
-                        refreshLightingFromState();
-                        printf("[MIDI] NOTE ON n=%u v=%u -> hold %s\n", (unsigned)d0, (unsigned)d1, sfxPath);
-                    }
-                } else {
-                    triggerRc = app->audio->triggerSfx(sfxPath);
-                    if (triggerRc == RET_OK) {
-                        printf("[MIDI] NOTE ON n=%u v=%u -> %s\n", (unsigned)d0, (unsigned)d1, sfxPath);
-                    }
-                }
-
-                if (triggerRc != RET_OK) {
-                    printf("[MIDI] [WARN] note %u mapped to %s but trigger failed (%d)\n",
-                           (unsigned)d0,
-                           sfxPath,
-                           triggerRc);
-                }
-            }
-            scripts.pollMacros(now);
-            scripts.usb.poll(now, passthroughMode, keyboardEnabled);
+            consumeInput(input, buf, static_cast<size_t>(n), now, false);
             continue;
         }
 
@@ -1438,6 +1794,17 @@ void MidiContext::releaseKeyboardNotes(MidiInput &input) {
 
 void MidiContext::closeInput(MidiInput &input) {
     if (input.fd < 0) return;
+    if (input.laneSerial && lane) {
+        // Apply what the thread already read so every note it started is known before release.
+        std::vector<MidiInputLane::Chunk> rest;
+        lane->remove(input.laneSerial, rest);
+        input.laneSerial = 0;
+        const uint64_t now = monotonicMillis();
+        for (const auto &chunk : rest)
+            consumeInput(input, reinterpret_cast<const uint8_t *>(chunk.bytes.data()), chunk.bytes.size(), now,
+                         chunk.dispatched);
+    }
+    input.laneSerial = 0;
     releaseKeyboardNotes(input);
     if (input.fd == fd) {
         scripts.stopMacros();
@@ -1477,6 +1844,11 @@ int MidiContext::setDeviceMode(const char *id, bool keyboard) {
     if (app->config->writeMidiMapFile(&map) != RET_OK) return RET_ERR;
     cachedMidiMap = map;
     if (found->keyboard != keyboard) {
+        if (found->laneSerial && lane) {
+            lane->setKeyboard(found->laneSerial, keyboard);
+            processInput(*found, monotonicMillis(), 0);
+            if (found->fd < 0) return RET_OK;
+        }
         releaseKeyboardNotes(*found);
         if (found->fd == fd) {
             scripts.stopMacros();

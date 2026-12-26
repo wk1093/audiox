@@ -179,6 +179,7 @@ struct AudioMidiEvent {
     uint8_t data1;
     uint8_t channel;
     char targetId[64];
+    uint64_t queuedAtMs;
 };
 
 struct AudioEffectSlotState {
@@ -229,8 +230,15 @@ struct AudioContext {
     AudioMidiEvent midiQueue[kMidiQueueCap]{};
     std::atomic<uint32_t> midiQueueWrite{0};
     std::atomic<uint32_t> midiQueueRead{0};
+    // Redirected to the audio worker's shared ring while it runs, so MIDI reaches the RT thread directly.
+    AudioMidiEvent *midiRing = midiQueue;
+    std::atomic<uint32_t> *midiRingWrite = &midiQueueWrite;
+    std::atomic<uint32_t> *midiRingRead = &midiQueueRead;
     std::atomic<uint32_t> midiQueueDropped{0};
     mutable std::mutex midiQueueMutex;
+    bool midiTimingEnabled{false};
+    std::atomic<uint64_t> midiTimedNoteOns{0};
+    std::atomic<uint64_t> midiPeakQueueMs{0};
     std::atomic<uint8_t> soundboardMode;
 
     // Soundboard play-state tracking for MIDI lighting.

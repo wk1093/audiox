@@ -288,7 +288,22 @@ BOOT_CONFIG_LINES = \
 	'dtoverlay=dwc2,dr_mode=peripheral' \
 	$(if $(DSI_TOUCH_OVERLAY),'dtoverlay=$(DSI_TOUCH_OVERLAY)') \
 	'kernel=$(KERNEL_IMAGE)' \
-	'arm_64bit=1'
+	'arm_64bit=1' \
+	$(if $(filter y,$(CONFIG_BOARD_PI5)),$(PI5_FAN_FAILSAFE_LINES))
+# Pi 5: every kernel fan step runs at full speed, so the fan is loud whenever AudioX
+# is not driving it. Keep in sync with kBootFailsafeBlock in include/fan_control.hpp.
+PI5_FAN_FAILSAFE_LINES = \
+	'\# AudioX fan failsafe: begin' \
+	'[all]' \
+	'dtparam=fan_temp0=1000' \
+	'dtparam=fan_temp0_speed=255' \
+	'dtparam=fan_temp1=2000' \
+	'dtparam=fan_temp1_speed=255' \
+	'dtparam=fan_temp2=3000' \
+	'dtparam=fan_temp2_speed=255' \
+	'dtparam=fan_temp3=4000' \
+	'dtparam=fan_temp3_speed=255' \
+	'\# AudioX fan failsafe: end'
 BT_FIRMWARE ?= $(call config_str,BT_FIRMWARE)
 BT_FIRMWARE_URL ?= https://raw.githubusercontent.com/RPi-Distro/bluez-firmware/pios/trixie/debian/firmware/broadcom/$(BT_FIRMWARE).hcd
 BT_FIRMWARE_SHA256 ?= $(call config_str,BT_FIRMWARE_SHA256)

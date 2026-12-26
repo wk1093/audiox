@@ -42,6 +42,16 @@ $(OUT_DIR)/host/audiox-hardware-firmware-fortified-test: tests/native/hardware/h
 	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -O3 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -Iinclude -o "$@" "$<"
 
 .PHONY: test-system-history
+test-native: test-fan-control
+.PHONY: test-fan-control
+test-fan-control: $(OUT_DIR)/host/audiox-fan-control-test
+	$(call run_test,test-fan-control,"$<")
+
+$(OUT_DIR)/host/audiox-fan-control-test: tests/native/system/fan_control_test.cpp src/system/fan_control.cpp include/fan_control.hpp
+	@mkdir -p "$(dir $@)"
+	$(call step_msg,TESTCC,$@)
+	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Iinclude -o "$@" tests/native/system/fan_control_test.cpp src/system/fan_control.cpp
+
 test-native: test-system-history
 test-system-history: $(OUT_DIR)/host/audiox-system-history-test
 	$(call run_test,test-system-history,"$<")
@@ -368,7 +378,7 @@ test-soundboard-config: $(OUT_DIR)/host/audiox-soundboard-config-test
 	$(call run_test,test-soundboard-config,"$<")
 
 SOUNDBOARD_CONFIG_TEST_SRCS = tests/native/config/soundboard_config_test.cpp src/context.cpp \
-    src/config/scenes.cpp src/http/scenes.cpp src/http/soundfonts.cpp src/system/hardware_telemetry.cpp \
+    src/config/scenes.cpp src/http/scenes.cpp src/http/soundfonts.cpp src/system/hardware_telemetry.cpp src/system/fan_control.cpp \
 	src/system/usage_telemetry_store.cpp src/system/usage_telemetry.cpp \
 	src/config/basic.cpp src/config/midi_map.cpp src/config/backup.cpp src/config/storage.cpp \
 	src/midi/midi.cpp src/midi/controls.cpp src/scripting/runtime.cpp src/midi/usb.cpp src/scripting/keyboard.cpp src/scripting/script.cpp src/scripting/storage.cpp src/scripting/utilities.cpp src/audio/setup.cpp src/audio/worker.cpp src/audio/plugins.cpp src/audio/gadget_volume.cpp src/audio/processing_fx.cpp src/audio/midi_clip.cpp \
@@ -619,7 +629,7 @@ test-watchdog: $(WATCHDOG_HOST_BIN) $(WATCHDOG_HUNG_CHILD_BIN)
 test-resolve-modules:
 	$(call run_test,test-resolve-modules,bash tests/build/resolve_modules_test.sh)
 
-$(WATCHDOG_HOST_BIN): $(WATCHDOG_SRC) include/boot_recovery.hpp include/update_archive.hpp
+$(WATCHDOG_HOST_BIN): $(WATCHDOG_SRC) include/boot_recovery.hpp include/update_archive.hpp include/fan_control.hpp
 	@mkdir -p "$(dir $@)"
 	$(call step_msg,TESTCC,$@)
 	$(Q)$(HOSTCXX) $(HOST_CXXFLAGS) -Iinclude -DAUDIOX_WATCHDOG_STARTUP_TIMEOUT_MS=3000 \

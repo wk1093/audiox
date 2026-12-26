@@ -1488,7 +1488,6 @@ details > summary:focus-visible {
 .fan-graph .fan-point-label { fill: #eaf5ff; font-size: 12px; font-weight: 600; pointer-events: none; }
 .fan-graph-legend { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 11px; }
 .fan-controls { display: grid; gap: 18px; }
-.fan-enable { border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: rgba(15, 40, 54, 0.62); }
 .fan-hysteresis-control { display: grid; gap: 9px; }
 .fan-hysteresis-control > label { display: flex; justify-content: space-between; font-weight: 600; }
 .fan-hysteresis-control output { color: var(--accent); font-variant-numeric: tabular-nums; }

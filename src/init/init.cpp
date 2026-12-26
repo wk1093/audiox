@@ -20,6 +20,7 @@
 #include "config/context.hpp"
 #include "touch/context.hpp"
 #include "audio/context.hpp"
+#include "audio/health.hpp"
 #include "midi/context.hpp"
 #include "http/context.hpp"
 #include "http/network.hpp"
@@ -29,6 +30,7 @@
 #include "diagnostics.hpp"
 #include "hardware_modules.hpp"
 #include "hardware_power_button.hpp"
+#include "fan_control.hpp"
 #include "system_history.hpp"
 #include "usage_telemetry.hpp"
 
@@ -275,10 +277,17 @@ int main() {
     audio.midiTimingEnabled = isPi5;
     mainContext.mainLoopTimingEnabled = isPi5;
     PowerButton powerButton(isPi5);
+    audiox::fan::Controller fan(CONFIG_ROOT_DIR "/fan.txt");
+    if (isPi5) {
+        (void)fan.load();
+        syncBootConfigFan(&fan);
+        mainContext.fan = &fan;
+    }
 
     // starts the initial worker threads
     // these might get removed or new threads added based on config, and auto device discovery
     fb.bootStatus("Starting audio worker...");
+    audiox::audioHealth.ignoreUntil(audiox::healthMonotonicMs() + audiox::AudioHealth::kBootIgnoreMs);
     HANDLE_ERROR(audio.setupThreads());
 
     fb.bootStatus("Starting bluetooth thread...");
@@ -334,6 +343,8 @@ int main() {
         audiox::system::pollSystemHistory(nowMs);
         loopTimer.step("telemetry");
         audiox::telemetry::poll(mainContext, nowMs);
+        loopTimer.step("fan");
+        if (mainContext.fan) mainContext.fan->tick(nowMs);
         loopTimer.step("http");
         http.poll();
         loopTimer.step("mdns");

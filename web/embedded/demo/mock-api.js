@@ -522,7 +522,6 @@
     if (temperatures.every(Number.isInteger)) S.fan.temperatures = temperatures;
     if (speeds.every(Number.isInteger)) S.fan.speeds = speeds;
     if (Number.isInteger(Number(f.hysteresis))) S.fan.hysteresis = Number(f.hysteresis);
-    if (f.enabled !== undefined) S.fan.enabled = f.enabled === '1' || f.enabled === 'true';
     return reply(S.fan);
   });
   on('POST', '/api/system/audio-stress', ({ body }) => {

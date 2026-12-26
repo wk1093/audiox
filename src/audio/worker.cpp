@@ -352,6 +352,8 @@ struct AudioWorkerSupervisor::State {
 
     bool spawn() {
         publishControl();
+        // The worker counts its own X-runs, so it needs the boot ignore window too.
+        shared->xrunIgnoreUntilMs.store(audiox::audioHealth.ignoredUntil(), std::memory_order_release);
         posix_spawn_file_actions_t actions;
         int rc = posix_spawn_file_actions_init(&actions);
         if (rc) { errno = rc; return false; }
@@ -824,6 +826,7 @@ int run(int fd, int parentPid) {
         munmap(memory, sizeof(Shared));
         return 1;
     }
+    audiox::audioHealth.ignoreUntil(shared.xrunIgnoreUntilMs.load(std::memory_order_acquire));
     int result = 0;
     {
         audiox::plugin::setPluginExecutionEnabled(true);

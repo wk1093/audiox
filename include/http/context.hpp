@@ -48,6 +48,8 @@ bool buildHttpEventJson(HttpServer *server, const char *topic,
                         char *out, size_t capacity, size_t *length);
 
 const char *audioxDetectBoard();
+// Moves a legacy config.txt fan curve into fan settings and keeps the full-speed failsafe in config.txt.
+void syncBootConfigFan(audiox::fan::Controller *fan);
 
 int handleApiRequest(HttpServer *server,
                      int cfd,

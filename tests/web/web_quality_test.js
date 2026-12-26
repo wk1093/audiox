@@ -224,7 +224,7 @@ test('fan feedback does not report intentionally stopped fans as stalled and ide
     saved_matches_active: false };
   assert.match(monitor.fanSummary(fan), /intentionally stopped/);
   assert.doesNotMatch(monitor.fanSummary(fan), /WARNING/);
-  assert.match(monitor.fanSummary(fan), /restart to apply/);
+  assert.match(monitor.fanSummary(fan), /firmware curve in control/);
   assert.match(monitor.fanSummary({ ...fan, cooling_requested: true, stall_warning: true }), /WARNING/);
   assert.match(monitor.fanSummary({ driver_status: 'missing' }), /driver missing/);
   assert.match(monitor.fanSummary({ module_status: 'available', device_status: 'missing' }), /module loaded; fan device missing/);

@@ -164,6 +164,15 @@ int main() {
     for (uint64_t t : {304000, 315000, 325000, 335000}) assert(!health.recordXrun(t));
     assert(!health.recordXrun(344001));
     assert(health.recordXrun(344002));
+
+    audiox::AudioHealth booting(0);
+    booting.ignoreUntil(20000);
+    booting.recordXrun(19999);
+    booting.recordWorkerXruns(3, 19999);
+    assert(booting.total() == 0);
+    booting.recordXrun(20000);
+    booting.recordWorkerXruns(2, 20001);
+    assert(booting.total() == 3);
     if (audio_pcm_recover(nullptr, -EPIPE, "test", "playback") != -EINVAL ||
         recoveryCalls != 0) {
         std::fprintf(stderr, "null PCM handle reached ALSA recovery\n");

@@ -99,9 +99,8 @@
     const cooling = fan.cooling_status === 'available'
       ? `Cooling step ${fan.cooling_state}/${fan.cooling_max_state}` : `Cooling state ${fan.cooling_status}`;
     const curve = fan.saved_matches_active === true ? 'Saved curve is active'
-      : fan.saved_matches_active === false ? 'Saved curve differs from active; restart to apply'
-        : fan.saved_curve?.status === 'missing' ? 'No custom curve'
-          : 'Curve status unavailable';
+      : fan.saved_matches_active === false ? 'AudioX is not driving the fan; failsafe full speed'
+        : 'Curve status unavailable';
     const stalled = fan.stall_warning === true ? 'WARNING: cooling requested but fan remains stopped'
       : fan.cooling_requested === false && fan.rpm === 0 ? 'Fan intentionally stopped'
         : fan.stall_status !== 'available' ? 'Stall detection unavailable' : '';
@@ -250,8 +249,7 @@
         text('sysinfo-fan', fanSummary(hardware?.fan));
         text('pi5-fan-live', fanSummary(hardware?.fan));
         text('pi5-fan-active-curve', curveSummary(hardware?.fan?.active_curve));
-        text('pi5-fan-saved-curve', hardware?.fan?.saved_curve?.status === 'missing'
-          ? 'No AudioX-managed curve saved' : curveSummary(hardware?.fan?.saved_curve));
+        text('pi5-fan-saved-curve', curveSummary(hardware?.fan?.saved_curve));
         document.getElementById('system-hardware-health').dataset.warning = String(
           hardware?.undervoltage?.current === true || hardware?.thermal_throttling?.current === true
           || hardware?.fan?.stall_warning === true);

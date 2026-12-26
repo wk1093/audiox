@@ -809,7 +809,6 @@ end)
         <div class="fan-graph-legend"><span>Cooler / quieter</span><span>Hotter / faster</span></div>
       </div>
       <div class="fan-controls">
-        <label class="fan-enable"><input id="pi5-fan-enabled" type="checkbox"> Use a custom fan curve</label>
         <div class="fan-hysteresis-control">
           <label for="pi5-fan-hysteresis">Hysteresis <output id="pi5-fan-hysteresis-value" for="pi5-fan-hysteresis">5 °C</output></label>
           <input id="pi5-fan-hysteresis" type="range" min="1" max="15" step="1" value="5">
@@ -817,11 +816,12 @@ end)
         <div class="fan-curve-summary" id="pi5-fan-curve-summary" aria-live="polite"></div>
         <div class="small" id="pi5-fan-status" role="status" aria-live="polite">Open to load fan settings.</div>
         <div class="small" id="pi5-fan-live" role="status">Live fan readings unavailable.</div>
-        <div class="small"><strong>Active at boot:</strong> <span id="pi5-fan-active-curve">Unavailable</span></div>
-        <div class="small"><strong>Saved on disk:</strong> <span id="pi5-fan-saved-curve">Unavailable</span></div>
+        <div class="small"><strong>Active now:</strong> <span id="pi5-fan-active-curve">Unavailable</span></div>
+        <div class="small"><strong>Saved:</strong> <span id="pi5-fan-saved-curve">Unavailable</span></div>
       </div>
     </div>
     <div class="fan-dialog-actions">
+      <button id="btn-pi5-fan-reset" type="button">Reset to default</button>
       <button id="btn-pi5-fan-save" class="primary" type="button">Save fan curve</button>
     </div>
   </dialog>

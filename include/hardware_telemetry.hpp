@@ -61,6 +61,8 @@ TelemetryStatus classifyFanDeviceStatus(bool sysfsScanned, bool boundDeviceFound
 bool decodeDeviceTreeCells(const uint8_t *bytes, size_t byteCount, int minimum,
 						   int maximum, int *values, size_t valueCount);
 bool fanCurvesMatchSavedActive(const FanCurve &saved, const FanCurve &active);
+// Saved curve comes from the runtime fan controller; while it drives the fan it is also the active curve.
+void applyRuntimeFanCurve(FanTelemetry *fan, const FanCurve &saved, bool controlling);
 void parseFirmwareThrottleFlags(uint32_t flags, ThrottleFlags *undervoltage,
 								ThrottleFlags *throttling,
 								ThrottleFlags *softTemperatureLimit);

@@ -46,8 +46,8 @@ Device information, actions, and firmware updates remain on the main page.
 events recorded since boot. The combined throttling/thermal-limit flag does
 not prove temperature was the cause; undervoltage can also throttle a Pi.
 Unavailable telemetry is not treated as healthy. On Pi 5 the fan status shows
-RPM, the current cooling step, and whether the saved custom curve matches the
-booted device tree. The fan dialog shows saved and active thresholds separately.
+RPM, the current cooling step, and whether AudioX's curve is the one driving
+the fan (otherwise the fan is in its full-speed failsafe). The fan dialog shows saved and active thresholds separately.
 A stall warning requires a sustained cooling request with zero RPM; stopping
 below the first threshold is normal.
 
@@ -118,14 +118,16 @@ thread and do not appear there; only API requests use the control loop.
 
 Open **Fan curve** in the CPU Temperature card to configure the four automatic speed steps. Drag the graph points or focus one and use the arrow keys (Shift + arrow adjusts speed more finely); temperature thresholds must increase and stay farther apart than the hysteresis. A fan must be connected to the Pi 5 fan header; this does not control USB, GPIO, or case-specific fans.
 
-On a Pi 5, the graph edits thresholds (40–80 °C), PWM speeds (1–255), and shared hysteresis (1–15 °C). Saving writes a managed `dtparam=fan_tempN` block to boot `config.txt`; firmware applies it after restart. Disabling the custom curve removes only AudioX's managed block and leaves other boot settings intact.
+On a Pi 5, the graph edits thresholds (40–80 °C), PWM speeds (1–255), and shared hysteresis (1–15 °C). AudioX always drives the fan with its own curve; with nothing saved it uses the AudioX default (50/60/68/75 °C at PWM 75/125/175/250, 5 °C hysteresis), and **Reset to default** restores those values in the editor. Saving stores the curve in `config/fan.txt` on the root filesystem and applies it immediately; no restart is needed and boot `config.txt` is not touched, so replacing `config.txt` (for example during development deploys) keeps the curve. Curves saved by older builds as a `dtparam=fan_tempN` block in `config.txt` are moved to `config/fan.txt` on the next start.
+
+Boot `config.txt` always ends with an `AudioX fan failsafe` block that sets every firmware fan step to full speed. The fan therefore runs at full speed from power-on until AudioX starts, during shutdown, and any time AudioX is not controlling it, so a loud fan means fan control is not working. AudioX restores the block on start if it is missing. While running, AudioX disables the kernel's `cpu-thermal` fan governor and sets the fan PWM itself once per second. Because the kernel's critical-temperature shutdown is part of that governor, AudioX hands control back (at full speed) whenever the CPU comes within 10 °C of the critical trip or a fan write fails, and takes it again only after cooling 20 °C below the critical trip. If AudioX exits or is restarted by the watchdog, the watchdog returns the fan to the kernel at full speed until the runtime takes over again.
 
 Pi 5 images include the `pwm-fan` kernel driver in both bootloader and runtime
 initramfs files; the RP1 PWM controller is built into the supplied kernel.
 The board device tree already defines the header fan and thermal trips, so
 no additional overlay is needed. Firmware detects a connected fan at boot.
-After installing an image with these drivers, save the curve and **Restart
-Device** (not just the runtime). Below the first threshold the fan can remain
+After installing an image with these drivers, **Restart Device** once (not
+just the runtime). Below the first threshold the fan can remain
 stopped. If it still does not respond above that threshold, check the header
 connection and kernel logs for `pwm-fan` probe errors; with the debug shell,
 check for a `pwmfan` entry in `/sys/class/hwmon/hwmon*/name`.
@@ -146,8 +148,11 @@ and health warnings. Buffer increases and PCM reopens normally have a
 one-second settling period follows the last successful reopen; five subsequent
 X-runs can immediately restore the previous level and count as a failed
 downshift. X-runs during settling postpone the next downshift even when they do
-not trigger an increase. All X-runs remain included in the diagnostic total,
-including startup and settling events. ALSA close failures include the stream,
+not trigger an increase. X-runs in the first 20 seconds after the audio worker
+first starts at boot (while devices open and the graph compiles) are ignored
+entirely: they are not counted, graphed, or used for warnings. After that, all
+X-runs remain included in the diagnostic total, including settling events.
+Per-stream counts in the device list are raw and do include boot X-runs. ALSA close failures include the stream,
 device path, pre-close state, and error code in the runtime log.
 
 PCM opens and format negotiation run on a background thread, so a device that

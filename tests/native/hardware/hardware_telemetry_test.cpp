@@ -75,6 +75,19 @@ int main() {
 	assert(!fanCurvesMatchSavedActive(curve, active));
 	--active.temperaturesMilliC[1];
 
+	FanTelemetry runtimeFan;
+	runtimeFan.savedCurve.status = TelemetryStatus::Missing;
+	runtimeFan.activeCurve = active;
+	runtimeFan.activeCurve.speedsPwm[0] = 75;
+	applyRuntimeFanCurve(&runtimeFan, curve, false);
+	assert(runtimeFan.savedCurve.speedsPwm[0] == 50 && runtimeFan.activeCurve.speedsPwm[0] == 75);
+	assert(runtimeFan.savedMatchesActive == 0);
+	applyRuntimeFanCurve(&runtimeFan, curve, true);
+	assert(runtimeFan.activeCurve.speedsPwm[0] == 50 && runtimeFan.savedMatchesActive == 1);
+	FanCurve noCustomCurve;
+	noCustomCurve.status = TelemetryStatus::Missing;
+	applyRuntimeFanCurve(&runtimeFan, noCustomCurve, false);
+	assert(runtimeFan.savedMatchesActive == -1);
 	const char invalidConfig[] =
 		"# AudioX Pi 5 fan curve: begin\n[all]\n"
 		"dtparam=fan_temp0=45000\n# AudioX Pi 5 fan curve: end\n";

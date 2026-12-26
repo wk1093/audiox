@@ -18,7 +18,6 @@ constexpr const char *kCompatiblePath = "/proc/device-tree/compatible";
 constexpr const char *kMailboxPath = "/dev/vcio";
 constexpr const char *kHwmonPath = "/sys/class/hwmon";
 constexpr const char *kCoolingPath = "/sys/class/thermal";
-constexpr const char *kBootConfigPath = "/boot/config.txt";
 constexpr const char *kDeviceTreePath = "/sys/firmware/devicetree/base";
 constexpr uint32_t kFirmwareGetThrottled = 0x00030046;
 constexpr uint32_t kFirmwareResponse = 0x80000000U;
@@ -257,19 +256,11 @@ bool readFanCooling(FanTelemetry *fan, bool *scanned) {
 	return found;
 }
 
+// AudioX stores the saved curve outside the boot config; applyRuntimeFanCurve fills it in.
 void readSavedFanCurve(const BoardInfo &board, FanCurve *curve) {
 	if (!curve) return;
 	if (!board.readable) return;
-	if (!board.pi5) {
-		curve->status = TelemetryStatus::Unsupported;
-		return;
-	}
-	char config[8192];
-	size_t length = 0;
-	if (!readSmallFile(kBootConfigPath, config, sizeof(config), &length)) return;
-	if (!parseManagedFanCurve(config, length, curve))
-		curve->status = strstr(config, "# AudioX Pi 5 fan curve: begin")
-			? TelemetryStatus::Unavailable : TelemetryStatus::Missing;
+	curve->status = board.pi5 ? TelemetryStatus::Missing : TelemetryStatus::Unsupported;
 }
 
 bool readDeviceTreeCells(const char *path, int minimum, int maximum,
@@ -477,6 +468,15 @@ bool fanCurvesMatchSavedActive(const FanCurve &saved, const FanCurve &active) {
 			saved.speedsPwm[i] != active.speedsPwm[i]) return false;
 	}
 	return true;
+}
+
+void applyRuntimeFanCurve(FanTelemetry *fan, const FanCurve &saved, bool controlling) {
+	if (!fan || fan->savedCurve.status == TelemetryStatus::Unsupported) return;
+	fan->savedCurve = saved;
+	if (controlling) fan->activeCurve = saved;
+	fan->savedMatchesActive = saved.status == TelemetryStatus::Available &&
+		fan->activeCurve.status == TelemetryStatus::Available
+		? fanCurvesMatchSavedActive(saved, fan->activeCurve) : -1;
 }
 
 void parseFirmwareThrottleFlags(uint32_t flags, ThrottleFlags *undervoltage,

@@ -6,6 +6,7 @@
 #include "http/soundfonts.hpp"
 #include "desktop/routing.hpp"
 #include "desktop/rules.hpp"
+#include "fan_control.hpp"
 #include "hardware_telemetry.hpp"
 #include "system_history.hpp"
 #include "usage_telemetry.hpp"
@@ -247,85 +248,76 @@ static int handleBootConfig(HttpServer *server,
 	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", ok, sizeof(ok) - 1);
 }
 
-static int sendPi5FanSettings(HttpServer *server, int cfd, bool enabled,
-							  const int temperatures[4], const int speeds[4], int hysteresis) {
+static int sendPi5FanSettings(HttpServer *server, int cfd, const audiox::fan::Curve &curve) {
 	char out[256];
 	int n = snprintf(out, sizeof(out),
-					 "{\"enabled\":%s,\"temperatures\":[%d,%d,%d,%d],"
+					 "{\"temperatures\":[%d,%d,%d,%d],"
 					 "\"speeds\":[%d,%d,%d,%d],\"hysteresis\":%d}\n",
-					 enabled ? "true" : "false",
-					 temperatures[0], temperatures[1], temperatures[2], temperatures[3],
-					 speeds[0], speeds[1], speeds[2], speeds[3], hysteresis);
+					 curve.temperaturesC[0], curve.temperaturesC[1],
+					 curve.temperaturesC[2], curve.temperaturesC[3],
+					 curve.speedsPwm[0], curve.speedsPwm[1], curve.speedsPwm[2], curve.speedsPwm[3],
+					 curve.hysteresisC);
 	if (n < 0 || n >= (int)sizeof(out)) return -1;
 	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out, (size_t)n);
 }
 
-static bool readPi5FanSettings(const char *config, size_t length, int temperatures[4],
-							   int speeds[4], int *hysteresis, bool *enabled) {
+static bool readBootConfigText(std::string *config) {
+	int fd = open(HTTP_BOOT_CONFIG_FILE, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return false;
+	char chunk[4096];
+	for (;;) {
+		ssize_t count = read(fd, chunk, sizeof(chunk));
+		if (count < 0 && errno == EINTR) continue;
+		if (count < 0 || config->size() > HTTP_BODY_MAX) {
+			close(fd);
+			return false;
+		}
+		if (count == 0) break;
+		config->append(chunk, (size_t)count);
+	}
+	close(fd);
+	return true;
+}
+
+// Replaces config.txt via a synced temporary file and rename so an interruption never leaves it partial.
+static bool writeBootConfigText(const std::string &config) {
+	if (config.find('\0') != std::string::npos) return false;
+	if (prepareBootUpdateRecovery() != RET_OK) return false;
+	return brWriteFileAtomic("/boot", "config.txt", config.c_str()) == 0;
+}
+
+static void importBootConfigFanCurve(audiox::fan::Controller *fan) {
 	static const char begin[] = "# AudioX Pi 5 fan curve: begin";
 	static const char end[] = "# AudioX Pi 5 fan curve: end";
-	const char *block = strstr(config, begin);
-	if (!block) {
-		static const int defaultTemperatures[4] = {50, 60, 68, 75};
-		static const int defaultSpeeds[4] = {75, 125, 175, 250};
-		memcpy(temperatures, defaultTemperatures, sizeof(defaultTemperatures));
-		memcpy(speeds, defaultSpeeds, sizeof(defaultSpeeds));
-		*hysteresis = 5;
-		*enabled = false;
-		return true;
-	}
-	const char *blockEnd = strstr(block, end);
-	if (!blockEnd || (size_t)(blockEnd - config) >= length || strstr(blockEnd + sizeof(end) - 1, begin))
-		return false;
-	*enabled = true;
-	bool haveTemperature[4] = {};
-	bool haveSpeed[4] = {};
-	bool haveHysteresis[4] = {};
-	int hysteresisByStep[4] = {};
-	const char *line = strchr(block, '\n');
-	if (!line || line >= blockEnd) return false;
-	++line;
-	while (line < blockEnd) {
-		const char *lineEnd = strchr(line, '\n');
-		if (!lineEnd || lineEnd > blockEnd) lineEnd = blockEnd;
-		char entry[96];
-		size_t entryLength = (size_t)(lineEnd - line);
-		if (entryLength >= sizeof(entry)) return false;
-		memcpy(entry, line, entryLength);
-		entry[entryLength] = '\0';
-		if (strcmp(entry, "[all]") == 0) {
-			line = lineEnd + (lineEnd < blockEnd ? 1 : 0);
-			continue;
+	std::string config;
+	if (!fan || mountBootConfig() != RET_OK || !readBootConfigText(&config)) return;
+	const size_t blockBegin = config.find(begin);
+	if (blockBegin == std::string::npos) return;
+	if (!fan->hasSavedSettings()) {
+		audiox::system::FanCurve legacy;
+		audiox::fan::Curve curve;
+		if (!audiox::system::parseManagedFanCurve(config.data(), config.size(), &legacy) ||
+			legacy.status != audiox::system::TelemetryStatus::Available) {
+			printf("[FAN] [WARN] boot config fan curve is invalid; leaving it in config.txt\n");
+			return;
 		}
-		int index = -1;
-		long value = 0;
-		int consumed = 0;
-		if (sscanf(entry, "dtparam=fan_temp%d=%ld%n", &index, &value, &consumed) == 2 &&
-			entry[consumed] == '\0' && index >= 0 && index < 4 && value >= 35000 && value <= 80000) {
-			temperatures[index] = (int)(value / 1000);
-			haveTemperature[index] = true;
-		} else if (sscanf(entry, "dtparam=fan_temp%d_hyst=%ld%n", &index, &value, &consumed) == 2 &&
-				   entry[consumed] == '\0' && index >= 0 && index < 4 && value >= 1000 && value <= 15000) {
-			hysteresisByStep[index] = (int)(value / 1000);
-			haveHysteresis[index] = true;
-		} else if (sscanf(entry, "dtparam=fan_temp%d_speed=%ld%n", &index, &value, &consumed) == 2 &&
-				   entry[consumed] == '\0' && index >= 0 && index < 4 && value >= 1 && value <= 255) {
-			speeds[index] = (int)value;
-			haveSpeed[index] = true;
-		} else {
-			return false;
+		curve.hysteresisC = legacy.hysteresisC;
+		for (int i = 0; i < 4; ++i) {
+			curve.temperaturesC[i] = legacy.temperaturesC[i];
+			curve.speedsPwm[i] = legacy.speedsPwm[i];
 		}
-		line = lineEnd + (lineEnd < blockEnd ? 1 : 0);
+		if (!fan->save(curve)) {
+			printf("[FAN] [WARN] could not import the boot config fan curve\n");
+			return;
+		}
+		printf("[FAN] imported fan curve from boot config\n");
 	}
-	for (int i = 0; i < 4; ++i) {
-		if (!haveTemperature[i] || !haveSpeed[i] || !haveHysteresis[i] ||
-			(i > 0 && (temperatures[i] <= temperatures[i - 1] || speeds[i] <= speeds[i - 1])) ||
-			(i > 0 && temperatures[i] - temperatures[i - 1] <= hysteresisByStep[0]) ||
-			(i > 0 && hysteresisByStep[i] != hysteresisByStep[0]))
-			return false;
-	}
-	*hysteresis = hysteresisByStep[0];
-	return true;
+	const size_t blockEnd = config.find(end, blockBegin);
+	if (blockEnd == std::string::npos) return;
+	const size_t lineEnd = config.find('\n', blockEnd);
+	config.erase(blockBegin, (lineEnd == std::string::npos ? config.size() : lineEnd + 1) - blockBegin);
+	if (!writeBootConfigText(config))
+		printf("[FAN] [WARN] could not remove the fan curve from boot config\n");
 }
 
 static bool fanInteger(const char *body, size_t bodyLength, const char *key, long minimum,
@@ -350,63 +342,22 @@ static int handlePi5FanConfig(HttpServer *server, int cfd, const char *method,
 	}
 	if (strcmp(method, "GET") != 0 && strcmp(method, "POST") != 0 && strcmp(method, "PUT") != 0)
 		return sendMethodNotAllowed(server, cfd);
-	if (mountBootConfig() != RET_OK) {
-		static const char unavailable[] = "boot partition unavailable\n";
+	audiox::fan::Controller *fan = server->app ? server->app->fan : nullptr;
+	if (!fan) {
+		static const char unavailable[] = "fan control unavailable\n";
 		return server->sendResponse(cfd, "503 Service Unavailable", "text/plain; charset=utf-8",
 									unavailable, sizeof(unavailable) - 1);
 	}
-	char config[HTTP_BODY_MAX];
-	int fd = open(HTTP_BOOT_CONFIG_FILE, O_RDONLY);
-	if (fd < 0) {
-		static const char unavailable[] = "boot config unavailable\n";
-		return server->sendResponse(cfd, "404 Not Found", "text/plain; charset=utf-8",
-									unavailable, sizeof(unavailable) - 1);
-	}
-	size_t configLength = 0;
-	while (configLength < sizeof(config)) {
-		ssize_t count = read(fd, config + configLength, sizeof(config) - configLength);
-		if (count < 0 && errno == EINTR) continue;
-		if (count < 0) {
-			close(fd);
-			static const char error[] = "failed to read boot config\n";
-			return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8",
-										error, sizeof(error) - 1);
-		}
-		if (count == 0) break;
-		configLength += (size_t)count;
-	}
-	close(fd);
-	if (configLength == sizeof(config)) {
-		static const char tooLarge[] = "boot config is too large to update safely\n";
-		return server->sendResponse(cfd, "413 Payload Too Large", "text/plain; charset=utf-8",
-									tooLarge, sizeof(tooLarge) - 1);
-	}
-	config[configLength] = '\0';
+	audiox::fan::Curve curve = fan->curve();
+	if (strcmp(method, "GET") == 0) return sendPi5FanSettings(server, cfd, curve);
 
-	int temperatures[4] = {}, speeds[4] = {}, hysteresis = 0;
-	bool enabled = false;
-	if (!readPi5FanSettings(config, configLength, temperatures, speeds, &hysteresis, &enabled)) {
-		static const char invalid[] = "managed Pi 5 fan settings are incomplete or invalid\n";
-		return server->sendResponse(cfd, "409 Conflict", "text/plain; charset=utf-8",
-									invalid, sizeof(invalid) - 1);
-	}
-	if (strcmp(method, "GET") == 0)
-		return sendPi5FanSettings(server, cfd, enabled, temperatures, speeds, hysteresis);
-
-	long enabledValue = 0;
-	if (!fanInteger(body, bodyLength, "enabled", 0, 1, &enabledValue)) {
-		static const char invalid[] = "expected enabled=0|1 and a valid four-step fan curve\n";
-		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8",
-									invalid, sizeof(invalid) - 1);
-	}
-	enabled = enabledValue != 0;
 	long hysteresisValue = 0;
 	if (!fanInteger(body, bodyLength, "hysteresis", 1, 15, &hysteresisValue)) {
 		static const char invalid[] = "fan hysteresis must be between 1 and 15 degrees C\n";
 		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8",
 									invalid, sizeof(invalid) - 1);
 	}
-	hysteresis = (int)hysteresisValue;
+	curve.hysteresisC = (int)hysteresisValue;
 	for (int i = 0; i < 4; ++i) {
 		char key[24];
 		long value = 0;
@@ -416,108 +367,27 @@ static int handlePi5FanConfig(HttpServer *server, int cfd, const char *method,
 			return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8",
 										invalid, sizeof(invalid) - 1);
 		}
-		temperatures[i] = (int)value;
+		curve.temperaturesC[i] = (int)value;
 		snprintf(key, sizeof(key), "speed%d", i);
 		if (!fanInteger(body, bodyLength, key, 1, 255, &value)) {
 			static const char invalid[] = "fan speeds must be between 1 and 255\n";
 			return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8",
 										invalid, sizeof(invalid) - 1);
 		}
-		speeds[i] = (int)value;
-		if (i > 0 && (temperatures[i] <= temperatures[i - 1] || speeds[i] <= speeds[i - 1] ||
-					  temperatures[i] - temperatures[i - 1] <= hysteresis)) {
-			static const char invalid[] = "fan temperatures and speeds must increase at every step; temperature gaps must exceed hysteresis\n";
-			return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8",
-										invalid, sizeof(invalid) - 1);
-		}
+		curve.speedsPwm[i] = (int)value;
 	}
-	static const char begin[] = "# AudioX Pi 5 fan curve: begin";
-	static const char end[] = "# AudioX Pi 5 fan curve: end";
-	char updated[HTTP_BODY_MAX];
-	size_t configWritten = 0;
-	int syncResult = 0;
-	size_t prefixLength = configLength;
-	size_t suffixOffset = configLength;
-	const char *oldBegin = strstr(config, begin);
-	if (oldBegin) {
-		const char *oldEnd = strstr(oldBegin, end);
-		if (!oldEnd) {
-			static const char invalid[] = "managed Pi 5 fan settings are incomplete\n";
-			return server->sendResponse(cfd, "409 Conflict", "text/plain; charset=utf-8",
-										invalid, sizeof(invalid) - 1);
-		}
-		const char *after = strchr(oldEnd, '\n');
-		if (after) ++after;
-		else after = config + configLength;
-		prefixLength = (size_t)(oldBegin - config);
-		suffixOffset = (size_t)(after - config);
+	if (!audiox::fan::validCurve(curve)) {
+		static const char invalid[] = "fan temperatures and speeds must increase at every step; temperature gaps must exceed hysteresis\n";
+		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8",
+									invalid, sizeof(invalid) - 1);
 	}
-	size_t written = prefixLength;
-	memcpy(updated, config, prefixLength);
-	if (suffixOffset < configLength) {
-		size_t suffixLength = configLength - suffixOffset;
-		if (suffixLength >= sizeof(updated) - written) goto fan_config_too_large;
-		memcpy(updated + written, config + suffixOffset, suffixLength);
-		written += suffixLength;
-	}
-	if (enabled) {
-		if (written && updated[written - 1] != '\n') updated[written++] = '\n';
-		int count = snprintf(updated + written, sizeof(updated) - written,
-							 "%s\n[all]\n", begin);
-		if (count < 0 || (size_t)count >= sizeof(updated) - written) goto fan_config_too_large;
-		written += (size_t)count;
-		for (int i = 0; i < 4; ++i) {
-			count = snprintf(updated + written, sizeof(updated) - written,
-							 "dtparam=fan_temp%d=%d000\n"
-							 "dtparam=fan_temp%d_hyst=%d000\n"
-							 "dtparam=fan_temp%d_speed=%d\n",
-							 i, temperatures[i], i, hysteresis, i, speeds[i]);
-			if (count < 0 || (size_t)count >= sizeof(updated) - written) goto fan_config_too_large;
-			written += (size_t)count;
-		}
-		count = snprintf(updated + written, sizeof(updated) - written, "%s\n", end);
-		if (count < 0 || (size_t)count >= sizeof(updated) - written) goto fan_config_too_large;
-		written += (size_t)count;
-	}
-	if (written == 0 || written >= sizeof(updated)) goto fan_config_too_large;
-	updated[written] = '\0';
-	if (prepareBootUpdateRecovery() != RET_OK) {
-		static const char error[] = "failed to back up boot files\n";
+	if (!fan->save(curve)) {
+		static const char error[] = "failed to save fan settings\n";
 		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8",
 									error, sizeof(error) - 1);
 	}
-	fd = open(HTTP_BOOT_CONFIG_FILE, O_WRONLY | O_TRUNC | O_CREAT, 0644);
-	if (fd < 0) {
-		static const char error[] = "failed to open boot config\n";
-		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8",
-									error, sizeof(error) - 1);
-	}
-	while (configWritten < written) {
-		ssize_t count = write(fd, updated + configWritten, written - configWritten);
-		if (count < 0 && errno == EINTR) continue;
-		if (count <= 0) {
-			close(fd);
-			static const char error[] = "failed to write boot config\n";
-			return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8",
-										error, sizeof(error) - 1);
-		}
-		configWritten += (size_t)count;
-	}
-	syncResult = fsync(fd);
-	close(fd);
-	if (syncResult < 0) {
-		static const char error[] = "failed to sync boot config\n";
-		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8",
-									error, sizeof(error) - 1);
-	}
-	return sendPi5FanSettings(server, cfd, enabled, temperatures, speeds, hysteresis);
-
-fan_config_too_large:
-	{
-		static const char tooLarge[] = "updated boot config is too large\n";
-		return server->sendResponse(cfd, "413 Payload Too Large", "text/plain; charset=utf-8",
-									tooLarge, sizeof(tooLarge) - 1);
-	}
+	fan->tick(audiox::healthMonotonicMs());
+	return sendPi5FanSettings(server, cfd, fan->curve());
 }
 
 static int handleBootCmdline(HttpServer *server, int cfd, const char *method, const char *body, size_t body_len) {
@@ -5680,7 +5550,23 @@ static int buildSystemInfo(HttpServer *server, char *out, size_t capacity) {
 #else
 	const char *stressAvailable = "false";
 #endif
-	const std::string hardware = audiox::system::hardwareTelemetryJson();
+	audiox::system::HardwareTelemetry hardwareState = audiox::system::readHardwareTelemetry();
+	if (server->app && server->app->fan) {
+		const audiox::fan::Curve &fanCurve = server->app->fan->curve();
+		audiox::system::FanCurve saved;
+		saved.status = audiox::system::TelemetryStatus::Available;
+		saved.enabled = true;
+		saved.hysteresisC = fanCurve.hysteresisC;
+		saved.hysteresisMilliC = fanCurve.hysteresisC * 1000;
+		for (int i = 0; i < 4; ++i) {
+			saved.temperaturesC[i] = fanCurve.temperaturesC[i];
+			saved.temperaturesMilliC[i] = fanCurve.temperaturesC[i] * 1000;
+			saved.speedsPwm[i] = fanCurve.speedsPwm[i];
+		}
+		audiox::system::applyRuntimeFanCurve(&hardwareState.fan, saved,
+											 server->app->fan->controlling());
+	}
+	const std::string hardware = audiox::system::hardwareTelemetryJson(hardwareState);
 	const std::string worker = server->app && server->app->audio
 		? server->app->audio->audioWorkerStatusJson() : "null";
 	int n = snprintf(out, capacity,
@@ -5948,6 +5834,21 @@ static int handleDesktopRules(HttpServer *server, int cfd, const char *method,
 }
 
 } // namespace
+
+void syncBootConfigFan(audiox::fan::Controller *fan) {
+	importBootConfigFanCurve(fan);
+	std::string config;
+	if (mountBootConfig() != RET_OK || !readBootConfigText(&config)) {
+		printf("[FAN] [WARN] could not read boot config to check the fan failsafe\n");
+		return;
+	}
+	const std::string updated = audiox::fan::withBootFailsafe(config);
+	if (updated == config) return;
+	if (writeBootConfigText(updated))
+		printf("[FAN] restored the full-speed fan failsafe in boot config\n");
+	else
+		printf("[FAN] [WARN] could not write the fan failsafe to boot config\n");
+}
 
 bool buildHttpEventJson(HttpServer *server, const char *topic,
 						char *out, size_t capacity, size_t *length) {

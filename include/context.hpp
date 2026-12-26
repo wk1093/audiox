@@ -11,6 +11,7 @@ struct FramebufferContext;
 struct ConfigStore;
 struct HttpServer;
 struct BluetoothContext;
+namespace audiox::fan { class Controller; }
 
 struct Audiox {
     AudioContext *audio;
@@ -21,6 +22,8 @@ struct Audiox {
     ConfigStore *config;
     HttpServer *http;
     BluetoothContext *bluetooth;
+    // Pi 5 only; null elsewhere. Used on the main thread only.
+    audiox::fan::Controller *fan{nullptr};
     bool ready;
     // Pi 5 main-loop stall diagnostics, written and read on the main thread only.
     bool mainLoopTimingEnabled{false};

@@ -24,8 +24,8 @@ const bluetoothDevicesEl = document.getElementById('bluetooth-devices');
 const configPath = '/api/rootfs/config/config.staging.txt';
 const realConfigPath = '/api/rootfs/config/config.txt';
 const routingPath = '/api/rootfs/config/routing.txt';
+// AudioX's default fan curve; keep in sync with audiox::fan::Curve (include/fan_control.hpp).
 const defaultFanCurve = {
-  enabled: true,
   temperatures: [50, 60, 68, 75],
   speeds: [75, 125, 175, 250],
   hysteresis: 5,
@@ -110,7 +110,6 @@ const state = {
   pi5FanSettingsLoading: false,
   pi5FanIsPi5: false,
   pi5FanEditor: {
-    enabled: defaultFanCurve.enabled,
     temperatures: [...defaultFanCurve.temperatures],
     speeds: [...defaultFanCurve.speeds],
     hysteresis: defaultFanCurve.hysteresis,

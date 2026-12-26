@@ -217,20 +217,19 @@ test('power health distinguishes active, historical, and unavailable telemetry',
   assert.match(monitor.flagSummary(undefined), /unavailable/);
 });
 
-test('fan feedback does not report intentionally stopped fans as stalled and identifies unapplied curves', () => {
+test('fan feedback does not report intentionally stopped fans as stalled and identifies the failsafe', () => {
   const fan = { driver_status: 'available', rpm_status: 'available', rpm: 0,
     cooling_status: 'available', cooling_state: 0, cooling_max_state: 4,
     cooling_requested: false, stall_status: 'available', stall_warning: false,
     saved_matches_active: false };
   assert.match(monitor.fanSummary(fan), /intentionally stopped/);
   assert.doesNotMatch(monitor.fanSummary(fan), /WARNING/);
-  assert.match(monitor.fanSummary(fan), /firmware curve in control/);
+  assert.match(monitor.fanSummary(fan), /not driving the fan; failsafe full speed/);
   assert.match(monitor.fanSummary({ ...fan, cooling_requested: true, stall_warning: true }), /WARNING/);
   assert.match(monitor.fanSummary({ driver_status: 'missing' }), /driver missing/);
   assert.match(monitor.fanSummary({ module_status: 'available', device_status: 'missing' }), /module loaded; fan device missing/);
-  const unmanaged = monitor.fanSummary({ ...fan, saved_matches_active: null, saved_curve: { status: 'missing' } });
-  assert.match(unmanaged, /No custom curve/);
-  assert.doesNotMatch(unmanaged, /firmware defaults/);
+  assert.match(monitor.fanSummary({ ...fan, saved_matches_active: true }), /Saved curve is active/);
+  assert.match(monitor.fanSummary({ ...fan, saved_matches_active: null }), /Curve status unavailable/);
   assert.match(monitor.curveSummary({ status: 'available', temperatures_c: [50, 60, 67.5, 75],
     speeds_pwm: [75, 125, 175, 250], hysteresis_c: 5 }), /67.5 °C/);
 });

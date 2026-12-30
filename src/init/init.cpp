@@ -73,6 +73,15 @@ static void pollHat(Audiox &app, AudioContext &audio, HardwareModules &modules,
                     HatActivation &hat, HatStreamGate &gate, uint64_t now, bool shuttingDown) {
     std::lock_guard<std::mutex> lock(app.hatControlMutex);
     HatActivationState state = app.hatActivation.load(std::memory_order_acquire);
+    if (app.hatRecheckRequested.exchange(false) && !shuttingDown) {
+        app.hatDetection.store(hat.recheck(audioxDetectBoard()), std::memory_order_release);
+        if (state == HatActivationState::Error && app.hatConfirmed.load()) {
+            state = HatActivationState::Inactive;
+            app.hatActivation.store(state, std::memory_order_release);
+        } else if (state == HatActivationState::WaitingForStreams) {
+            (void)modules.coldplug();
+        }
+    }
     const bool confirmed = !shuttingDown && app.hatDetection == HatDetection::Detected &&
         app.hatConfirmed.load(std::memory_order_acquire);
     if (!confirmed) {
@@ -267,6 +276,7 @@ int main() {
     const ConfigData bootConfig = config.readConfigFile();
     mainContext.hatDetection = detectAudioxHat(audioxDetectBoard());
     mainContext.hatConfirmed.store(bootConfig.hatV1Confirmed != 0, std::memory_order_release);
+    mainContext.hatFanCurve = bootConfig.hatFanCurve;
     HatActivation hat;
     HatStreamGate hatGate;
     mainContext.hatController = &hat;
@@ -323,6 +333,8 @@ int main() {
     // Heartbeat on elapsed time, not iteration count: slow iterations (e.g. software
     // framebuffer drawing in QEMU) would otherwise stretch the interval past the watchdog timeout.
     uint64_t lastHeartbeatMs = monotonicMs();
+    uint64_t lastHatCheckMs = lastHeartbeatMs;
+    unsigned bootHatRetries = 3;
     pid_t poweroffPid = -1;
     int poweroffResultFd = -1;
     bool poweroffPending = false;
@@ -352,7 +364,24 @@ int main() {
         audiox::system::pollSystemHistory(nowMs);
         audiox::telemetry::poll(mainContext, nowMs);
         http.poll();
-        pollHat(mainContext, audio, hardware, hat, hatGate, nowMs,
+        if (nowMs - lastHatCheckMs >= 1000) {
+            lastHatCheckMs = nowMs;
+            const auto detection = mainContext.hatDetection.load();
+            if (bootHatRetries && detection != HatDetection::Detected && detection != HatDetection::Unsupported) {
+                --bootHatRetries;
+                mainContext.hatRecheckRequested.store(true);
+            } else {
+                bootHatRetries = 0;
+            }
+            if (hat.applied()) {
+                std::lock_guard<std::mutex> lock(mainContext.hatControlMutex);
+                const bool enabled = mainContext.hatConfirmed.load() && !poweroffPending &&
+                    !mainContext.hatShutdownRequested.load();
+                hat.updateFan(enabled ? mainContext.hatFanCurve : HatFanCurve{},
+                              audiox::system::readCpuTemperature());
+            }
+        }
+        pollHat(mainContext, audio, hardware, hat, hatGate, monotonicMs(),
                 poweroffPending || mainContext.hatShutdownRequested.load(std::memory_order_acquire));
         mdns.poll();
         audio.poll(); // no audio processing, only hotplug/talking to config for device/routing settings.

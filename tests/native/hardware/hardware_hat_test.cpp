@@ -7,6 +7,7 @@
 #include <cstring>
 #include <dirent.h>
 #include <linux/gpio.h>
+#include <limits>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 
@@ -14,6 +15,7 @@ namespace {
 int scenario;
 unsigned requests;
 unsigned clockReads;
+unsigned tachReads;
 unsigned closedLines;
 unsigned expectedOutput;
 unsigned directoryReads;
@@ -71,7 +73,7 @@ extern "C" int __wrap_ioctl(int fd, unsigned long op, ...) {
     auto *values = static_cast<gpio_v2_line_values *>(arg);
     if (scenario == 4 && fd == 103) { errno = EIO; return -1; }
     if (fd == 101) values->bits = scenario == 1 ? 1 : 0;
-    else if (fd == 102) values->bits = scenario == 2 ? 0 : 1;
+    else if (fd == 102) values->bits = scenario == 2 || (scenario == 14 && ++tachReads < 35) ? 0 : 1;
     else { assert(fd == 103); values->bits = (scenario == 3 || scenario == 13) ? 0 : (++clockReads & 1); }
     return 0;
 }
@@ -177,6 +179,7 @@ int main() {
             if (scenario == 10) {
                 expectedOutput = 2;
                 assert(activation.setUnmuted(true));
+                assert(activation.recheck("pi4") == HatDetection::Detected && requests == 3);
                 expectedOutput = 0;
             }
         }
@@ -191,6 +194,24 @@ int main() {
         assert(!activation.applied());
     }
     assert((closedLines & 7U) == 7U);
+    scenario = 14;
+    requests = clockReads = tachReads = closedLines = 0;
+    assert(probeAudioxHatChip(100) == HatDetection::Detected);
+    assert(tachReads == 35 && (closedLines & 7U) == 7U);
+
+    HatFanCurve curve;
+    int step = -1;
+    assert(curve.duty(45, step) == 255);
+    curve.enabled = true;
+    assert(curve.duty(45, step) == 0);
+    assert(curve.duty(60, step) == 125);
+    assert(curve.duty(56, step) == 125);
+    assert(curve.duty(54, step) == 75);
+    assert(curve.duty(80, step) == 255);
+    assert(curve.duty(76, step) == 255);
+    assert(curve.duty(74, step) == 250);
+    assert(curve.duty(std::numeric_limits<double>::quiet_NaN(), step) == 255);
+
     HatStreamGate gate;
     for (uint64_t t = 1000; t < 2000; t += 100)
         assert(!gate.update(t, t, t, true, 0));

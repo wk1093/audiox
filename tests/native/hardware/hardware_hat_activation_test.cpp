@@ -6,8 +6,9 @@
 #include <memory>
 
 namespace {
-unsigned starts, mutes, unmutes, coldplugs;
+unsigned starts, mutes, unmutes, coldplugs, rechecks;
 bool startSucceeds = true, gpioSucceeds = true;
+HatDetection recheckResult = HatDetection::Detected;
 }
 
 AudioContext::AudioContext(Audiox *context) : app(context) {}
@@ -18,6 +19,10 @@ HardwareModules::~HardwareModules() {}
 int HardwareModules::coldplug() { ++coldplugs; return 0; }
 const char *audioxDetectBoard() { return "pi5"; }
 HatActivation::~HatActivation() {}
+HatDetection HatActivation::recheck(const char *) const {
+    ++rechecks;
+    return recheckResult;
+}
 bool HatActivation::start(const char *) {
     ++starts;
     applied_ = startSucceeds;
@@ -35,13 +40,15 @@ int main() {
     HardwareModules modules;
     HatActivation hat;
     HatStreamGate gate;
-    app.hatDetection = HatDetection::Detected;
+    app.hatDetection = HatDetection::Absent;
 
     pollHat(app, *audio, modules, hat, gate, 1000, false);
     assert(starts == 0 && unmutes == 0);
     app.hatConfirmed.store(true);
+    app.hatRecheckRequested.store(true);
     pollHat(app, *audio, modules, hat, gate, 1100, false);
     assert(starts == 1 && coldplugs == 1);
+    assert(rechecks == 1 && !app.hatRecheckRequested.load());
     assert(app.hatActivation.load() == HatActivationState::WaitingForStreams);
 
     for (uint64_t t = 1200; t <= 2400; t += 100) {
@@ -62,6 +69,9 @@ int main() {
     pollHat(app, *audio, modules, hat, gate, 3500, false);
     assert(unmutes == 1 && audio->hatAudioEnabled.load());
     assert(app.hatActivation.load() == HatActivationState::Active);
+    app.hatRecheckRequested.store(true);
+    pollHat(app, *audio, modules, hat, gate, 3510, false);
+    assert(rechecks == 2 && starts == 1 && mutes == 0 && unmutes == 1);
 
     audio->hatPlaybackProgressAtMs.store(3800);
     pollHat(app, *audio, modules, hat, gate, 3800, false);
@@ -90,6 +100,10 @@ int main() {
     assert(!audio->hatAudioEnabled.load());
     pollHat(app, *audio, modules, hat, gate, 5100, false);
     assert(starts == 2); // An error does not repeatedly apply an overlay.
+    startSucceeds = true;
+    app.hatRecheckRequested.store(true);
+    pollHat(app, *audio, modules, hat, gate, 5110, false);
+    assert(starts == 3 && app.hatActivation.load() == HatActivationState::WaitingForStreams);
 
     app.hatActivation.store(HatActivationState::Active);
     audio->hatAudioEnabled.store(true);

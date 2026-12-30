@@ -2025,10 +2025,18 @@ static void testSoundboardConfiguration() {
         updateNoticeRequest("POST", "enabled=1", "{\"enabled\":true}");
         assert(!config.readConfigFile().updateNotificationsOff);
 
-        auto hatRequest = [&](const char *method, const char *body, const char *expected) {
+        auto hatRequest = [&](const char *method, const char *body, const char *expected,
+                              const char *path = "/api/system/hat") {
             int sockets[2];
             assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
-            assert(handleHatConfirmation(&http, sockets[0], method, body, strlen(body)) == 0);
+            int rc;
+            if (!strcmp(path, "/api/system/hat/recheck"))
+                rc = handleHatRecheck(&http, sockets[0], method);
+            else if (!strcmp(path, "/api/system/hat/fan"))
+                rc = handleHatFanConfig(&http, sockets[0], method, body, strlen(body));
+            else
+                rc = handleHatConfirmation(&http, sockets[0], method, body, strlen(body));
+            assert(rc == 0);
             char reply[1024] = {};
             assert(read(sockets[1], reply, sizeof(reply) - 1) > 0);
             assert(strstr(reply, expected));
@@ -2036,19 +2044,38 @@ static void testSoundboardConfiguration() {
             close(sockets[1]);
         };
         assert(!config.readConfigFile().hatV1Confirmed);
+        hatRequest("POST", "", "409 Conflict", "/api/system/hat/recheck");
+        app.hatDetection = HatDetection::Absent;
+        hatRequest("GET", "", "405 Method Not Allowed", "/api/system/hat/recheck");
+        hatRequest("POST", "", "202 Accepted", "/api/system/hat/recheck");
+        assert(app.hatRecheckRequested.exchange(false));
         hatRequest("POST", "confirmed=1", "409 Conflict");
         app.hatDetection = HatDetection::Detected;
         hatRequest("POST", "confirmed=maybe", "400 Bad Request");
         hatRequest("POST", "confirmed=1", "{\"confirmed\":true}");
-        assert(config.readConfigFile().hatV1Confirmed);
+        assert(config.readConfigFile().hatV1Confirmed && app.hatConfirmed.load());
         {
             ConfigStore restartedConfig(&app);
             assert(restartedConfig.readConfigFile().hatV1Confirmed);
         }
         app.config = &config;
         hatRequest("POST", "confirmed=0", "{\"confirmed\":false}");
-        assert(!config.readConfigFile().hatV1Confirmed);
+        assert(!config.readConfigFile().hatV1Confirmed && !app.hatConfirmed.load());
         app.hatDetection = HatDetection::Unsupported;
+        hatRequest("GET", "", "409 Conflict", "/api/system/hat/fan");
+
+        const char *fanForm = "enabled=1&temperature0=48&temperature1=57&temperature2=66&temperature3=75"
+                              "&speed0=75&speed1=125&speed2=175&speed3=255&hysteresis=5";
+        ConfigData fanConfig = config.readConfigFile();
+        assert(!readFanCurveForm(fanForm, strlen(fanForm), fanConfig.hatFanCurve));
+        assert(config.writeConfigFile(&fanConfig) == RET_OK);
+        {
+            ConfigStore restartedConfig(&app);
+            const auto savedFan = restartedConfig.readConfigFile().hatFanCurve;
+            assert(savedFan.enabled && savedFan.valid() && savedFan.temperatures[0] == 48 &&
+                   savedFan.speeds[3] == 255);
+        }
+        app.config = &config;
 
         auto updateChannelRequest = [&](const char *method, const char *body, const char *expected) {
             int sockets[2];

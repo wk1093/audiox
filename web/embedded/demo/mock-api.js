@@ -344,7 +344,8 @@
       kernel: '6.12.34-v8-16k+ #1 SMP PREEMPT',
       board: 'pi5',
       model: 'Raspberry Pi 5 Model B Rev 1.0',
-      hat: { detection: 'absent', confirmed: false, activation: 'inactive' },
+      hat: { detection: 'absent', confirmed: false, activation: 'inactive', checking: false,
+        overlay_applied: false, fan: { pwm: null, rpm: null } },
       cpu_freq_mhz: stressed ? 2400 : Math.round(pick([1500, 1800, 2400])),
       cpu_count: 4,
       cpu_times: { total_ticks: cpuTicks.total, idle_ticks: cpuTicks.idle,
@@ -487,11 +488,14 @@
   const setHat = ({ body }) => {
     const confirmed = form(body).confirmed;
     if (confirmed !== '0' && confirmed !== '1') return fail('expected confirmed=0|1', 400);
-    if (confirmed === '1') return fail('HAT signature was not detected at boot', 409);
+    if (confirmed === '1') return fail('HAT signature was not detected. Recheck hardware first.', 409);
     return reply({ confirmed: false });
   };
   on('POST', '/api/system/hat', setHat);
   on('PUT', '/api/system/hat', setHat);
+  on('POST', '/api/system/hat/recheck', () => reply({ checking: true }, 202));
+  on('GET', '/api/system/hat/fan', () => fail('HAT fan control requires a confirmed HAT and a bound fan driver.', 409));
+  on('PUT', '/api/system/hat/fan', () => fail('HAT fan control requires a confirmed HAT and a bound fan driver.', 409));
   on('GET', '/api/system/audio-worker', () => reply(systemInfo().audio_worker));
   on('POST', '/api/system/audio-worker', () => {
     voices.length = 0;

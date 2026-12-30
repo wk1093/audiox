@@ -153,6 +153,20 @@ static int readConfigPath(const char *path, ConfigData *out, int warnIfMissing) 
             cfg.updateNotificationsOff = strcmp(value, "0") == 0;
         } else if (strcmp(key, "hat_v1_confirmed") == 0) {
             cfg.hatV1Confirmed = strcmp(value, "1") == 0;
+        } else if (strcmp(key, "hat_v1_fan") == 0) {
+            HatFanCurve curve;
+            int enabled = 0, end = 0;
+            if (sscanf(value, "%1d %3d %3d %3d %3d %3d %3d %3d %3d %2d%n",
+                       &enabled, &curve.temperatures[0], &curve.temperatures[1],
+                       &curve.temperatures[2], &curve.temperatures[3], &curve.speeds[0],
+                       &curve.speeds[1], &curve.speeds[2], &curve.speeds[3], &curve.hysteresis,
+                       &end) == 10 && !value[end] && (enabled == 0 || enabled == 1) && curve.valid()) {
+                curve.enabled = enabled == 1;
+                cfg.hatFanCurve = curve;
+            } else {
+                printf("[CONFIG] [WARN] invalid HAT fan curve; running fan at full speed\n");
+                cfg.hatFanCurve = HatFanCurve{};
+            }
         } else if (strcmp(key, "update_channel") == 0) {
             if (strcmp(value, "stable") == 0) cfg.updateChannel = UPDATE_CHANNEL_STABLE;
             else if (strcmp(value, "nightly") == 0) cfg.updateChannel = UPDATE_CHANNEL_NIGHTLY;
@@ -444,6 +458,7 @@ int ConfigStore::writeConfigFile(ConfigData *cfg) {
     }
 
     normalizeConfig(cfg);
+    const HatFanCurve &fan = cfg->hatFanCurve;
     cfg->schemaVersion = CONFIG_SCHEMA_VERSION;
 
     invalidateConfigCache();
@@ -455,13 +470,16 @@ int ConfigStore::writeConfigFile(ConfigData *cfg) {
     }
     int n = dprintf(fd, "config_version=%u\nusb_sample_rate=%u\nusb_playback_channels=%u\nusb_capture_channels=%u\n"
                    "usb_sample_size=%u\nsoundboard_mode=%s\nframebuffer_view=%s\n"
-                   "midi_passthrough=%s\nkeyboard_macros=%u\nupdate_notifications=%u\nupdate_channel=%s\nhat_v1_confirmed=%u\n",
+                   "midi_passthrough=%s\nkeyboard_macros=%u\nupdate_notifications=%u\nupdate_channel=%s\nhat_v1_confirmed=%u\n"
+                   "hat_v1_fan=%d %d %d %d %d %d %d %d %d %d\n",
                    cfg->schemaVersion, cfg->sampleRate, cfg->playbackChannels, cfg->captureChannels, cfg->sampleSize,
                    soundboardModeToString(cfg->soundboardMode), cfg->framebufferSoundboard ? "soundboard" : "meters",
                    cfg->midiPassthrough == 1 ? "unmapped" : cfg->midiPassthrough == 2 ? "all" : "off",
                    cfg->keyboardMacros, cfg->updateNotificationsOff ? 0u : 1u,
                    cfg->updateChannel == UPDATE_CHANNEL_NIGHTLY ? "nightly" : "stable",
-                   cfg->hatV1Confirmed);
+                   cfg->hatV1Confirmed, fan.enabled, fan.temperatures[0], fan.temperatures[1],
+                   fan.temperatures[2], fan.temperatures[3], fan.speeds[0], fan.speeds[1],
+                   fan.speeds[2], fan.speeds[3], fan.hysteresis);
     bool ok = n >= 0 && fsync(fd) == 0;
     int error = errno;
     if (close(fd) < 0 && ok) { ok = false; error = errno; }

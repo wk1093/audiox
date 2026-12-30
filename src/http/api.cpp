@@ -244,7 +244,7 @@ static int handleBootConfig(HttpServer *server,
 	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", ok, sizeof(ok) - 1);
 }
 
-static int sendPi5FanSettings(HttpServer *server, int cfd, bool enabled,
+static int sendFanSettings(HttpServer *server, int cfd, bool enabled,
 							  const int temperatures[4], const int speeds[4], int hysteresis) {
 	char out[256];
 	int n = snprintf(out, sizeof(out),
@@ -337,6 +337,57 @@ static bool fanInteger(const char *body, size_t bodyLength, const char *key, lon
 	return true;
 }
 
+static const char *readFanCurveForm(const char *body, size_t bodyLength, HatFanCurve &curve) {
+	long value = 0;
+	if (!body || !fanInteger(body, bodyLength, "enabled", 0, 1, &value))
+		return "expected enabled=0|1 and a valid four-step fan curve\n";
+	curve.enabled = value != 0;
+	if (!fanInteger(body, bodyLength, "hysteresis", 1, 15, &value))
+		return "fan hysteresis must be between 1 and 15 degrees C\n";
+	curve.hysteresis = (int)value;
+	for (int i = 0; i < 4; ++i) {
+		char key[24];
+		snprintf(key, sizeof(key), "temperature%d", i);
+		if (!fanInteger(body, bodyLength, key, 40, 80, &value))
+			return "fan temperatures must be between 40 and 80 degrees C\n";
+		curve.temperatures[i] = (int)value;
+		snprintf(key, sizeof(key), "speed%d", i);
+		if (!fanInteger(body, bodyLength, key, 1, 255, &value))
+			return "fan speeds must be between 1 and 255\n";
+		curve.speeds[i] = (int)value;
+	}
+	if (!curve.valid())
+		return "fan temperatures and speeds must increase at every step; temperature gaps must exceed hysteresis\n";
+	return nullptr;
+}
+
+static int handleHatFanConfig(HttpServer *server, int cfd, const char *method,
+							  const char *body, size_t bodyLength) {
+	if (!server->app || !server->app->config) return -1;
+	const bool read = !strcmp(method, "GET");
+	if (!read && strcmp(method, "PUT") && strcmp(method, "POST")) return sendMethodNotAllowed(server, cfd);
+	auto reply = [&](const char *status, const char *message) {
+		return server->sendResponse(cfd, status, "text/plain", message, strlen(message));
+	};
+	auto &app = *server->app;
+	std::lock_guard<std::mutex> lock(app.hatControlMutex);
+	if (!app.hatConfirmed.load() || !app.hatController || app.hatController->fanReading().pwm < 0)
+		return reply("409 Conflict", "HAT fan control requires a confirmed HAT and a bound fan driver.\n");
+	if (!read) {
+		HatFanCurve curve;
+		if (const char *error = readFanCurveForm(body, bodyLength, curve))
+			return reply("400 Bad Request", error);
+		ConfigData cfg = app.config->readConfigFile();
+		cfg.hatFanCurve = curve;
+		if (app.config->writeConfigFile(&cfg) != RET_OK)
+			return reply("500 Internal Server Error", "failed to save HAT fan curve\n");
+		app.hatFanCurve = curve;
+		app.hatController->resetFanCurve();
+	}
+	const HatFanCurve &curve = app.hatFanCurve;
+	return sendFanSettings(server, cfd, curve.enabled, curve.temperatures, curve.speeds, curve.hysteresis);
+}
+
 static int handlePi5FanConfig(HttpServer *server, int cfd, const char *method,
 							  const char *body, size_t bodyLength) {
 	if (!server || !method) return -1;
@@ -380,54 +431,18 @@ static int handlePi5FanConfig(HttpServer *server, int cfd, const char *method,
 	}
 	config[configLength] = '\0';
 
-	int temperatures[4] = {}, speeds[4] = {}, hysteresis = 0;
-	bool enabled = false;
+	HatFanCurve curve;
+	auto &[enabled, temperatures, speeds, hysteresis] = curve;
 	if (!readPi5FanSettings(config, configLength, temperatures, speeds, &hysteresis, &enabled)) {
 		static const char invalid[] = "managed Pi 5 fan settings are incomplete or invalid\n";
 		return server->sendResponse(cfd, "409 Conflict", "text/plain; charset=utf-8",
 									invalid, sizeof(invalid) - 1);
 	}
 	if (strcmp(method, "GET") == 0)
-		return sendPi5FanSettings(server, cfd, enabled, temperatures, speeds, hysteresis);
+		return sendFanSettings(server, cfd, enabled, temperatures, speeds, hysteresis);
 
-	long enabledValue = 0;
-	if (!fanInteger(body, bodyLength, "enabled", 0, 1, &enabledValue)) {
-		static const char invalid[] = "expected enabled=0|1 and a valid four-step fan curve\n";
-		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8",
-									invalid, sizeof(invalid) - 1);
-	}
-	enabled = enabledValue != 0;
-	long hysteresisValue = 0;
-	if (!fanInteger(body, bodyLength, "hysteresis", 1, 15, &hysteresisValue)) {
-		static const char invalid[] = "fan hysteresis must be between 1 and 15 degrees C\n";
-		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8",
-									invalid, sizeof(invalid) - 1);
-	}
-	hysteresis = (int)hysteresisValue;
-	for (int i = 0; i < 4; ++i) {
-		char key[24];
-		long value = 0;
-		snprintf(key, sizeof(key), "temperature%d", i);
-		if (!fanInteger(body, bodyLength, key, 40, 80, &value)) {
-			static const char invalid[] = "fan temperatures must be between 40 and 80 degrees C\n";
-			return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8",
-										invalid, sizeof(invalid) - 1);
-		}
-		temperatures[i] = (int)value;
-		snprintf(key, sizeof(key), "speed%d", i);
-		if (!fanInteger(body, bodyLength, key, 1, 255, &value)) {
-			static const char invalid[] = "fan speeds must be between 1 and 255\n";
-			return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8",
-										invalid, sizeof(invalid) - 1);
-		}
-		speeds[i] = (int)value;
-		if (i > 0 && (temperatures[i] <= temperatures[i - 1] || speeds[i] <= speeds[i - 1] ||
-					  temperatures[i] - temperatures[i - 1] <= hysteresis)) {
-			static const char invalid[] = "fan temperatures and speeds must increase at every step; temperature gaps must exceed hysteresis\n";
-			return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8",
-										invalid, sizeof(invalid) - 1);
-		}
-	}
+	if (const char *error = readFanCurveForm(body, bodyLength, curve))
+		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", error, strlen(error));
 	static const char begin[] = "# AudioX Pi 5 fan curve: begin";
 	static const char end[] = "# AudioX Pi 5 fan curve: end";
 	char updated[HTTP_BODY_MAX];
@@ -507,7 +522,7 @@ static int handlePi5FanConfig(HttpServer *server, int cfd, const char *method,
 		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8",
 									error, sizeof(error) - 1);
 	}
-	return sendPi5FanSettings(server, cfd, enabled, temperatures, speeds, hysteresis);
+	return sendFanSettings(server, cfd, enabled, temperatures, speeds, hysteresis);
 
 fan_config_too_large:
 	{
@@ -1070,11 +1085,6 @@ static int handleSoundboardMode(HttpServer *server,
 		static const char err[] = "failed to write config\n";
 		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8", err, sizeof(err) - 1);
 	}
-	{
-		std::lock_guard<std::mutex> lock(server->app->hatControlMutex);
-		server->app->hatConfirmed.store(cfg.hatV1Confirmed != 0, std::memory_order_release);
-	}
-
 	if (server->app->audio) {
 		server->app->audio->setSoundboardMode(mode);
 		if (mode == SOUNDBOARD_MODE_PLAY) {
@@ -1174,18 +1184,36 @@ static int handleHatConfirmation(HttpServer *server, int cfd, const char *method
 		static const char bad[] = "expected confirmed=0|1\n";
 		return server->sendResponse(cfd, "400 Bad Request", "text/plain", bad, sizeof(bad) - 1);
 	}
-	if (!strcmp(value, "1") && server->app->hatDetection != HatDetection::Detected) {
-		static const char conflict[] = "HAT signature was not detected at boot\n";
+	auto &app = *server->app;
+	std::lock_guard<std::mutex> lock(app.hatControlMutex);
+	if (!strcmp(value, "1") && app.hatDetection.load() != HatDetection::Detected) {
+		static const char conflict[] = "HAT signature was not detected. Recheck hardware first.\n";
 		return server->sendResponse(cfd, "409 Conflict", "text/plain", conflict, sizeof(conflict) - 1);
 	}
-	ConfigData cfg = server->app->config->readConfigFile();
+	ConfigData cfg = app.config->readConfigFile();
 	cfg.hatV1Confirmed = !strcmp(value, "1");
-	if (server->app->config->writeConfigFile(&cfg) != RET_OK) {
+	if (app.config->writeConfigFile(&cfg) != RET_OK) {
 		static const char error[] = "failed to save HAT confirmation\n";
 		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain", error, sizeof(error) - 1);
 	}
+	app.hatConfirmed.store(cfg.hatV1Confirmed != 0, std::memory_order_release);
+	if (cfg.hatV1Confirmed && app.hatActivation.load() == HatActivationState::Error)
+		app.hatRecheckRequested.store(true);
 	const char *result = cfg.hatV1Confirmed ? "{\"confirmed\":true}\n" : "{\"confirmed\":false}\n";
 	return server->sendResponse(cfd, "200 OK", "application/json", result, strlen(result));
+}
+
+static int handleHatRecheck(HttpServer *server, int cfd, const char *method) {
+	if (strcmp(method, "POST")) return sendMethodNotAllowed(server, cfd);
+	if (!server->app) return -1;
+	auto &app = *server->app;
+	if (app.hatDetection.load() == HatDetection::Unsupported || app.hatShutdownRequested.load()) {
+		static const char unavailable[] = "HAT recheck is not available on this device right now.\n";
+		return server->sendResponse(cfd, "409 Conflict", "text/plain", unavailable, sizeof(unavailable) - 1);
+	}
+	app.hatRecheckRequested.store(true);
+	static const char queued[] = "{\"checking\":true}\n";
+	return server->sendResponse(cfd, "202 Accepted", "application/json", queued, sizeof(queued) - 1);
 }
 
 static int handleSoundboardOrder(HttpServer *server, int cfd, const char *method,
@@ -5654,11 +5682,24 @@ static int buildSystemInfo(HttpServer *server, char *out, size_t capacity) {
 	const std::string hardware = audiox::system::hardwareTelemetryJson();
 	const std::string worker = server->app && server->app->audio
 		? server->app->audio->audioWorkerStatusJson() : "null";
-	const HatDetection hat = server->app ? server->app->hatDetection : HatDetection::Unsupported;
-	const bool hatConfirmed = server->app && server->app->config &&
-		server->app->config->readConfigFile().hatV1Confirmed;
-	const HatActivationState hatActivation = server->app ?
-		server->app->hatActivation.load(std::memory_order_acquire) : HatActivationState::Inactive;
+	HatDetection hat = HatDetection::Unsupported;
+	HatActivationState hatActivation = HatActivationState::Inactive;
+	bool hatConfirmed = false, hatChecking = false, overlayApplied = false;
+	HatFanReading hatFan;
+	if (auto *app = server->app) {
+		std::lock_guard<std::mutex> lock(app->hatControlMutex);
+		hat = app->hatDetection.load();
+		hatActivation = app->hatActivation.load();
+		hatConfirmed = app->hatConfirmed.load();
+		hatChecking = app->hatRecheckRequested.load();
+		if (app->hatController) {
+			overlayApplied = app->hatController->applied();
+			hatFan = app->hatController->fanReading();
+		}
+	}
+	char hatPwm[16] = "null", hatRpm[16] = "null";
+	if (hatFan.pwm >= 0) snprintf(hatPwm, sizeof(hatPwm), "%d", hatFan.pwm);
+	if (hatFan.rpm >= 0) snprintf(hatRpm, sizeof(hatRpm), "%d", hatFan.rpm);
 	int n = snprintf(out, capacity,
 					 "{\"version\":\"%s\",\"kernel\":\"%s\","
 					 "\"board\":\"%s\","
@@ -5674,7 +5715,8 @@ static int buildSystemInfo(HttpServer *server, char *out, size_t capacity) {
 					 "\"ffmpeg\":\"%s\","
 					 "\"storage\":%s,"
 					 "\"hardware\":%s,"
-					 "\"hat\":{\"detection\":\"%s\",\"confirmed\":%s,\"activation\":\"%s\"},"
+					 "\"hat\":{\"detection\":\"%s\",\"confirmed\":%s,\"activation\":\"%s\","
+					 "\"checking\":%s,\"overlay_applied\":%s,\"fan\":{\"pwm\":%s,\"rpm\":%s}},"
 					 "\"audio_worker\":%s,"
 					 "\"audio_health\":{\"xruns\":%llu,\"warning_id\":\"%llu\","
 					 "\"warning_active\":%s},"
@@ -5691,7 +5733,9 @@ static int buildSystemInfo(HttpServer *server, char *out, size_t capacity) {
 					 cpu_count, cpu_times_json, temperature_json,
 					 uptime_secs, mem_total_mb, mem_avail_mb, load1,
 					 ffmpeg_version, storage_json, hardware.c_str(), hatDetectionName(hat),
-					 hatConfirmed ? "true" : "false", hatActivationName(hatActivation), worker.c_str(),
+					 hatConfirmed ? "true" : "false", hatActivationName(hatActivation),
+					 hatChecking ? "true" : "false", overlayApplied ? "true" : "false", hatPwm, hatRpm,
+					 worker.c_str(),
 					 (unsigned long long)audiox::audioHealth.total(),
 					 (unsigned long long)warningAt,
 					 audiox::audioHealth.warningActive(now) ? "true" : "false",
@@ -7133,6 +7177,8 @@ int handleApiRequest(HttpServer *server,
 
 	if (strcmp(path, "/api/system/logs") == 0) return handleSystemLogs(server, cfd, method, query);
 	if (strcmp(path, "/api/system/hat") == 0) return handleHatConfirmation(server, cfd, method, body, body_len);
+	if (strcmp(path, "/api/system/hat/recheck") == 0) return handleHatRecheck(server, cfd, method);
+	if (strcmp(path, "/api/system/hat/fan") == 0) return handleHatFanConfig(server, cfd, method, body, body_len);
 	if (strcmp(path, "/api/scenes") == 0 || strncmp(path, "/api/scenes/", 12) == 0)
 		return handleSceneRequest(server, cfd, method, path, query);
 	if (strcmp(path, "/api/system/audio-devices") == 0) return handleAudioDeviceHealth(server, cfd, method);

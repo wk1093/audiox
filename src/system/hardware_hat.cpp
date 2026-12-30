@@ -1,5 +1,6 @@
 #include "hardware_hat.hpp"
 
+#include <cmath>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -9,6 +10,7 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <string>
 #include <vector>
 
 namespace {
@@ -123,9 +125,40 @@ bool applyOverlay(const char *board) {
             ok = false;
         }
     }
+    if (ok) printf("[HAT] Applied %s overlay\n", board);
     if (!ok && rmdir(dir) < 0)
         printf("[HAT] [ERR] cannot remove failed configfs overlay: %s; reboot before retrying\n", strerror(errno));
     return ok;
+}
+
+std::string fanHwmon() {
+    constexpr const char *path = "/sys/bus/platform/devices/audiox-fan/hwmon";
+    DIR *dir = opendir(path);
+    if (!dir) return {};
+    std::string result;
+    while (dirent *entry = readdir(dir)) {
+        if (!strncmp(entry->d_name, "hwmon", 5)) {
+            result = std::string(path) + "/" + entry->d_name;
+            break;
+        }
+    }
+    closedir(dir);
+    return result;
+}
+
+int readFanValue(const std::string &path, int maximum) {
+    FILE *file = fopen(path.c_str(), "r");
+    if (!file) return -1;
+    int value;
+    const bool valid = fscanf(file, "%d", &value) == 1 && value >= 0 && value <= maximum;
+    return fclose(file) == 0 && valid ? value : -1;
+}
+
+bool writeFanPwm(const std::string &path, int pwm) {
+    FILE *file = fopen(path.c_str(), "w");
+    if (!file) return false;
+    const bool written = fprintf(file, "%d\n", pwm) > 0;
+    return fclose(file) == 0 && written;
 }
 
 } // namespace
@@ -135,10 +168,18 @@ HatDetection probeAudioxHatChip(int chip) {
     int mute = requestInputs(chip, mutePins, 2, GPIO_V2_LINE_FLAG_BIAS_PULL_UP);
     if (mute < 0) return HatDetection::Error;
     unsigned long long bits = 0;
-    bool ok = readInputs(mute, 3, bits);
+    unsigned muteMatches = 0;
+    bool ok = true;
+    for (unsigned sample = 0; sample < 5 && ok; ++sample) {
+        ok = usleep(1000) == 0 && readInputs(mute, 3, bits);
+        if (ok && bits == 0) ++muteMatches;
+    }
     if (close(mute) < 0) ok = false;
     if (!ok) return HatDetection::Error;
-    if (bits != 0) return HatDetection::Absent;
+    if (muteMatches < 4) {
+        printf("[HAT] Mute pull-down signature not found (GPIO 6/13)\n");
+        return HatDetection::Absent;
+    }
 
     const unsigned tachPin[] = {16};
     int tach = requestInputs(chip, tachPin, 1, GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN);
@@ -151,10 +192,12 @@ HatDetection probeAudioxHatChip(int chip) {
     }
     bool tachHigh = false, haveClockSample = false, lastClock = false;
     unsigned clockTransitions = 0;
-    for (unsigned sample = 0; sample < 6 && ok; ++sample) {
+    // Tach may stay low for much of a revolution. Keep sampling until both
+    // signals have been observed, for up to ~80 ms at a low fan speed.
+    for (unsigned sample = 0; sample < 80 && ok; ++sample) {
         ok = readInputs(tach, 1, bits);
         tachHigh |= ok && (bits & 1);
-        for (unsigned i = 0; i < 32 && ok; ++i) {
+        for (unsigned i = 0; i < 16 && ok && clockTransitions < 2; ++i) {
             ok = readInputs(clock, 1, bits);
             if (ok) {
                 const bool current = bits & 1;
@@ -163,12 +206,16 @@ HatDetection probeAudioxHatChip(int chip) {
                 haveClockSample = true;
             }
         }
-        if (ok && usleep(500) < 0) ok = false;
+        if (tachHigh && clockTransitions >= 2 && sample >= 2) break;
+        if (ok && usleep(1000) < 0) ok = false;
     }
     if (close(clock) < 0) ok = false;
     if (close(tach) < 0) ok = false;
     if (!ok) return HatDetection::Error;
-    if (!tachHigh) return HatDetection::Absent;
+    if (!tachHigh) {
+        printf("[HAT] Tach pull-up signature not found (GPIO 16)\n");
+        return HatDetection::Absent;
+    }
     if (clockTransitions < 2) return HatDetection::MissingClock;
     return HatDetection::Detected;
 }
@@ -253,6 +300,11 @@ bool HatActivation::start(const char *board) {
     return applied_;
 }
 
+HatDetection HatActivation::recheck(const char *board) const {
+    // Re-requesting the GPIOs would hit our own mute lines or the I2S pin mux.
+    return lines_ >= 0 ? HatDetection::Detected : detectAudioxHat(board);
+}
+
 bool HatActivation::setUnmuted(bool unmuted) {
     if (lines_ < 0) return !unmuted;
     if (!setAudioxHatMuteLines(lines_, pi5_, unmuted)) {
@@ -260,4 +312,47 @@ bool HatActivation::setUnmuted(bool unmuted) {
         return false;
     }
     return true;
+}
+
+int HatFanCurve::duty(double temperature, int &step) const {
+    if (!enabled || !std::isfinite(temperature) || temperature < 0 || !valid()) {
+        step = -1;
+        return 255;
+    }
+    if (temperature >= 80 || (step == 4 && temperature >= 80 - hysteresis)) {
+        step = 4;
+        return 255;
+    }
+    if (step == 4) step = 3;
+    while (step >= 0 && temperature < temperatures[step] - hysteresis) --step;
+    while (step < 3 && temperature >= temperatures[step + 1]) ++step;
+    return step < 0 ? 0 : speeds[step];
+}
+
+void HatActivation::updateFan(const HatFanCurve &curve, double temperature) {
+    if (!applied_) return;
+    const bool badTemperature = curve.enabled && (!std::isfinite(temperature) || temperature < 0);
+    if (badTemperature && !fanTempWarned_)
+        printf("[HAT] [WARN] CPU temperature unavailable; requesting full fan speed\n");
+    fanTempWarned_ = badTemperature;
+    const int duty = curve.duty(temperature, fanStep_);
+    const std::string directory = fanHwmon();
+    fanReading_ = {};
+    if (!directory.empty()) {
+        const auto pwmPath = directory + "/pwm1";
+        const int current = readFanValue(pwmPath, 255);
+        if (current == duty || writeFanPwm(pwmPath, duty)) {
+            fanReading_.pwm = duty;
+            fanReading_.rpm = readFanValue(directory + "/fan1_input", 100000);
+            fanWarned_ = false;
+            return;
+        }
+        if (duty != 255 && !writeFanPwm(pwmPath, 255) && !fanWarned_)
+            printf("[HAT] [ERR] failed to restore full fan speed: %s\n", strerror(errno));
+    }
+    if (!fanWarned_) {
+        printf("[HAT] [WARN] HAT fan PWM control unavailable: %s\n",
+               directory.empty() ? "fan driver has not bound" : strerror(errno));
+        fanWarned_ = true;
+    }
 }

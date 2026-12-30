@@ -149,6 +149,7 @@ struct ConfigData {
     uint8_t updateChannel;
     uint8_t hatV1Confirmed;
     uint32_t schemaVersion;
+    HatFanCurve hatFanCurve;
 };
 
 bool applyScriptSetting(ConfigData &config, const char *key, const ScriptStateEntry &value);

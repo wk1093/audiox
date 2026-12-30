@@ -22,7 +22,7 @@ initial hardware testing, including overlay application and stream startup.
 - **Sample Rate:** Fixed at `48000 Hz` (`24.576 MHz / 512`).
 - **Boot-Time Muting:** Clocks run continuously whenever `+3.3VA` is powered. Outputs stay muted at boot solely via the external `10 kΩ` pull-downs (`R52` on `GPIO 13`, `R53` on `GPIO 6`).
 - **Detection (v1):** No ID EEPROM. Input-only probing checks the pull-downs on
-  `GPIO 6` and `GPIO 13`, the pull-up on `GPIO 16`, and transitions on `GPIO 19`.
+    `GPIO 6` and `GPIO 13`, the pull-up on `GPIO 16`, and transitions on `GPIO 19`.
   This signature is not unique, so the WebUI asks the user to confirm the board.
 
 ## Control & Fan Pins
@@ -31,7 +31,7 @@ initial hardware testing, including overlay application and stream startup.
 | ---: | ---: | :--- | :--- | :--- | :--- | :--- |
 | `6` | 31 | `XSMT` (`DAC2`–`DAC4`) | `10 kΩ` pull-down (`R53`) | Pull-up (~50 kΩ) → ~0.55 V (LOW) | Output | Active-high unmute (`0` = muted, `1` = unmuted). Keep `0` on Pi 4. |
 | `13` | 33 | `XSMT` (`DAC1`) + `MUTE` (`AMP1` / `MAX97220A`) | `10 kΩ` pull-down (`R52`) | Pull-down → LOW | Output | Single net (`GPIO13/PWM1`) controls both `DAC1` and `AMP1` together (`0` = muted, `1` = enabled). |
-| `16` | 36 | Fan Pin 3 (`TACH`) / HAT Detect | `10 kΩ` pull-up to `3.3 V` | Pull-down → ~2.75 V (HIGH) | Input | Sample with `BIAS_PULL_DOWN` across ~3 ms (multiple reads) in case a spinning fan pulses tach low. |
+| `16` | 36 | Fan Pin 3 (`TACH`) / HAT Detect | `10 kΩ` pull-up to `3.3 V` | Pull-down → ~2.75 V (HIGH) | Input | Sample with `BIAS_PULL_DOWN` for up to ~80 ms in case a spinning fan pulses tach low. The fan driver uses falling edges for RPM after activation. |
 | `17` | 11 | Fan Pin 4 (`PWM` via transistor) | — | Pull-down → transistor off | Output / PWM | Inverting low-side stage: `LOW` lets fan PWM float high (~100% speed); `HIGH` pulls PWM low (duty cycle inverted). |
 
 ## I2S Audio Bus (`GPIO 18–27`)
@@ -54,18 +54,21 @@ initial hardware testing, including overlay application and stream startup.
 ## Runtime Bring-Up Sequence
 
 1. **Locate GPIO chip:** Open `/dev/gpiochip*` matching label `pinctrl-rp1` (Pi 5) or `pinctrl-bcm2711` (Pi 4).
-2. **Detect HAT v1:** Check `GPIO 6` and `13` with pull-ups, and sample `GPIO 16` with a pull-down and `GPIO 19` without bias. A matching signature prompts for WebUI confirmation. Repeat the passive probe immediately before first activation. Missing LRCLK is reported, not activated.
+2. **Detect HAT v1:** Let the pulls on `GPIO 6` and `13` settle before checking them, and sample `GPIO 16` with a pull-down and `GPIO 19` without bias. A matching signature prompts for WebUI confirmation. Repeat the passive probe immediately before first activation. Missing LRCLK is reported, not activated. Recheck from the WebUI to retry a probe or failed activation.
 3. **Hold DACs and `AMP1` muted:** Claim `GPIO 13` (`DAC1` + `AMP1`) and `GPIO 6` (`DAC2`–`DAC4`) as outputs set to `0` (`LOW`), keeping the line fd open for the lifetime of AudioX.
 4. **Load consumer-mode overlay via `configfs`:** Check `/proc/device-tree/compatible` for `brcm,bcm2712` and write the matching `.dtbo` to `/sys/kernel/config/device-tree/overlays/audiox-hat-v1/dtbo`.
    - **Pi 5:** `audiox-hat-v1-pi5.dtbo` (`i2s_clk_consumer`, 8ch in / 8ch out on `GPIO 18–27`; `simple-audio-card` with codec nodes as bitclock/frame master).
    - **Pi 4:** `audiox-hat-v1-pi4.dtbo` (`i2s_clk_consumer`, 2ch in / 2ch out on `GPIO 18–21`; `simple-audio-card` with codec nodes as bitclock/frame master; split TX/RX links typically enumerate as playback device `0` and capture device `1`).
 5. **Confirm external clock lock with silent stream:** Discover playback and capture PCM indices independently, open both at `S32_LE`, `48000 Hz`, with 2 channels on Pi 4 or 8 on Pi 5, and verify that both streams advance without errors or DMA stalls. This does not independently measure the clock frequency.
 6. **Unmute:** Drive `GPIO 13` (`DAC1` + `AMP1`) and `GPIO 6` (`DAC2`–`DAC4`) `HIGH` on Pi 5, or **only `GPIO 13` `HIGH`** on Pi 4.
-7. **Fan:** Leave `GPIO 17` untouched. The Pi's default pull-down is intended to request full speed; verify it on the target. Fan PWM control is not implemented.
+7. **Fan:** Both overlays bind `pwm-gpio` and `pwm-fan` for inverted
+   25 kHz PWM on `GPIO 17`, with tachometer feedback on `GPIO 16`. AudioX
+   requests full speed by default and applies an optional custom curve live.
+   The separate Pi 5 onboard fan connector is unaffected.
 
 ## Notes & Reservations
 
 - **Headphone amp (`AMP1` / `MAX97220A`):** Shares `GPIO 13` (`GPIO13/PWM1`) directly with `DAC1` `XSMT`, so `DAC1` and `AMP1` cannot be toggled independently in software on v1. The hardware owner confirmed `HIGH` enables the amplifier; verify `/SHDN` polarity on the assembled board before unmuting.
-- **Fan fail-safety:** The audio overlays do not configure the fan. A future optional PWM overlay requires separate hardware testing; disabled PWM must leave `GPIO 17` LOW.
+- **Fan fail-safety:** Before overlay activation, the default GPIO 17 pull-down is intended to request full speed. The HAT fan driver starts at full speed and is configured to request full speed at kernel shutdown. Verify wiring, polarity, and PWM and tach behaviour on the target board.
 - **Future v2 EEPROM:** `GPIO 0` (`ID_SD`, pin 27) and `GPIO 1` (`ID_SC`, pin 28) are unallocated on v1 and available for a HAT/HAT+ ID EEPROM on later revisions.
 - **Kernel requirements:** `CONFIG_OF_OVERLAY`, `CONFIG_CONFIGFS_FS`, the board's I2S driver, `CONFIG_SND_SIMPLE_CARD`, and the SPDIF TX/RX stub codecs.

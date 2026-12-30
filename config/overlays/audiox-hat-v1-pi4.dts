@@ -15,6 +15,22 @@
     fragment@1 {
         target-path = "/";
         __overlay__ {
+            audiox_fan_pwm: audiox-fan-pwm {
+                compatible = "pwm-gpio";
+                #pwm-cells = <3>;
+                gpios = <&gpio 17 0>;
+            };
+
+            audiox-fan {
+                compatible = "pwm-fan";
+                /* The low-side transistor inverts the PWM signal. */
+                pwms = <&audiox_fan_pwm 0 40000 1>;
+                interrupt-parent = <&gpio>;
+                interrupts = <16 2>;
+                pulses-per-revolution = <2>;
+                fan-shutdown-percent = <100>;
+            };
+
             audiox_dac: audiox-dac {
                 #sound-dai-cells = <0>;
                 compatible = "linux,spdif-dit";

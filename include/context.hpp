@@ -23,12 +23,14 @@ struct Audiox {
     ConfigStore *config;
     HttpServer *http;
     BluetoothContext *bluetooth;
-    HatDetection hatDetection{HatDetection::Unsupported};
+    std::atomic<HatDetection> hatDetection{HatDetection::Unsupported};
+    std::atomic<bool> hatRecheckRequested{false};
     std::atomic<bool> hatConfirmed{false};
     std::atomic<HatActivationState> hatActivation{HatActivationState::Inactive};
     std::atomic<bool> hatShutdownRequested{false};
     std::mutex hatControlMutex;
     HatActivation *hatController{nullptr};
+    HatFanCurve hatFanCurve;
     bool ready;
 
     Audiox();

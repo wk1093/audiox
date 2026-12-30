@@ -10,6 +10,31 @@ enum class HatDetection {
     Error,
 };
 
+struct HatFanCurve {
+    bool enabled{false};
+    int temperatures[4]{50, 60, 68, 75};
+    int speeds[4]{75, 125, 175, 250};
+    int hysteresis{5};
+
+    bool valid() const {
+        if (hysteresis < 1 || hysteresis > 15) return false;
+        for (int i = 0; i < 4; ++i) {
+            if (temperatures[i] < 40 || temperatures[i] > 80 || speeds[i] < 1 || speeds[i] > 255)
+                return false;
+            if (i && (temperatures[i] - temperatures[i - 1] <= hysteresis || speeds[i] <= speeds[i - 1]))
+                return false;
+        }
+        return true;
+    }
+
+    int duty(double temperature, int &step) const;
+};
+
+struct HatFanReading {
+    int pwm{-1};
+    int rpm{-1};
+};
+
 inline const char *hatDetectionName(HatDetection detection) {
     switch (detection) {
     case HatDetection::Unsupported: return "unsupported";
@@ -76,11 +101,19 @@ public:
     HatActivation() = default;
 
     bool start(const char *board);
+    HatDetection recheck(const char *board) const;
     bool setUnmuted(bool unmuted);
     bool applied() const { return applied_; }
+    void updateFan(const HatFanCurve &curve, double temperature);
+    void resetFanCurve() { fanStep_ = -1; }
+    HatFanReading fanReading() const { return fanReading_; }
 
 private:
     int lines_{-1};
     bool pi5_{false};
     bool applied_{false};
+    int fanStep_{-1};
+    HatFanReading fanReading_;
+    bool fanWarned_{false};
+    bool fanTempWarned_{false};
 };

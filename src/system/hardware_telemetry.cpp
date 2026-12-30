@@ -186,31 +186,41 @@ bool isFanCoolingType(const char *type) {
 	return type && (strcmp(type, "pwm-fan") == 0 || strcmp(type, "pwmfan") == 0);
 }
 
-bool readFanHwmon(FanTelemetry *fan, bool *scanned) {
+bool readFanHwmon(FanTelemetry *fan, bool *scanned, const char *hwmonPath = kHwmonPath,
+				  const char *headerPath = "/sys/firmware/devicetree/base/cooling_fan") {
 	if (!fan || !scanned) return false;
-	DIR *directory = opendir(kHwmonPath);
+	DIR *directory = opendir(hwmonPath);
 	if (!directory) return false;
 	*scanned = true;
 	bool found = false;
+	struct stat headerNode{};
+	if (stat(headerPath, &headerNode) != 0) {
+		closedir(directory);
+		return false;
+	}
 	struct dirent *entry = nullptr;
 	while ((entry = readdir(directory)) != nullptr) {
 		if (strncmp(entry->d_name, "hwmon", 5) != 0) continue;
 		char path[512];
 		char name[64];
-		snprintf(path, sizeof(path), "%s/%s/name", kHwmonPath, entry->d_name);
+		struct stat node{};
+		snprintf(path, sizeof(path), "%s/%s/device/of_node", hwmonPath, entry->d_name);
+		if (stat(path, &node) != 0 || node.st_dev != headerNode.st_dev || node.st_ino != headerNode.st_ino)
+			continue;
+		snprintf(path, sizeof(path), "%s/%s/name", hwmonPath, entry->d_name);
 		if (!readSmallFile(path, name, sizeof(name))) continue;
 		name[strcspn(name, "\r\n")] = '\0';
 		if (!isFanHwmonName(name)) continue;
 		found = true;
 		int value = 0;
-		snprintf(path, sizeof(path), "%s/%s/fan1_input", kHwmonPath, entry->d_name);
+		snprintf(path, sizeof(path), "%s/%s/fan1_input", hwmonPath, entry->d_name);
 		if (parseIntegerFile(path, 0, 100000, &value)) {
 			fan->rpmStatus = TelemetryStatus::Available;
 			fan->rpm = value;
 		} else {
 			fan->rpmStatus = TelemetryStatus::Unsupported;
 		}
-		snprintf(path, sizeof(path), "%s/%s/pwm1", kHwmonPath, entry->d_name);
+		snprintf(path, sizeof(path), "%s/%s/pwm1", hwmonPath, entry->d_name);
 		if (parseIntegerFile(path, 0, 255, &value)) {
 			fan->pwmStatus = TelemetryStatus::Available;
 			fan->pwm = value;

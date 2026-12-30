@@ -22,6 +22,7 @@ public:
     static constexpr uint64_t kWindowMs = 30000;
     static constexpr uint64_t kCooldownMs = 120000;
     static constexpr size_t kThreshold = 5;
+    static constexpr uint64_t kBootIgnoreMs = 20000;
 
     explicit AudioHealth(uint64_t started = healthMonotonicMs()) : graceUntil_(started + kGraceMs) {}
 
@@ -35,9 +36,14 @@ public:
     void workerRestarted(uint64_t now = healthMonotonicMs()) {
         extendGrace(now + kGraceMs);
     }
+    // X-runs before this time are dropped entirely (not counted or graphed): boot-time
+    // contention while devices open and the graph compiles is expected, not a fault.
+    void ignoreUntil(uint64_t until) { ignoreUntil_.store(until, std::memory_order_relaxed); }
+    uint64_t ignoredUntil() const { return ignoreUntil_.load(std::memory_order_relaxed); }
 
     // Called by the audio processing thread: bounded atomics only, no allocation or log parsing.
     bool recordXrun(uint64_t now = healthMonotonicMs()) {
+        if (now < ignoreUntil_.load(std::memory_order_relaxed)) return false;
         total_.fetch_add(1, std::memory_order_relaxed);
         lastXrunAt_.store(now, std::memory_order_release);
         const uint64_t grace = graceUntil_.load(std::memory_order_relaxed);
@@ -52,6 +58,7 @@ public:
 
     uint64_t total() const { return total_.load(std::memory_order_relaxed); }
     void recordWorkerXruns(uint64_t count, uint64_t now = healthMonotonicMs()) {
+        if (now < ignoreUntil_.load(std::memory_order_relaxed)) return;
         const uint64_t recent = std::min<uint64_t>(count, kThreshold);
         total_.fetch_add(count - recent, std::memory_order_relaxed);
         for (uint64_t i = 0; i < recent; ++i) recordXrun(now);
@@ -71,7 +78,7 @@ private:
                !graceUntil_.compare_exchange_weak(previous, until, std::memory_order_relaxed)) {}
     }
 
-    std::atomic<uint64_t> graceUntil_, total_{0}, warningAt_{0}, lastXrunAt_{0};
+    std::atomic<uint64_t> graceUntil_, total_{0}, warningAt_{0}, lastXrunAt_{0}, ignoreUntil_{0};
     std::atomic<size_t> next_{0};
     std::atomic<uint64_t> recent_[kThreshold - 1]{};
 };

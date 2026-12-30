@@ -783,9 +783,8 @@ void triggerPianoVoice(PianoVoice &v,
                        float hammer,
                        uint8_t quality,
                        float velocityCurve) {
+    // Keep released/sustained: a note-off may arrive in the same block as its note-on.
     v.needsTrigger = false;
-    v.released = false;
-    v.sustained = false;
     v.releaseAge = 0;
     v.dampNoisePos = v.dampNoiseLen = 0;
 

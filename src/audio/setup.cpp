@@ -1301,25 +1301,28 @@ int AudioContext::setEffectMidiHook(const char *thingId, uint8_t midiHook) {
 }
 
 int AudioContext::sendMidiToEffect(const char *effectId, uint8_t status, uint8_t data0, uint8_t data1, uint8_t channel) {
+    const uint64_t queuedAtMs = midiTimingEnabled && (status & 0xf0u) == 0x90u && data1 != 0
+        ? audiox::healthMonotonicMs() : 0;
     std::lock_guard<std::mutex> lock(midiQueueMutex);
-    const uint32_t write = midiQueueWrite.load(std::memory_order_relaxed);
-    const uint32_t read = midiQueueRead.load(std::memory_order_acquire);
+    const uint32_t write = midiRingWrite->load(std::memory_order_relaxed);
+    const uint32_t read = midiRingRead->load(std::memory_order_acquire);
     if ((write - read) >= kMidiQueueCap) {
         midiQueueDropped.fetch_add(1U, std::memory_order_relaxed);
         return RET_WARN;
     }
-    AudioMidiEvent &ev = midiQueue[write % kMidiQueueCap];
+    AudioMidiEvent &ev = midiRing[write % kMidiQueueCap];
     ev = {};
     ev.status = status;
     ev.data0 = data0;
     ev.data1 = data1;
     ev.channel = channel;
+    ev.queuedAtMs = queuedAtMs;
     if (effectId && effectId[0]) {
         const size_t n = strnlen(effectId, sizeof(ev.targetId) - 1);
         memcpy(ev.targetId, effectId, n);
         ev.targetId[n] = '\0';
     }
-    midiQueueWrite.store(write + 1U, std::memory_order_release);
+    midiRingWrite->store(write + 1U, std::memory_order_release);
     return RET_OK;
 }
 

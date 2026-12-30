@@ -34,6 +34,7 @@ int captureBackupReboot(int command) {
 #undef statvfs
 
 int prepareBootUpdateRecovery() { assert(false); return -1; }
+bool bootStartupStable() { return true; }
 int AudioContext::reloadSfxBank() { assert(false); return -1; }
 static std::string uploadedPlugin;
 int handleApiRequest(HttpServer *server, int cfd, const char *method, const char *path, const char *body, size_t size, const char *) {
@@ -228,6 +229,59 @@ void testTransport(const char *upgrade, const std::string &badArchive) {
         close(fd);
     };
     const std::string head = " HTTP/1.1\r\nHost: localhost\r\n";
+    {
+        // Web UI files are answered by the transport thread even while the main loop is busy.
+        char web[PATH_MAX];
+        assert(getcwd(web, sizeof(web)));
+        const std::string webRoot = std::string(web) + "/web";
+        fs::create_directories(webRoot);
+        put((webRoot + "/index.html").c_str(), "<html>ui</html>");
+        put((webRoot + "/font.woff2").c_str(), "font-bytes");
+        const std::string savedHtml = server.html_path;
+        snprintf(server.html_path, sizeof(server.html_path), "%s/index.html", webRoot.c_str());
+        const auto readWithoutPoll = [&](int fd) {
+            std::string response;
+            const uint64_t deadline = httpMonotonicMs() + 3000;
+            char buf[4096];
+            for (ssize_t n; (n = recv(fd, buf, sizeof(buf), 0)) != 0;) {
+                assert(n > 0 && httpMonotonicMs() < deadline);
+                response.append(buf, static_cast<size_t>(n));
+            }
+            close(fd);
+            return response;
+        };
+        const std::string font = readWithoutPoll(request("GET /font.woff2?v=1" + head + "\r\n"));
+        assert(font.find("200 OK") != std::string::npos && font.find("Content-Type: font/woff2") != std::string::npos);
+        assert(font.size() > 10 && font.compare(font.size() - 10, 10, "font-bytes") == 0);
+        const std::string index = readWithoutPoll(request("GET /" + head + "\r\n"));
+        assert(index.find("text/html") != std::string::npos && index.find("<html>ui</html>") != std::string::npos);
+        // Missing files still reach the main loop's normal handling.
+        const int missing = request("GET /missing.js" + head + "\r\n");
+        pumpUntil(server, [&]() {
+            std::lock_guard<std::mutex> lock(server.transport->mutex);
+            return server.transport->requests.empty();
+        });
+        expect(missing, "HTTP/1.1 ");
+        // One main-loop tick answers a whole burst of queued API requests.
+        int burst[3];
+        for (int &fd : burst) fd = request("GET /api/config/restore/check?size=20" + head + "\r\n");
+        const uint64_t deadline = httpMonotonicMs() + 3000;
+        while (true) {
+            {
+                std::lock_guard<std::mutex> lock(server.transport->mutex);
+                if (server.transport->requests.size() == 3) break;
+            }
+            assert(httpMonotonicMs() < deadline);
+            usleep(1000);
+        }
+        server.poll();
+        {
+            std::lock_guard<std::mutex> lock(server.transport->mutex);
+            assert(server.transport->requests.empty());
+        }
+        for (int fd : burst) assert(readWithoutPoll(fd).find("200 OK") != std::string::npos);
+        snprintf(server.html_path, sizeof(server.html_path), "%s", savedHtml.c_str());
+    }
     for (size_t padding : {size_t(0), size_t(65536)}) {
         const auto font = soundfont_test::font(padding);
         const std::string name = padding ? "Large.sf2" : "Small.sf2";

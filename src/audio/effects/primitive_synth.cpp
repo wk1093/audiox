@@ -64,13 +64,11 @@ inline float randUnit(uint32_t &state) {
 
 void triggerVoice(PrimitiveSynthVoice &v, uint8_t note, uint8_t velocity, uint32_t age,
                   uint32_t &rng) {
+    // Keep released/sustained/stage: a note-off may arrive in the same block as its note-on.
     v.active = true;
-    v.released = false;
-    v.sustained = false;
     v.needsTrigger = false;
     v.note = note;
     v.velocity = velocity;
-    v.stage = PrimitiveSynthVoice::ENV_ATTACK;
     v.age = age;
     v.env = 0.0f;
     v.svfLowL = v.svfBandL = 0.0f;

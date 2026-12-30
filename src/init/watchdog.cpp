@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "boot_recovery.hpp"
+#include "fan_control.hpp"
 
 namespace {
 
@@ -334,6 +335,9 @@ int main(int argc, char** argv) {
         } else {
             printf("[WATCHDOG] %s (pid=%d); restarting\n", reason, static_cast<int>(child));
             (void)kill(-child, SIGKILL);
+        }
+        if (audiox::fan::restoreKernelFanControl()) {
+            printf("[WATCHDOG] returned fan control to the kernel\n");
         }
         reapOrphans(&dnsmasq);
         close(heartbeatFd);

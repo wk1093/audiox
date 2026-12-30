@@ -95,6 +95,7 @@ int main(int argc, char **argv) {
         }
         AudioWorkerSupervisor supervisor(*ctx, executable.c_str());
         assert(supervisor.start());
+        assert(ctx->midiRing != ctx->midiQueue && ctx->midiRingWrite != &ctx->midiQueueWrite);
         ctx->bluetoothInputs[0].start(0x112233445566ULL, SAMPLE_RATE);
         ctx->bluetoothOutputs[0].peer.store(0x112233445566ULL);
         ctx->bluetoothOutputs[0].setActive(true);
@@ -248,10 +249,12 @@ int main(int argc, char **argv) {
             return runtimeIs(audiox::plugin::PluginHost::Status::Ready, "") &&
                    std::fabs(ctx->nodeChannelLevels[1][0].load() - 0.125f) < 0.01f;
         }, service);
+        ctx->midiTimingEnabled = true;
         assert(ctx->sendMidiToEffect("worker_plugin", 0x90, 64, 110) == RET_OK);
         until([&] {
             return ctx->nodeChannelLevels[1][0].load() > 0.16f &&
-                   ctx->nodeChannelLevels[2][0].load() > 0.08f;
+                   ctx->nodeChannelLevels[2][0].load() > 0.08f &&
+                   ctx->midiTimedNoteOns.load() == 1;
         }, service);
         std::filesystem::create_directory("soundfonts");
         {
@@ -273,6 +276,7 @@ int main(int argc, char **argv) {
         until([&] { return ctx->nodeChannelLevels[1][0].load() > 0.2f; }, service);
         assert(ctx->sendMidiToEffect("worker_plugin", 0x80, 69, 0) == RET_OK);
         until([&] { return levelIs(0.125f); }, service);
+        assert(ctx->midiTimedNoteOns.load() == 2);
         assert(ctx->sendMidiToEffect("worker_plugin", 0x90, 69, 127) == RET_OK);
         until([&] { return ctx->nodeChannelLevels[1][0].load() > 0.2f; }, service);
         assert(ctx->setEffectType("worker_plugin", audiox::effects::EFFECT_SOUNDFONT) == RET_OK);

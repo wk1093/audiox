@@ -143,6 +143,8 @@ int main(int argc, char **argv) {
         finalPid = std::stoi(status.substr(pid + 6));
     }
     assert(ctx->sfxSlotRefs == ctx->localSfxSlotRefs && ctx->bluetoothInputs == ctx->localBluetoothInputs);
+    assert(ctx->midiRing == ctx->midiQueue && ctx->midiRingWrite == &ctx->midiQueueWrite &&
+           ctx->midiRingRead == &ctx->midiQueueRead);
     int status{};
     assert(waitpid(finalPid, &status, WNOHANG) == -1 && errno == ECHILD);
     puts("Audio worker exec, transport, configuration replay, crash bypass, manual restart and hang recovery passed");

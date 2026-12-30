@@ -24,9 +24,8 @@ float randBipolar(uint32_t &state) {
 }
 
 void exciteHarpVoice(HarpVoice &v, uint32_t &rng, float brightness, float stereoWidth) {
+    // Keep released/sustained: a note-off may arrive in the same block as its note-on.
     v.needsExcite = false;
-    v.released = false;
-    v.sustained = false;
     v.prevSample = 0.0f;
     v.allpassIn = 0.0f;
     v.allpassOut = 0.0f;

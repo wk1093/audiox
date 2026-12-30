@@ -591,12 +591,55 @@ void testVirtualControls() {
             assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, keys) == 0);
             MidiInput keyboard;
             keyboard.fd = keys[0]; keyboard.keyboard = true;
+            midi->inputs.push_back(keyboard);
             const uint8_t note[] = {0x90, 67, 100};
             assert(write(keys[1], note, sizeof(note)) == sizeof(note));
-            midi->pollInput(keyboard, testNowMs);
+            midi->serviceInputWhileIdle(10);
             assert(audio->sfxTriggerSeq.load() == triggeredBefore + 1);
             assert(std::fabs(audio->sfxQueue[(audio->sfxQueueWrite.load() - 1) % AUDIO_SFX_QUEUE_CAP].pitchRatio - 2.0f) < 1e-6f);
-            close(keys[0]); close(keys[1]);
+            close(keys[1]);
+            midi->serviceInputWhileIdle(10);
+            assert(midi->inputs.back().fd == -1);
+            midi->inputs.pop_back();
+            {
+                // The input thread queues keyboard notes for the synth without the main loop running.
+                snprintf(midi->activeInstrumentId, sizeof(midi->activeInstrumentId), "%s", "synth_lane");
+                audio->midiRingRead->store(audio->midiRingWrite->load());
+                assert(midi->startInputThread() && midi->inputThreadRunning());
+                int laneKeys[2];
+                assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, laneKeys) == 0);
+                MidiInput laneKeyboard;
+                laneKeyboard.fd = laneKeys[0]; laneKeyboard.keyboard = true;
+                midi->addInput(laneKeyboard);
+                assert(midi->inputs.back().laneSerial != 0);
+                const auto waitForRing = [&](uint32_t target) {
+                    for (int i = 0; i < 500 && audio->midiRingWrite->load() < target; ++i) usleep(1000);
+                    return audio->midiRingWrite->load() >= target;
+                };
+                const uint32_t ringBefore = audio->midiRingWrite->load();
+                const auto seqBefore = midi->lastNoteSeq;
+                const uint8_t laneNote[] = {0x90, 60, 90};
+                assert(write(laneKeys[1], laneNote, sizeof(laneNote)) == sizeof(laneNote));
+                assert(waitForRing(ringBefore + 1));
+                const AudioMidiEvent &queued = audio->midiRing[ringBefore % AudioContext::kMidiQueueCap];
+                assert(queued.status == 0x90 && queued.data0 == 60 && !strcmp(queued.targetId, "synth_lane"));
+                assert(midi->lastNoteSeq == seqBefore);
+                midi->serviceInputWhileIdle(10);
+                assert(midi->lastNoteSeq == seqBefore + 1 && midi->lastNote == 60);
+                assert(audio->midiRingWrite->load() == ringBefore + 1);
+                assert(midi->inputs.back().toggleDown[0][60]);
+                // Unplugging releases the note the thread started.
+                close(laneKeys[1]);
+                for (int i = 0; i < 50 && midi->inputs.back().fd >= 0; ++i) midi->serviceInputWhileIdle(10);
+                assert(midi->inputs.back().fd == -1);
+                assert(audio->midiRingWrite->load() == ringBefore + 2);
+                const AudioMidiEvent &released = audio->midiRing[(ringBefore + 1) % AudioContext::kMidiQueueCap];
+                assert(released.status == 0x80 && released.data0 == 60);
+                midi->inputs.pop_back();
+                midi->stopInputThread();
+                assert(!midi->inputThreadRunning());
+                midi->activeInstrumentId[0] = '\0';
+            }
             const auto stopBefore = audio->pendingSfxStopAll.load();
             touchSoundboard(40, 260, true); touchSoundboard(40, 260, false);
             assert(audio->pendingSfxStopAll.load() == stopBefore + 1 && midi->samplerModeActive);
@@ -1372,6 +1415,34 @@ static void testSoundboardConfiguration() {
         close(response[0]);
         close(response[1]);
         storageReadFails = false;
+        {
+            // A slow ffmpeg must not hold up the request (HTTP shares the main loop with MIDI input).
+            FILE *fake = fopen("ffmpeg", "w");
+            assert(fake);
+            fputs("#!/bin/sh\nsleep 1\necho 'ffmpeg version fake'\n", fake);
+            fclose(fake);
+            assert(chmod("ffmpeg", 0755) == 0);
+            auto systemInfo = [&] {
+                int sockets[2];
+                assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+                assert(handleSystemInfo(&http, sockets[0], "GET", "/api/system/info") == 0);
+                char reply[4096]{};
+                assert(read(sockets[1], reply, sizeof(reply) - 1) > 0);
+                close(sockets[0]);
+                close(sockets[1]);
+                return std::string(reply);
+            };
+            const auto started = std::chrono::steady_clock::now();
+            assert(systemInfo().find("\"ffmpeg\":\"Checking\"") != std::string::npos);
+            assert(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(500));
+            bool resolved = false;
+            for (int i = 0; i < 100 && !resolved; ++i) {
+                usleep(50000);
+                resolved = systemInfo().find("\"ffmpeg\":\"ffmpeg version fake\"") != std::string::npos;
+            }
+            assert(resolved);
+            assert(unlink("ffmpeg") == 0);
+        }
         const bool beforeHistoryClock = testClockEnabled;
         const uint64_t beforeHistoryTime = testNowMs;
         testClockEnabled = true;

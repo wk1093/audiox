@@ -30,11 +30,11 @@ function fixture({ pi5 = true, loaded = true, fetch } = {}) {
   });
   const pointer = { x: 82, y: 38 };
   for (const id of [
-    'btn-pi5-fan-save', 'pi5-fan-enabled', 'pi5-fan-hysteresis',
+    'btn-pi5-fan-save', 'btn-pi5-fan-reset', 'pi5-fan-hysteresis',
     'pi5-fan-hysteresis-value', 'pi5-fan-curve-summary', 'pi5-fan-status',
     'pi5-fan-warning', 'pi5-fan-dialog',
     'fan-dialog-device', 'pi5-fan-boot-curves', 'pi5-fan-live', 'hat-fan-live',
-    'sysinfo-hat-fan', 'btn-hat-fan-open',
+    'sysinfo-hat-fan', 'btn-hat-fan-open', 'hat-fan-enable', 'pi5-fan-enabled',
   ]) makeElement(id);
   const focusedPoint = makeElement('focused-point');
   const dirtyStates = [];
@@ -51,7 +51,6 @@ function fixture({ pi5 = true, loaded = true, fetch } = {}) {
       pi5FanSettingsLoaded: loaded,
       pi5FanSettingsLoading: false,
       pi5FanEditor: {
-        enabled: true,
         temperatures: [50, 60, 68, 75],
         speeds: [75, 125, 175, 250],
         hysteresis: 5,
@@ -62,13 +61,13 @@ function fixture({ pi5 = true, loaded = true, fetch } = {}) {
     dirtyStates,
   });
   vm.runInContext(source.slice(source.indexOf('function validFanCurve('),
-    source.indexOf('const pi5FanEnabled =')), context);
+    source.indexOf('const pi5FanStatus =')), context);
   return { context, elements, classes, dirtyStates, pointer };
 }
 
 test('fan-curve validation enforces ordered thresholds, speeds, and hysteresis gaps', () => {
   const { context } = fixture();
-  const valid = { enabled: true, temperatures: [50, 60, 68, 75], speeds: [75, 125, 175, 250], hysteresis: 5 };
+  const valid = { temperatures: [50, 60, 68, 75], speeds: [75, 125, 175, 250], hysteresis: 5 };
   assert.equal(context.validFanCurve(valid), true);
   assert.equal(context.validFanCurve({ ...valid, temperatures: [50, 55, 68, 75] }), false);
   assert.equal(context.validFanCurve({ ...valid, speeds: [75, 75, 175, 250] }), false);
@@ -98,7 +97,7 @@ test('Pi 4 opens the interactive preview with a warning and cannot save fan sett
   assert.equal(elements.get('pi5-fan-warning').hidden, false);
   assert.match(elements.get('pi5-fan-status').textContent, /Preview mode/);
   assert.equal(elements.get('btn-pi5-fan-save').disabled, true);
-  assert.equal(elements.get('pi5-fan-enabled').disabled, false);
+  assert.equal(elements.get('btn-pi5-fan-reset').disabled, false);
   assert.equal(elements.get('pi5-fan-hysteresis').disabled, false);
   assert.match(elements.get('pi5-fan-graph').innerHTML, /tabindex="0" role="slider"/);
   assert.equal(classes.has('is-disabled'), false);

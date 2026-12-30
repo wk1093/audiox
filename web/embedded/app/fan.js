@@ -12,7 +12,15 @@ function validFanCurve(settings) {
     if (i > 0 && (settings.temperatures[i] - settings.temperatures[i - 1] <= settings.hysteresis
         || settings.speeds[i] <= settings.speeds[i - 1])) return false;
   }
-  return typeof settings.enabled === 'boolean';
+  return true;
+}
+
+function pi5FanEditorFrom(settings) {
+  return {
+    temperatures: [...settings.temperatures],
+    speeds: [...settings.speeds],
+    hysteresis: settings.hysteresis,
+  };
 }
 
 let editingHatFan = false;
@@ -28,6 +36,9 @@ function canSaveFanCurve() {
 }
 function canEditFanCurve() {
   return canSaveFanCurve() || (!editingHatFan && !state.pi5FanIsPi5);
+}
+function canAdjustFanCurve() {
+  return canEditFanCurve() && (!editingHatFan || currentFanCurve().enabled);
 }
 function fanDirty() {
   AudioxUI.setUnsaved(editingHatFan ? 'hat-fan' : 'pi5-fan', canSaveFanCurve());
@@ -57,12 +68,12 @@ function renderPi5FanCurve() {
   const { temperatures, speeds, hysteresis, enabled } = currentFanCurve();
   const svg = document.getElementById('pi5-fan-graph');
   const save = document.getElementById('btn-pi5-fan-save');
-  const enabledControl = document.getElementById('pi5-fan-enabled');
+  const reset = document.getElementById('btn-pi5-fan-reset');
   const hysteresisControl = document.getElementById('pi5-fan-hysteresis');
   const summary = document.getElementById('pi5-fan-curve-summary');
-  if (!svg || !save || !enabledControl || !hysteresisControl || !summary) return;
+  if (!svg || !save || !reset || !hysteresisControl || !summary) return;
 
-  const ready = canEditFanCurve();
+  const ready = canAdjustFanCurve();
   const left = 82, right = 724, top = 38, bottom = 334;
   const x = (temperature) => left + (temperature - 40) / 40 * (right - left);
   const y = (speed) => bottom - speed / 255 * (bottom - top);
@@ -78,7 +89,7 @@ function renderPi5FanCurve() {
     return `<line class="fan-gridline" x1="${left}" y1="${position}" x2="${right}" y2="${position}"/><text x="${left - 14}" y="${position + 4}" text-anchor="end">${speed}</text>`;
   }).join('');
   const handles = points.map((point, index) => `
-    <g class="fan-point${enabled ? '' : ' is-disabled'}" data-step="${index}" tabindex="${enabled && ready ? '0' : '-1'}" role="slider"
+    <g class="fan-point" data-step="${index}" tabindex="${ready ? '0' : '-1'}" role="slider"
       aria-label="Fan curve step ${index + 1}; use left and right arrows to change temperature, up and down to change speed"
       aria-valuemin="40" aria-valuemax="80" aria-valuenow="${temperatures[index]}"
       aria-valuetext="${temperatures[index]} degrees Celsius, fan PWM ${speeds[index]} of 255">
@@ -103,14 +114,15 @@ function renderPi5FanCurve() {
     <path class="fan-area" d="${area}"/><path class="fan-line" d="${line}"/>
     ${handles}
     <text x="${(left + right) / 2}" y="396" text-anchor="middle">CPU TEMPERATURE · °C</text>`;
-  svg.classList.toggle('is-disabled', !enabled || !ready);
-  svg.setAttribute('aria-disabled', String(!enabled || !ready));
-  enabledControl.checked = enabled;
-  enabledControl.disabled = !ready;
+  svg.classList.toggle('is-disabled', !ready);
+  svg.setAttribute('aria-disabled', String(!ready));
+  const enabledControl = document.getElementById('pi5-fan-enabled');
+  enabledControl.checked = editingHatFan && enabled === true;
+  enabledControl.disabled = !editingHatFan || !canEditFanCurve();
   hysteresisControl.value = String(hysteresis);
   const maxHysteresis = Math.min(15, ...temperatures.slice(1).map((value, index) => value - temperatures[index] - 1));
   hysteresisControl.max = String(Math.max(1, maxHysteresis));
-  hysteresisControl.disabled = !enabled || !ready;
+  hysteresisControl.disabled = !ready;
   document.getElementById('pi5-fan-hysteresis-value').textContent = `${hysteresis} °C`;
   summary.replaceChildren(...temperatures.map((temperature, index) => {
     const row = document.createElement('div');
@@ -123,11 +135,13 @@ function renderPi5FanCurve() {
     return row;
   }));
   save.disabled = !canSaveFanCurve();
+  reset.hidden = editingHatFan;
+  reset.disabled = !ready;
 }
 
 function editPi5FanPoint(index, temperatureDelta, speedDelta, keepFocus = false) {
   const curve = currentFanCurve();
-  if (!curve.enabled || !canEditFanCurve()) return;
+  if (!canAdjustFanCurve()) return;
   const minTemperature = index === 0 ? 40 : curve.temperatures[index - 1] + curve.hysteresis + 1;
   const maxTemperature = index === 3 ? 80 : curve.temperatures[index + 1] - curve.hysteresis - 1;
   const minSpeed = index === 0 ? 1 : curve.speeds[index - 1] + 1;
@@ -142,7 +156,7 @@ function editPi5FanPoint(index, temperatureDelta, speedDelta, keepFocus = false)
 
 function updatePi5FanPointFromPointer(event, index) {
   const curve = currentFanCurve();
-  if (!curve.enabled || !canEditFanCurve()) return;
+  if (!canAdjustFanCurve()) return;
   const svg = document.getElementById('pi5-fan-graph');
   const matrix = svg.getScreenCTM();
   if (!matrix) return;
@@ -183,18 +197,17 @@ async function loadFanSettings(hat) {
     const text = (await response.text()).trim();
     if (!response.ok) throw new Error(`${response.status} ${text}`);
     const settings = JSON.parse(text);
-    if (!validFanCurve(settings)) throw new Error('device returned an invalid fan curve');
+    if (!validFanCurve(settings) || (hat && typeof settings.enabled !== 'boolean'))
+      throw new Error('device returned an invalid fan curve');
     if (hat) hatFanSettings = settings;
     else {
-      state.pi5FanEditor = settings;
+      state.pi5FanEditor = pi5FanEditorFrom(settings);
       state.pi5FanSettingsLoaded = true;
     }
     AudioxUI.setUnsaved(hat ? 'hat-fan' : 'pi5-fan', false);
     if (editingHatFan === hat) status.textContent = hat
       ? 'Changes apply without restarting. With the custom curve off, the fan runs at full speed.'
-      : settings.enabled
-      ? 'Saved fan curve loaded. Save changes, then restart to apply.'
-      : 'No AudioX-managed curve is set. Firmware defaults or other boot-config fan settings remain active.';
+      : 'Fan curve loaded. Saved changes apply immediately.';
     renderPi5FanCurve();
   } catch (error) {
     if (editingHatFan === hat)
@@ -216,15 +229,15 @@ function openPi5FanDialog(hat = false) {
   document.getElementById('pi5-fan-boot-curves').hidden = hat;
   document.getElementById('pi5-fan-live').hidden = hat;
   document.getElementById('hat-fan-live').hidden = !hat;
+  document.getElementById('hat-fan-enable').hidden = !hat;
   warning.hidden = hat || state.pi5FanIsPi5;
   status.textContent = hat ? 'Changes apply without restarting. With the custom curve off, the fan runs at full speed.'
-    : state.pi5FanIsPi5 ? 'Save changes, then restart to apply.' : 'Preview mode · saving disabled';
+    : state.pi5FanIsPi5 ? 'Saved changes apply immediately.' : 'Preview mode · saving disabled';
   renderPi5FanCurve();
   dialog.showModal();
   if (hat ? !hatFanSettings : state.pi5FanIsPi5 && !state.pi5FanSettingsLoaded) void loadFanSettings(hat);
 }
 
-const pi5FanEnabled = document.getElementById('pi5-fan-enabled');
 const pi5FanStatus = document.getElementById('pi5-fan-status');
 const pi5FanGraph = document.getElementById('pi5-fan-graph');
 document.getElementById('btn-pi5-fan-open').addEventListener('click', () => openPi5FanDialog());
@@ -234,7 +247,7 @@ document.getElementById('btn-pi5-fan-close').addEventListener('click', () => {
 });
 pi5FanGraph.addEventListener('pointerdown', (event) => {
   const point = event.target.closest?.('[data-step]');
-  if (!point || !currentFanCurve().enabled || !canEditFanCurve()) return;
+  if (!point || !canAdjustFanCurve()) return;
   state.pi5FanDragging = Number(point.getAttribute('data-step'));
   pi5FanGraph.setPointerCapture(event.pointerId);
   event.preventDefault();
@@ -261,10 +274,18 @@ pi5FanGraph.addEventListener('keydown', (event) => {
   else return;
   event.preventDefault();
 });
-pi5FanEnabled.addEventListener('change', () => {
-  currentFanCurve().enabled = pi5FanEnabled.checked;
+document.getElementById('pi5-fan-enabled').addEventListener('change', (event) => {
+  if (!editingHatFan || !canEditFanCurve()) return;
+  currentFanCurve().enabled = event.currentTarget.checked;
   renderPi5FanCurve();
   fanDirty();
+});
+document.getElementById('btn-pi5-fan-reset').addEventListener('click', () => {
+  if (editingHatFan || !canEditFanCurve()) return;
+  state.pi5FanEditor = pi5FanEditorFrom(defaultFanCurve);
+  renderPi5FanCurve();
+  AudioxUI.setUnsaved('pi5-fan', state.pi5FanIsPi5 && state.pi5FanSettingsLoaded);
+  pi5FanStatus.textContent = 'Default curve restored. Save to apply it.';
 });
 document.getElementById('pi5-fan-hysteresis').addEventListener('input', (event) => {
   currentFanCurve().hysteresis = Number(event.currentTarget.value);
@@ -282,7 +303,8 @@ document.getElementById('btn-pi5-fan-save').addEventListener('click', async () =
     pi5FanStatus.textContent = 'Invalid curve. Temperatures and speeds must increase at every step.';
     return;
   }
-  const settings = { enabled: curve.enabled ? 1 : 0 };
+  const settings = {};
+  if (hat) settings.enabled = curve.enabled ? 1 : 0;
   for (let i = 0; i < 4; i += 1) {
     settings[`temperature${i}`] = curve.temperatures[i];
     settings[`speed${i}`] = curve.speeds[i];
@@ -297,16 +319,15 @@ document.getElementById('btn-pi5-fan-save').addEventListener('click', async () =
     const text = (await response.text()).trim();
     if (!response.ok) throw new Error(`${response.status} ${text}`);
     const saved = JSON.parse(text);
-    if (!validFanCurve(saved)) throw new Error('device returned an invalid fan curve');
+    if (!validFanCurve(saved) || (hat && typeof saved.enabled !== 'boolean'))
+      throw new Error('device returned an invalid fan curve');
     if (hat) hatFanSettings = saved;
-    else state.pi5FanEditor = saved;
+    else state.pi5FanEditor = pi5FanEditorFrom(saved);
     AudioxUI.setUnsaved(hat ? 'hat-fan' : 'pi5-fan', false);
     renderPi5FanCurve();
     if (editingHatFan === hat) pi5FanStatus.textContent = hat
       ? 'HAT fan settings saved. Watch the live reading to verify the applied speed.'
-      : saved.enabled
-      ? 'Fan curve saved to boot config. Restart the device to apply it.'
-      : 'AudioX curve removed. Firmware defaults or other boot-config fan settings will apply after restart.';
+      : 'Fan curve saved and applied.';
   } catch (error) {
     if (editingHatFan === hat) pi5FanStatus.textContent = `Fan curve save failed: ${error.message}`;
   }

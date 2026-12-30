@@ -325,7 +325,7 @@ end)
         { address: '4C:87:5D:0B:3F:A2', name: 'Living Room TV', audio_sink: true, audio_source: false },
         { address: 'E4:58:B8:6A:0C:91', name: 'Galaxy Buds2 Pro', audio_sink: true, audio_source: false },
       ],
-      fan: { enabled: true, temperatures: [50, 60, 67, 75], speeds: [75, 125, 175, 250], hysteresis: 5 },
+      fan: { temperatures: [50, 60, 68, 75], speeds: [75, 125, 175, 250], hysteresis: 5 },
       updateChannel: 'stable',
       updateNotifications: true,
       alsaDetected: alsaDetected.map((d) => ({ ...d })),

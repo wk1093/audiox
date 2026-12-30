@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <unordered_map>
 
 #include "../context.hpp"
@@ -14,6 +15,8 @@ struct MidiInput {
     char name[128]{};
     bool keyboard{false};
     bool host{false};
+    // Nonzero while the MIDI input thread reads this device; the main loop then only consumes its bytes.
+    uint64_t laneSerial{0};
     uint8_t runningStatus{0};
     uint8_t dataBuf[2]{};
     int dataHave{0};
@@ -24,6 +27,8 @@ struct MidiInput {
     uint8_t hostNotes[16][128]{};
     uint8_t hostSustain[16]{};
 };
+
+class MidiInputLane;
 
 struct MidiContext {
     Audiox *app;
@@ -90,8 +95,16 @@ struct MidiContext {
                                 std::string &error);
 
     MidiContext(Audiox *context);
+    ~MidiContext();
+
+    // Reads device input on a dedicated real-time thread so main-loop work cannot delay keyboard notes.
+    bool startInputThread();
+    void stopInputThread();
+    bool inputThreadRunning() const { return lane != nullptr; }
+    void addInput(MidiInput input);
 
     void poll();
+    void serviceInputWhileIdle(int idleMs);
     void disconnect();
     void pollInput(MidiInput &input, uint64_t now);
     void closeInput(MidiInput &input);
@@ -111,8 +124,10 @@ struct MidiContext {
     void refreshLightingFromState();
     void toggleSamplerMode();
     void selectSamplerSound(const char *sfxPath);
-    void dispatchKeyboardMidi(uint8_t status, uint8_t data0, uint8_t data1);
-    void dispatchAlwaysMidi(uint8_t status, uint8_t data0, uint8_t data1, bool controllerOnly = false);
+    // instrument overrides activeInstrumentId for callers off the main thread.
+    void dispatchKeyboardMidi(uint8_t status, uint8_t data0, uint8_t data1, const char *instrument = nullptr);
+    void dispatchAlwaysMidi(uint8_t status, uint8_t data0, uint8_t data1, bool controllerOnly = false,
+                            const char *instrument = nullptr);
     void setSustain(bool enabled);
     void toggleSustain();
     void setActiveInstrument(const char *effectId);
@@ -120,4 +135,10 @@ struct MidiContext {
     bool isInstrumentHooked(const char *effectId) const;
     int setPassthroughOnly(bool enabled);
     int reloadSoundboardMappings();
+
+private:
+    friend class MidiInputLane;
+    std::unique_ptr<MidiInputLane> lane;
+    void processInput(MidiInput &input, uint64_t now, short revents);
+    void consumeInput(MidiInput &input, const uint8_t *buf, size_t length, uint64_t now, bool synthDispatched);
 };

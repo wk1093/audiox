@@ -11,7 +11,7 @@ static_assert(std::atomic<uint32_t>::is_always_lock_free);
 static_assert(std::atomic<bool>::is_always_lock_free);
 
 constexpr uint32_t kMagic = 0x41585731;
-constexpr uint32_t kVersion = 11;
+constexpr uint32_t kVersion = 13;
 
 template <typename T> struct Mailbox {
     static_assert(std::is_trivially_copyable_v<T>);
@@ -82,6 +82,7 @@ struct Telemetry {
     uint64_t hatCaptureProgressAtMs{}, hatPlaybackProgressAtMs{};
     uint64_t hatStreamFaultSequence{};
     uint64_t hatSilenceAck{};
+    uint64_t midiTimedNoteOns{}, midiPeakQueueMs{};
     uint32_t bufferLevel{}, activeStreams{}, largestPeriod{}, largestBuffer{};
     uint32_t downshiftDelay{}, downshiftFailures{};
     uint64_t bufferRuntime{}, bufferChange{}, bufferIncrease{};
@@ -106,6 +107,8 @@ struct Shared {
     uint64_t size{sizeof(Shared)};
     std::atomic<bool> stop{false}, ready{false};
     std::atomic<uint64_t> heartbeat{0}, controlHeartbeat{0};
+    // CLOCK_MONOTONIC ms before which the worker drops X-runs (boot startup window).
+    std::atomic<uint64_t> xrunIgnoreUntilMs{0};
     Mailbox<Control> control;
     Mailbox<Telemetry> telemetry;
     std::atomic<uint32_t> references[AUDIO_SFX_SLOT_COUNT]{};

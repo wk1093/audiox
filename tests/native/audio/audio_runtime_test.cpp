@@ -1234,6 +1234,55 @@ static void testCompiledSchedule(const char *compiler, const char *bitcode) {
     const auto nativeNs = measure(true);
     printf("Graph schedule microbenchmark (host, includes buffer setup): fallback %lld ns/block, native %lld ns/block\n",
            static_cast<long long>(fallbackNs), static_cast<long long>(nativeNs));
+
+    for (unsigned node = 0; node < 3; ++node) context->nodeGainAtomics[node].store(1);
+    auto &thing = runtime->snapshot.things[2];
+    context->instrumentVolume.store(64);
+    for (const auto type : {audiox::effects::EFFECT_FM_SYNTH, audiox::effects::EFFECT_PRIMITIVE_SYNTH}) {
+        strcpy(thing.id, audiox::effects::effectTypeToString(type));
+        auto &params = context->effectStates[thing.id];
+        params.type = type;
+        audiox::effects::setSlotDefaultsForType(&params, type);
+        params.enabled = 1;
+        context->effectStatesSeq.fetch_add(1);
+        const auto render = [&](const char *active, bool compiled) {
+            context->setActiveInstrumentTarget(active);
+            updateIdleControls(context.get(), runtime.get());
+            audiox::effects::resetSlotAudio(thing.id, 0);
+            assert(dispatchMidiToGraph(runtime.get(), 0x90, 81, 127, thing.id, true));
+            if (type == audiox::effects::EFFECT_PRIMITIVE_SYNTH) {
+                auto *state = static_cast<audiox::effects::PrimitiveSynthState *>(
+                    audiox::effects::compiledStateFor(thing.id, 0, type, false));
+                assert(state);
+                state->rngState = audiox::effects::PrimitiveSynthState{}.rngState;
+            }
+            initialize();
+            if (compiled) {
+                runtime->nativeBlockGeneration = 0;
+                assert(executeNativeBlock(native, context.get(), runtime.get()));
+            } else {
+                fallback();
+            }
+        };
+        render("", false);
+        float full[BUFFER_FRAMES];
+        memcpy(full, runtime->inputs[3][0], sizeof(full));
+        for (bool compiled : {false, true}) {
+            render(thing.id, compiled);
+            float peak = 0.0f;
+            for (unsigned i = 0; i < BUFFER_FRAMES; ++i) {
+                const float dry = runtime->inputs[2][0][i];
+                peak = std::max(peak, std::abs(full[i] - dry));
+                const float expected = dry + (full[i] - dry) * (64.0f / 127);
+                const float actual = runtime->inputs[3][0][i];
+                if (std::abs(actual - expected) >= 1e-5f)
+                    fprintf(stderr, "%s (native=%d) frame %u: got %.8f, expected %.8f (dry %.8f, full %.8f)\n",
+                            thing.id, compiled, i, actual, expected, dry, full[i]);
+                assert(std::abs(actual - expected) < 1e-5f);
+            }
+            assert(peak > 0.01f);
+        }
+    }
 }
 
 static std::atomic<unsigned> fakeOpenCalls{0};

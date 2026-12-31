@@ -183,6 +183,14 @@ static int midiStatusDataLen(uint8_t status) {
     return 2;
 }
 
+static bool isInstrumentMidi(uint8_t kind) {
+    return kind == 0x80 || kind == 0x90 || kind == 0xB0 || kind == 0xC0 || kind == 0xE0;
+}
+
+static bool isInstrumentVolume(uint8_t kind, uint8_t number) {
+    return kind == 0xB0 && number == 7;
+}
+
 static int midiParseByte(MidiInput *midi,
                          uint8_t byte,
                          uint8_t *status,
@@ -562,8 +570,7 @@ private:
                     for (ssize_t i = 0; i < n; ++i) {
                         uint8_t status = 0, d0 = 0, d1 = 0;
                         if (!midiParseByte(&entry.parser, buf[i], &status, &d0, &d1)) continue;
-                        const uint8_t kind = status & 0xF0;
-                        if (kind == 0x80 || kind == 0x90 || kind == 0xB0 || kind == 0xE0)
+                        if (isInstrumentMidi(status & 0xF0))
                             midi_.dispatchKeyboardMidi(status, d0, d1, instrument_);
                     }
                 }
@@ -911,6 +918,10 @@ void MidiContext::selectSamplerSound(const char *sfxPath) {
 
 void MidiContext::dispatchKeyboardMidi(uint8_t msgStatus, uint8_t msgD0, uint8_t msgD1, const char *instrument) {
     if (!app || !app->audio) return;
+    if (isInstrumentVolume(msgStatus & 0xF0, msgD0)) {
+        app->audio->instrumentVolume.store(msgD1, std::memory_order_relaxed);
+        return;
+    }
     const char *active = instrument ? instrument : activeInstrumentId;
     const uint8_t msgCh = (uint8_t)(msgStatus & 0x0Fu);
     if (active[0]) {
@@ -1304,7 +1315,7 @@ void MidiContext::pollInput(MidiInput &input, uint64_t now) {
 }
 
 // Applies one block of device bytes on the main loop. synthDispatched means the input thread already sent
-// keyboard-mode notes to the synth, so only note state, lights and scripts are updated here.
+// keyboard-mode MIDI to the synth, so it must not be dispatched again here.
 void MidiContext::consumeInput(MidiInput &input, const uint8_t *buf, size_t n, uint64_t now, bool synthDispatched) {
     for (size_t i = 0; i < n; ++i) {
         bool capturedToggle = false;
@@ -1360,10 +1371,10 @@ void MidiContext::consumeInput(MidiInput &input, const uint8_t *buf, size_t n, u
                         refreshLightingFromState();
                     }
                 }
-            } else if (kind == 0xb0 || kind == 0xe0) {
+            } else if (isInstrumentMidi(kind)) {
                 if (cachedMidiMap.samplerKeyboardEnabled &&
                     channel == (cachedMidiMap.samplerKeyboardChannel & 0x0Fu) &&
-                    activeInstrumentId[0]) {
+                    (activeInstrumentId[0] || isInstrumentVolume(kind, number))) {
                     mapped = true;
                 }
                 if (kind == 0xb0) {
@@ -1395,11 +1406,10 @@ void MidiContext::consumeInput(MidiInput &input, const uint8_t *buf, size_t n, u
         int isNoteOn = (kind == 0x90 && d1 > 0);
         int isNoteOff = (kind == 0x80) || (kind == 0x90 && d1 == 0);
         int isCc = (kind == 0xB0);
-        int isPitchBend = (kind == 0xE0);
 
         if (!input.keyboard && (!cachedMidiMap.samplerKeyboardEnabled ||
             channel != (cachedMidiMap.samplerKeyboardChannel & 15u)) &&
-            (isNoteOn || isNoteOff || isCc || isPitchBend)) {
+            isInstrumentMidi(kind)) {
             trackHostMidi(input, status, d0, d1, HOST_MIDI_CONTROLLER);
             dispatchAlwaysMidi(status, d0, d1, true);
         }
@@ -1413,7 +1423,7 @@ void MidiContext::consumeInput(MidiInput &input, const uint8_t *buf, size_t n, u
                 lastVelocity = d1;
                 lastChannel = channel;
             }
-            if (!synthDispatched && (isNoteOn || isNoteOff || isCc || isPitchBend))
+            if (!synthDispatched && isInstrumentMidi(kind))
                 dispatchKeyboardMidi(status, d0, d1);
             if (isNoteOn && !activeInstrumentId[0] && samplerSelectedValid && app->audio) {
                 char path[256];
@@ -1435,7 +1445,7 @@ void MidiContext::consumeInput(MidiInput &input, const uint8_t *buf, size_t n, u
             dispatchKeyboardMidi(msgStatus, msgD0, msgD1);
         };
 
-        if (isPitchBend) {
+        if (kind == 0xC0 || kind == 0xE0) {
             dispatchKeyboardChannelMidi(status, d0, d1);
             continue;
         }

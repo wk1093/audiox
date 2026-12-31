@@ -115,6 +115,7 @@ struct AudioWorkerSupervisor::State {
             snprintf(control.activeInstrumentId, sizeof(control.activeInstrumentId), "%s",
                      context.activeInstrumentTarget.c_str());
         }
+        control.instrumentVolume = context.instrumentVolume.load(std::memory_order_relaxed);
         control.samplerRootNote = context.samplerRootNote.load(std::memory_order_acquire);
         {
             std::lock_guard<std::mutex> bank(context.sfxBankMutex);
@@ -692,6 +693,7 @@ bool applyControl(AudioContext &ctx, const Control &control,
         clip.pcm = shared.pcm[control.samplerSlot];
         revisions[control.samplerSlot] = control.samplerRevision;
     }
+    ctx.instrumentVolume.store(control.instrumentVolume, std::memory_order_relaxed);
     ctx.setActiveInstrumentTarget(control.activeInstrumentId);
     ctx.samplerSlotIndex.store(control.samplerSlot, std::memory_order_release);
     ctx.samplerRootNote.store(control.samplerRootNote, std::memory_order_release);

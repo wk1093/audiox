@@ -264,6 +264,7 @@ struct AudioContext {
     std::unordered_map<std::string, uint16_t> soundEdoLinks;
     mutable std::mutex soundSynthsMutex;
     std::string activeInstrumentTarget;
+    std::atomic<uint8_t> instrumentVolume{127};
     std::string samplerSelectedName;
     std::atomic<int16_t> samplerSlotIndex{-1};
     std::atomic<uint8_t> samplerRootNote{60};

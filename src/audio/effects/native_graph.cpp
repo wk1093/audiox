@@ -96,6 +96,9 @@ static void processStereoNode(Block *block, BlockNode &node) {
             break;
         default: break;
         }
+        for (unsigned channel = 0; channel < linked; ++channel)
+            scaleInstrumentOutput(node.outputs[channel], node.inputs[channel], BUFFER_FRAMES,
+                                  node.instrumentGain);
         *block->processedChannels += linked;
     }
     for (unsigned channel = linked; channel < node.channels; ++channel)

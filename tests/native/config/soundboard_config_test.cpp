@@ -623,17 +623,34 @@ void testVirtualControls() {
                 assert(waitForRing(ringBefore + 1));
                 const AudioMidiEvent &queued = audio->midiRing[ringBefore % AudioContext::kMidiQueueCap];
                 assert(queued.status == 0x90 && queued.data0 == 60 && !strcmp(queued.targetId, "synth_lane"));
+                const uint8_t programChanges[] = {0xC4, 1, 0};
+                assert(write(laneKeys[1], programChanges, sizeof(programChanges)) == sizeof(programChanges));
+                assert(waitForRing(ringBefore + 3));
+                for (uint32_t i = 0; i < 2; ++i) {
+                    const auto &program = audio->midiRing[(ringBefore + 1 + i) % AudioContext::kMidiQueueCap];
+                    assert(program.status == 0xC4 && program.channel == 4 && program.data0 == 1 - i &&
+                           program.data1 == 0 && !strcmp(program.targetId, "synth_lane"));
+                }
                 assert(midi->lastNoteSeq == seqBefore);
                 midi->serviceInputWhileIdle(10);
                 assert(midi->lastNoteSeq == seqBefore + 1 && midi->lastNote == 60);
-                assert(audio->midiRingWrite->load() == ringBefore + 1);
+                assert(audio->midiRingWrite->load() == ringBefore + 3);
                 assert(midi->inputs.back().toggleDown[0][60]);
+                const uint8_t controls[] = {0xB4, 7, 64, 1, 23};
+                assert(write(laneKeys[1], controls, sizeof(controls)) == sizeof(controls));
+                assert(waitForRing(ringBefore + 4));
+                assert(audio->instrumentVolume.load() == 64);
+                const auto &modulation = audio->midiRing[(ringBefore + 3) % AudioContext::kMidiQueueCap];
+                assert(modulation.status == 0xB4 && modulation.data0 == 1 && modulation.data1 == 23 &&
+                       !strcmp(modulation.targetId, "synth_lane"));
+                midi->serviceInputWhileIdle(10);
+                assert(audio->midiRingWrite->load() == ringBefore + 4);
                 // Unplugging releases the note the thread started.
                 close(laneKeys[1]);
                 for (int i = 0; i < 50 && midi->inputs.back().fd >= 0; ++i) midi->serviceInputWhileIdle(10);
                 assert(midi->inputs.back().fd == -1);
-                assert(audio->midiRingWrite->load() == ringBefore + 2);
-                const AudioMidiEvent &released = audio->midiRing[(ringBefore + 1) % AudioContext::kMidiQueueCap];
+                assert(audio->midiRingWrite->load() == ringBefore + 5);
+                const AudioMidiEvent &released = audio->midiRing[(ringBefore + 4) % AudioContext::kMidiQueueCap];
                 assert(released.status == 0x80 && released.data0 == 60);
                 midi->inputs.pop_back();
                 midi->stopInputThread();
@@ -2699,6 +2716,29 @@ static void testSoundboardConfiguration() {
             audio.midiQueueRead.store(w, std::memory_order_release);
             assert(apiReq("POST", "/api/midi/action/delete", "note=53").find("200 OK") != std::string::npos);
 
+            const std::string fontId = extractId(apiReq("POST", "/api/effect/create", "type=soundfont"));
+            assert(apiReq("POST", "/api/midi/sampler_instrument", "id=" + fontId).find("200 OK") != std::string::npos);
+            while (read(usbMidi[1], forwarded, sizeof(forwarded)) > 0) {}
+            w = audio.midiQueueWrite.load();
+            audio.midiQueueRead.store(w);
+            const uint8_t programs[] = {0xC1, 1, 0xC2, 7};
+            assert(write(midiInput[1], programs, sizeof(programs)) == sizeof(programs));
+            midi.poll();
+            assert(audio.midiQueueWrite.load() == w + 1);
+            const auto &program = audio.midiQueue[w % AudioContext::kMidiQueueCap];
+            assert(program.status == 0xC1 && program.channel == 1 && program.data0 == 1 && program.data1 == 0 &&
+                   !strcmp(program.targetId, fontId.c_str()));
+            assert(read(usbMidi[1], forwarded, sizeof(forwarded)) == 2 && forwarded[0] == 0xC2 && forwarded[1] == 7);
+            audio.midiQueueRead.store(w + 1);
+            const uint8_t controls[] = {0xB1, 7, 42, 1, 85};
+            assert(write(midiInput[1], controls, sizeof(controls)) == sizeof(controls));
+            midi.poll();
+            assert(audio.instrumentVolume.load() == 42 && audio.midiQueueWrite.load() == w + 2);
+            const auto &modulation = audio.midiQueue[(w + 1) % AudioContext::kMidiQueueCap];
+            assert(modulation.status == 0xB1 && modulation.data0 == 1 && modulation.data1 == 85 &&
+                   !strcmp(modulation.targetId, fontId.c_str()));
+            audio.midiQueueRead.store(w + 2);
+            assert(apiReq("POST", "/api/effect/delete", "id=" + fontId).find("200 OK") != std::string::npos);
             assert(apiReq("POST", "/api/effect/delete", "id=" + pianoId).find("200 OK") != std::string::npos);
             assert(apiReq("POST", "/api/effect/delete", "id=" + harpId).find("200 OK") != std::string::npos);
             assert(apiReq("POST", "/api/effect/delete", "id=" + delayId).find("200 OK") != std::string::npos);

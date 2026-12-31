@@ -181,6 +181,7 @@ struct RuntimeGraph {
     uint32_t idleEffectSeq;
     uint32_t idleActiveInstrumentSeq;
     char activeInstrumentId[64];
+    float instrumentGain{1.0f};
     int16_t samplerSlotIndex;
     uint8_t samplerRootNote;
     float idleNodeGains[AUDIO_GRAPH_MAX_THINGS];
@@ -2174,6 +2175,14 @@ static bool channelIsSilent(const RuntimeGraph *rt, uint16_t node, uint8_t chann
     return true;
 }
 
+static float activeInstrumentGain(const RuntimeGraph &rt, const char *id,
+                                  const audiox::effects::SlotParams &params) {
+    if (rt.instrumentGain == 1.0f || !params.enabled || strcmp(rt.activeInstrumentId, id) != 0)
+        return 1.0f;
+    return audiox::effects::isBuiltinMidiInstrument(params.type) ||
+           (params.pluginHost && params.pluginHost->supportsMidi()) ? rt.instrumentGain : 1.0f;
+}
+
 static void processNode(AudioContext *ctx, RuntimeGraph *rt, uint16_t nodeIndex) {
     if (!ctx || !rt || nodeIndex >= rt->snapshot.thingCount) {
         return;
@@ -2211,6 +2220,7 @@ static void processNode(AudioContext *ctx, RuntimeGraph *rt, uint16_t nodeIndex)
                 rt->outputs[nodeIndex][channel] = rt->silence;
             return;
         }
+        const float instrumentGain = activeInstrumentGain(*rt, thing.id, params);
         if (audiox::plugin::isPluginType(params.type)) {
             if (params.pluginHost) {
                 const float *inputs[kMaxChannelsPerThing]{};
@@ -2219,6 +2229,9 @@ static void processNode(AudioContext *ctx, RuntimeGraph *rt, uint16_t nodeIndex)
                     rt->outputs[nodeIndex][channel] = rt->outputStorage[nodeIndex][channel];
                 }
                 params.pluginHost->process(inputs, rt->outputs[nodeIndex], BUFFER_FRAMES, params.values);
+                for (uint8_t channel = 0; channel < channels; ++channel)
+                    audiox::graph::scaleInstrumentOutput(rt->outputs[nodeIndex][channel], nullptr,
+                                                        BUFFER_FRAMES, instrumentGain);
                 rt->effectChannelsProcessed += channels;
             } else {
                 for (uint8_t channel = 0; channel < channels; ++channel)
@@ -2241,6 +2254,8 @@ static void processNode(AudioContext *ctx, RuntimeGraph *rt, uint16_t nodeIndex)
                 rt->outputs[nodeIndex][0] = out[0];
                 rt->outputs[nodeIndex][1] = out[1];
                 audiox::effects::processStereoSlot(thing.id, params, in, out, BUFFER_FRAMES);
+                for (uint8_t channel = 0; channel < 2; ++channel)
+                    audiox::graph::scaleInstrumentOutput(out[channel], in[channel], BUFFER_FRAMES, instrumentGain);
                 rt->effectChannelsProcessed += 2;
             }
             for (uint8_t channel = 2; channel < channels; ++channel)
@@ -2264,6 +2279,8 @@ static void processNode(AudioContext *ctx, RuntimeGraph *rt, uint16_t nodeIndex)
             audiox::effects::processSlot(thing.id, channel, params,
                                          rt->inputs[nodeIndex][channel],
                                          rt->outputs[nodeIndex][channel], BUFFER_FRAMES);
+            audiox::graph::scaleInstrumentOutput(rt->outputs[nodeIndex][channel], rt->inputs[nodeIndex][channel],
+                                                BUFFER_FRAMES, instrumentGain);
             ++rt->effectChannelsProcessed;
         }
     } else {
@@ -2780,6 +2797,7 @@ static void prepareNativeBlock(AudioContext *ctx, RuntimeGraph *rt, audiox::grap
         const auto &params = rt->effectParamsCache[index];
         node.params = params;
         node.plugin = audiox::plugin::isPluginType(params.type);
+        node.instrumentGain = activeInstrumentGain(*rt, thing.id, params);
         const bool changed = rt->processedEffectType[index] != params.type ||
             rt->processedEffectEnabled[index] != bool(params.enabled);
         if (changed) {
@@ -2868,9 +2886,12 @@ static bool updateIdleControls(AudioContext *ctx, RuntimeGraph *rt) {
     const uint32_t activeInstrumentSeq = ctx->activeInstrumentSeq.load(std::memory_order_acquire);
     const float captureGain = ctx->gadgetVolume.captureGain.load(std::memory_order_relaxed);
     const float playbackGain = ctx->gadgetVolume.playbackGain.load(std::memory_order_relaxed);
+    const float instrumentGain = ctx->instrumentVolume.load(std::memory_order_relaxed) / 127.0f;
     bool changed = !rt->idleControlsKnown || effectSeq != rt->idleEffectSeq ||
         activeInstrumentSeq != rt->idleActiveInstrumentSeq ||
-        captureGain != rt->idleCaptureGain || playbackGain != rt->idlePlaybackGain;
+        captureGain != rt->idleCaptureGain || playbackGain != rt->idlePlaybackGain ||
+        instrumentGain != rt->instrumentGain;
+    rt->instrumentGain = instrumentGain;
     if (!rt->idleControlsKnown || activeInstrumentSeq != rt->idleActiveInstrumentSeq) {
         {
             std::lock_guard<std::mutex> lock(ctx->soundSynthsMutex);

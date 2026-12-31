@@ -11,7 +11,7 @@ static_assert(std::atomic<uint32_t>::is_always_lock_free);
 static_assert(std::atomic<bool>::is_always_lock_free);
 
 constexpr uint32_t kMagic = 0x41585731;
-constexpr uint32_t kVersion = 13;
+constexpr uint32_t kVersion = 14;
 
 template <typename T> struct Mailbox {
     static_assert(std::is_trivially_copyable_v<T>);
@@ -58,6 +58,7 @@ struct Control {
     uint64_t stressExpiryNs{}, stressWorkNs{};
     int32_t spectrumNode{-1};
     char activeInstrumentId[64]{};
+    uint8_t instrumentVolume{127};
     int16_t samplerSlot{-1};
     uint64_t samplerRevision{};
     char samplerName[MIDI_SFX_PATH_MAX]{};

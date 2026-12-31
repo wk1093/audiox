@@ -12,8 +12,8 @@ assign each device:
   configured sampler keyboard channel.
 - **Synth / Keyboard**: all channels play the selected sampler sound or active
   instrument, regardless of Keyboard Enabled. Soundboard/actions/scripts and
-  volume/effect CC mappings are not triggered by this device. CC and pitch bend
-  go to the instrument; sample playback remains one-shot.
+  volume/effect CC mappings are not triggered by this device. CC, pitch bend
+  and Program Change go to the instrument; sample playback remains one-shot.
 
 Assignments persist in the MIDI map and backups. Device identity uses its
 hardware connection path and raw-MIDI port, not the changing ALSA card number.
@@ -138,13 +138,23 @@ input generally. **Reload** reads the saved sampler configuration.
 ## MIDI instruments and synthesizers
 
 AudioX reads MIDI devices on a dedicated real-time input thread. Notes,
-sustain, controllers and pitch bend from devices in **Keyboard** mode go from
+sustain, controllers, pitch bend and Program Change from devices in **Keyboard** mode go from
 that thread straight to the active instrument's audio thread through shared
 memory, so they do not wait for screen drawing, web requests or other control
 work. Mappings, lights, scripts and passthrough are still handled by the
 control loop, which wakes as soon as input arrives. Audio buffer settings are
 unchanged. If the input thread cannot start, AudioX logs a warning and reads
 MIDI on the control loop instead.
+
+**Modulation (CC1)** is sent to synths as a regular MIDI controller message.
+Each synth can use it or ignore it. **Channel Volume (CC7)** on the keyboard
+path sets the active instrument's level from mute (0) to full (127), even
+for notes already sounding. The level is shared across instrument switches
+for the current AudioX session and does not change saved effect gains. It
+scales only the generated sound for built-in synths, or the output of an
+active third-party instrument plugin. It does not change sampler volume.
+In Normal mode, use the enabled **Keyboard Channel**; in **Synth / Keyboard**
+mode, any channel can set the level.
 
 Built-in synthesizers (**Harp Synth** and **Piano Synth (WIP)**) and MIDI-capable
 `.axm` plugins (`midi=1`) can hook into the same configured **Keyboard Channel**
@@ -154,7 +164,7 @@ as the sampler:
 - In **Instrument (Toggle)** mode (the default for synths), mapping a pad under **Instrument Toggle** lets you switch the keyboard channel to that synth with one button press, disabling any previously active synth. Pressing that synth's pad again or pressing **Sampler Toggle** disables all synths and switches the keyboard back to the soundboard sampler.
 - In **Always Follow** mode, an effect receives keyboard-channel MIDI alongside
   the active instrument/sampler, preserving Normal mode's existing behavior.
-- In **Controller (All Channels)** mode, an effect receives MIDI notes, CCs, and pitch bend
+- In **Controller (All Channels)** mode, an effect receives MIDI notes, CCs, pitch bend, and Program Change
   from all Normal controller channels and Synth / Keyboard devices, alongside
   whichever instrument or sampler is active. Passthrough Only suppresses Normal
   devices' local MIDI hooks.

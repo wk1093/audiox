@@ -270,6 +270,11 @@ int main(int argc, char **argv) {
         until([&] { return levelIs(0.125f); }, service);
         assert(ctx->sendMidiToEffect("worker_plugin", 0x90, 69, 127) == RET_OK);
         until([&] { return ctx->nodeChannelLevels[1][0].load() > 0.2f; }, service);
+        ctx->setActiveInstrumentTarget("worker_plugin");
+        ctx->instrumentVolume.store(0);
+        until([&] { return levelIs(0.125f); }, service);
+        ctx->instrumentVolume.store(127);
+        until([&] { return ctx->nodeChannelLevels[1][0].load() > 0.2f; }, service);
         assert(ctx->setEffectParam("worker_plugin", "gain", 0) == RET_OK);
         until([&] { return levelIs(0.125f); }, service);
         assert(ctx->setEffectParam("worker_plugin", "gain", 0.7f) == RET_OK);

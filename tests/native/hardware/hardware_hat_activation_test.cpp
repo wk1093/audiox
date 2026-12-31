@@ -86,6 +86,12 @@ int main() {
     assert(unmutes == 2);
     audio->hatStreamFaultSequence.fetch_add(1);
     pollHat(app, *audio, modules, hat, gate, 4910, false);
+    assert(mutes == 1 && audio->hatAudioEnabled.load()); // Recovered xrun: no mute.
+    audio->hatCaptureProgressAtMs.store(0);
+    audio->hatStreamFaultSequence.fetch_add(1);
+    pollHat(app, *audio, modules, hat, gate, 4920, false);
+    assert(mutes == 1 && audio->hatAudioEnabled.load());
+    pollHat(app, *audio, modules, hat, gate, 4920 + HatStreamGate::kRecoveryGraceMs + 1, false);
     assert(mutes == 2 && !audio->hatAudioEnabled.load());
 
     app.hatConfirmed.store(false);

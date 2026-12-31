@@ -100,6 +100,7 @@ static void pollHat(Audiox &app, AudioContext &audio, HardwareModules &modules,
         return;
     }
     if (state == HatActivationState::Error) {
+        gate.update(now, 0, 0, false, audio.hatStreamFaultSequence.load(std::memory_order_acquire));
         audio.hatAudioEnabled.store(false, std::memory_order_release);
         (void)hat.setUnmuted(false);
         return;
@@ -131,7 +132,11 @@ static void pollHat(Audiox &app, AudioContext &audio, HardwareModules &modules,
         audio.hatSilenceRequest.fetch_add(1, std::memory_order_acq_rel);
         app.hatActivation.store(muted ? HatActivationState::WaitingForStreams :
                                       HatActivationState::Error, std::memory_order_release);
-        if (muted) printf("[HAT] [WARN] stream progress lost; outputs muted\n");
+        if (muted) printf("[HAT] [WARN] stream progress lost (%s); outputs muted\n", gate.lossReason());
+    } else if (locked && gate.toleratedFault()) {
+        printf("[HAT] [WARN] stream fault (likely xrun) recovered without muting (%u/%u in %llu ms)\n",
+               gate.recentRecoveries(), HatStreamGate::kMaxRecoveries,
+               (unsigned long long)HatStreamGate::kRecoveryWindowMs);
     } else if (locked && state == HatActivationState::WaitingForStreams) {
         if (!hat.setUnmuted(true)) {
             audio.hatAudioEnabled.store(false, std::memory_order_release);

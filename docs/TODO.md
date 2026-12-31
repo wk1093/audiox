@@ -37,6 +37,7 @@ Maybe replace this with using github issues eventually, this works for now since
 ## Hardware TODO
 - [ ] Make hole for pi 5 display (only pi 4 display has a cutout)
 - [ ] Make cutout for pi 4 reverse ethernet layout to pi 5
+- [ ] Move fan pin to hardware PWM so we don't use software PWM
 - [x] AudioX HAT v1 on Pi 4: power, first stereo input/output pair, and HAT fan control verified on hardware. (RPM report not working)
 - [ ] AudioX HAT v1 on Pi 5:
   - [x] From a cold boot, verify detection, recheck, and immediate activation after confirmation. Reboot and check that confirmation persists.

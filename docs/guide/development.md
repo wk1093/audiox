@@ -101,6 +101,9 @@ The experimental AudioX HAT v1 overlays use stock simple-audio-card and SPDIF
 stub codec drivers in consumer mode. After passive detection and WebUI
 confirmation, AudioX applies the board overlay through configfs, holds its
 outputs muted while validating both streams, and mutes on loss of progress.
+Brief xrun recoveries (up to 150 ms, at most 4 faults per 2 s, each counted even
+when several arrive between polls) keep outputs enabled;
+stalls, longer gaps and repeated faults still mute until a second of stable progress.
 Clock-pin behavior, fan behavior and audio still require testing on the HAT.
 
 Additional tools depend on the workflow:

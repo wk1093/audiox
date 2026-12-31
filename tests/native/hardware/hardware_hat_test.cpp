@@ -216,12 +216,74 @@ int main() {
     for (uint64_t t = 1000; t < 2000; t += 100)
         assert(!gate.update(t, t, t, true, 0));
     assert(gate.update(2000, 2000, 2000, true, 0));
-    assert(!gate.update(2010, 2010, 2010, true, 1));
-    for (uint64_t t = 2100; t < 3100; t += 100)
-        assert(!gate.update(t, t, t, true, 1));
-    assert(gate.update(3100, 3100, 3100, true, 1));
-    assert(!gate.update(3400, 3100, 3400, true, 1));
-    assert(!gate.update(3500, 3500, 3500, false, 1));
-    assert(!gate.update(3600, 3600, 3600, true, 1));
-    assert(!gate.update(3700, 3800, 3700, true, 1));
+    // A recovered xrun (fault bumped, progress already resumed) keeps outputs enabled.
+    assert(gate.update(2010, 2010, 2010, true, 1) && gate.toleratedFault());
+    assert(gate.update(2020, 2020, 2020, true, 1) && !gate.toleratedFault());
+    // A re-preparing stream reads 0 progress; brief gaps stay within the grace period.
+    assert(gate.update(2030, 0, 2030, true, 2) && gate.toleratedFault());
+    assert(gate.update(2030 + HatStreamGate::kRecoveryGraceMs, 0, 2170, true, 2));
+    assert(gate.update(2200, 2200, 2200, true, 2) && gate.recentRecoveries() == 2);
+    // A stream that does not resume within the grace period mutes.
+    assert(gate.update(2300, 2300, 0, true, 3));
+    assert(!gate.update(2300 + HatStreamGate::kRecoveryGraceMs + 1, 2450, 0, true, 3));
+    assert(!strcmp(gate.lossReason(), "playback not running"));
+    // Faults before lock still restart the stability window.
+    for (uint64_t t = 2500; t < 3500; t += 100)
+        assert(!gate.update(t, t, t, true, 3));
+    assert(!gate.update(3500, 3500, 3500, true, 4));
+    for (uint64_t t = 3600; t < 4600; t += 100)
+        assert(!gate.update(t, t, t, true, 4));
+    assert(gate.update(4600, 4600, 4600, true, 4));
+    // Stale (non-zero) progress is a stall, not a recovery: mute without grace.
+    assert(!gate.update(4900, 4600, 4900, true, 4));
+    assert(!strcmp(gate.lossReason(), "capture stalled"));
+    for (uint64_t t = 5000; t < 6000; t += 100)
+        assert(!gate.update(t, t, t, true, 4));
+    assert(gate.update(6000, 6000, 6000, true, 4));
+    assert(!gate.update(6100, 6100, 6100, false, 4));
+    assert(!strcmp(gate.lossReason(), "not confirmed"));
+    assert(!gate.update(6200, 6300, 6200, true, 4));
+    // Too many faults within the window mute even if each one recovers.
+    for (uint64_t t = 6300; t < 7300; t += 100)
+        assert(!gate.update(t, t, t, true, 4));
+    assert(gate.update(7300, 7300, 7300, true, 4));
+    for (uint64_t i = 1; i <= HatStreamGate::kMaxRecoveries; ++i)
+        assert(gate.update(7300 + i * 10, 7300 + i * 10, 7300 + i * 10, true, 4 + i));
+    assert(!gate.update(7400, 7400, 7400, true, 9));
+    assert(!strcmp(gate.lossReason(), "repeated stream faults"));
+    // Faults spread beyond the window are each tolerated.
+    for (uint64_t t = 7500; t < 8500; t += 100)
+        assert(!gate.update(t, t, t, true, 9));
+    assert(gate.update(8500, 8500, 8500, true, 9));
+    for (uint64_t i = 1; i <= 2 * HatStreamGate::kMaxRecoveries; ++i) {
+        const uint64_t t = 8500 + i * (HatStreamGate::kRecoveryWindowMs / 2 + 1);
+        assert(gate.update(t, t, t, true, 9 + i));
+    }
+    // Several faults between polls each count toward the limit.
+    uint64_t seq = 9 + 2 * HatStreamGate::kMaxRecoveries;
+    assert(!gate.update(16900, 16900, 16900, false, seq));
+    for (uint64_t t = 17000; t < 18000; t += 100)
+        assert(!gate.update(t, t, t, true, seq));
+    assert(gate.update(18000, 18000, 18000, true, seq));
+    assert(gate.update(18010, 18010, 18010, true, seq + HatStreamGate::kMaxRecoveries) &&
+           gate.recentRecoveries() == HatStreamGate::kMaxRecoveries);
+    seq += HatStreamGate::kMaxRecoveries;
+    assert(!gate.update(18020, 18020, 18020, true, seq + 1));
+    assert(!strcmp(gate.lossReason(), "repeated stream faults"));
+    seq += 1;
+    for (uint64_t t = 18100; t < 19100; t += 100)
+        assert(!gate.update(t, t, t, true, seq));
+    assert(gate.update(19100, 19100, 19100, true, seq));
+    assert(!gate.update(19110, 19110, 19110, true, seq + HatStreamGate::kMaxRecoveries + 1));
+    assert(!strcmp(gate.lossReason(), "repeated stream faults"));
+    seq += HatStreamGate::kMaxRecoveries + 1;
+    // Faults that arrive while a stream is still recovering are counted too.
+    for (uint64_t t = 19200; t < 20200; t += 100)
+        assert(!gate.update(t, t, t, true, seq));
+    assert(gate.update(20200, 20200, 20200, true, seq));
+    assert(gate.update(20210, 0, 20210, true, seq + 1) && gate.recentRecoveries() == 1);
+    for (uint64_t i = 2; i <= HatStreamGate::kMaxRecoveries; ++i)
+        assert(gate.update(20210 + i * 10, 0, 20210 + i * 10, true, seq + i));
+    assert(!gate.update(20270, 0, 20270, true, seq + HatStreamGate::kMaxRecoveries + 1));
+    assert(!strcmp(gate.lossReason(), "repeated stream faults"));
 }

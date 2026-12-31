@@ -339,17 +339,30 @@ int main() {
         assert(audio.setEffectParamNormalized(fontId, "preset", 1) == RET_OK);
         assert(audio.getEffectParams(fontId, &params) == RET_OK && params.values[1] == 1);
         float silence[128]{}, left[128]{}, right[128]{};
-        audiox::effects::soundFontMidiEvent(params.soundfontState, params.values, 12, 0x90, 69, 100);
+        audiox::tuning::SynthEvent sfOn{};
+        sfOn.kind = audiox::tuning::SynthEventKind::NoteOn;
+        sfOn.pitchHz = 440.0f;
+        sfOn.velocity = 100;
+        audiox::effects::soundFontEvent(params.soundfontState, params.values, sfOn);
         audiox::effects::processSoundFont({{silence, silence}, {left, right}}, 128, params.values, params.soundfontState);
         float energy = 0;
         for (float sample : left) { assert(std::isfinite(sample)); energy += sample * sample; }
         assert(energy > 0.001f);
-        audiox::effects::soundFontMidiEvent(params.soundfontState, params.values, 12, 0xB0, 64, 127);
-        audiox::effects::soundFontMidiEvent(params.soundfontState, params.values, 12, 0x80, 69, 0);
+        audiox::tuning::SynthEvent sfSustainOn{};
+        sfSustainOn.kind = audiox::tuning::SynthEventKind::Sustain;
+        sfSustainOn.value = 127;
+        audiox::tuning::SynthEvent sfOff{};
+        sfOff.kind = audiox::tuning::SynthEventKind::NoteOff;
+        sfOff.pitchHz = 440.0f;
+        audiox::tuning::SynthEvent sfSustainOff{};
+        sfSustainOff.kind = audiox::tuning::SynthEventKind::Sustain;
+        sfSustainOff.value = 0;
+        audiox::effects::soundFontEvent(params.soundfontState, params.values, sfSustainOn);
+        audiox::effects::soundFontEvent(params.soundfontState, params.values, sfOff);
         for (unsigned i = 0; i < 100; ++i)
             audiox::effects::processSoundFont({{silence, silence}, {left, right}}, 128, params.values, params.soundfontState);
         assert(audiox::effects::soundFontHasPendingAudio(*params.soundfontState));
-        audiox::effects::soundFontMidiEvent(params.soundfontState, params.values, 12, 0xB0, 64, 0);
+        audiox::effects::soundFontEvent(params.soundfontState, params.values, sfSustainOff);
         for (unsigned i = 0; i < 100; ++i)
             audiox::effects::processSoundFont({{silence, silence}, {left, right}}, 128, params.values, params.soundfontState);
         assert(!audiox::effects::soundFontHasPendingAudio(*params.soundfontState));

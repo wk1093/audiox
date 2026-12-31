@@ -62,12 +62,12 @@ inline float randUnit(uint32_t &state) {
     return static_cast<float>(nextRand(state) >> 8) * (1.0f / 16777216.0f);
 }
 
-void triggerVoice(PrimitiveSynthVoice &v, uint8_t note, uint8_t velocity, uint32_t age,
+void triggerVoice(PrimitiveSynthVoice &v, float pitchHz, uint8_t velocity, uint32_t age,
                   uint32_t &rng) {
     // Keep released/sustained/stage: a note-off may arrive in the same block as its note-on.
     v.active = true;
     v.needsTrigger = false;
-    v.note = note;
+    v.pitchHz = pitchHz;
     v.velocity = velocity;
     v.age = age;
     v.env = 0.0f;
@@ -81,7 +81,7 @@ void triggerVoice(PrimitiveSynthVoice &v, uint8_t note, uint8_t velocity, uint32
         v.phases[o] = (o == 3) ? 0.0f : randUnit(rng);
     }
 
-    const float pan = std::clamp((static_cast<float>(note) - 60.0f) / 36.0f, -1.0f, 1.0f) * 0.35f;
+    const float pan = std::clamp((tuning::freqToMidi(pitchHz) - 60.0f) / 36.0f, -1.0f, 1.0f) * 0.35f;
     const float angle = (pan * 0.5f + 0.5f) * 1.5707963f;
     v.panL = std::cos(angle);
     v.panR = std::sin(angle);
@@ -98,13 +98,7 @@ void resetPrimitiveSynth(PrimitiveSynthState *state) {
         v.panR = 0.7071f;
     }
     state->sustainPedal = false;
-    state->edo = 12U;
     state->pitchBendSemis = 0.0f;
-}
-
-void primitiveSynthSetEdo(PrimitiveSynthState *state, uint16_t edo) {
-    if (!state) return;
-    state->edo = (edo >= 1U && edo <= 999U) ? edo : 12U;
 }
 
 bool primitiveSynthHasPendingAudio(const PrimitiveSynthState &state, float threshold) {
@@ -115,12 +109,13 @@ bool primitiveSynthHasPendingAudio(const PrimitiveSynthState &state, float thres
     return false;
 }
 
-void primitiveSynthMidiEvent(PrimitiveSynthState *state, uint8_t status, uint8_t data0, uint8_t data1) {
+void primitiveSynthEvent(PrimitiveSynthState *state, const tuning::SynthEvent &event) {
     if (!state) return;
-    const uint8_t kind = status & 0xF0u;
-    if (kind == 0x90u && data1 > 0u) {
-        const uint8_t note = data0 & 0x7Fu;
-        const uint8_t velocity = data1 & 0x7Fu;
+    switch (event.kind) {
+    case tuning::SynthEventKind::NoteOn: {
+        if (event.velocity == 0u) break;
+        const float pitchHz = tuning::clampPitchHz(event.pitchHz);
+        const uint8_t velocity = event.velocity & 0x7Fu;
         PrimitiveSynthVoice *chosen = nullptr;
         for (auto &v : state->voices) {
             if (!v.active) {
@@ -131,7 +126,7 @@ void primitiveSynthMidiEvent(PrimitiveSynthState *state, uint8_t status, uint8_t
         if (!chosen) {
             chosen = &state->voices[0];
             for (auto &v : state->voices) {
-                if (v.note == note) {
+                if (tuning::pitchMatches(v.pitchHz, pitchHz)) {
                     chosen = &v;
                     break;
                 }
@@ -145,18 +140,17 @@ void primitiveSynthMidiEvent(PrimitiveSynthState *state, uint8_t status, uint8_t
         chosen->released = false;
         chosen->sustained = false;
         chosen->needsTrigger = true;
-        chosen->note = note;
+        chosen->pitchHz = pitchHz;
         chosen->velocity = velocity;
-        chosen->edo = (state->edo >= 1U && state->edo <= 999U) ? state->edo : 12U;
         chosen->stage = PrimitiveSynthVoice::ENV_ATTACK;
         chosen->age = ++state->noteSeq;
         chosen->env = 0.0f;
-        return;
+        break;
     }
-    if (kind == 0x80u || (kind == 0x90u && data1 == 0u)) {
-        const uint8_t note = data0 & 0x7Fu;
+    case tuning::SynthEventKind::NoteOff: {
+        const float pitchHz = tuning::clampPitchHz(event.pitchHz);
         for (auto &v : state->voices) {
-            if (v.active && v.note == note && !v.released) {
+            if (v.active && tuning::pitchMatches(v.pitchHz, pitchHz) && !v.released) {
                 if (state->sustainPedal) {
                     v.sustained = true;
                 } else {
@@ -165,39 +159,45 @@ void primitiveSynthMidiEvent(PrimitiveSynthState *state, uint8_t status, uint8_t
                 }
             }
         }
-        return;
+        break;
     }
-    if (kind == 0xB0u) {
-        if (data0 == 64u) {
-            const bool down = data1 >= 64u;
-            state->sustainPedal = down;
-            if (!down) {
-                for (auto &v : state->voices) {
-                    if (v.active && v.sustained) {
-                        v.sustained = false;
-                        v.released = true;
-                        v.stage = PrimitiveSynthVoice::ENV_RELEASE;
-                    }
-                }
-            }
-        } else if (data0 == 120u || data0 == 123u) {
-            state->sustainPedal = false;
+    case tuning::SynthEventKind::Sustain: {
+        const bool down = event.value >= 64u;
+        state->sustainPedal = down;
+        if (!down) {
             for (auto &v : state->voices) {
-                if (!v.active) continue;
-                v.sustained = false;
-                v.released = true;
-                v.stage = PrimitiveSynthVoice::ENV_RELEASE;
-                if (data0 == 120u) {
-                    v.active = false;
-                    v.needsTrigger = false;
-                    v.env = 0.0f;
-                    v.stage = PrimitiveSynthVoice::ENV_OFF;
+                if (v.active && v.sustained) {
+                    v.sustained = false;
+                    v.released = true;
+                    v.stage = PrimitiveSynthVoice::ENV_RELEASE;
                 }
             }
         }
-    } else if (kind == 0xE0u) {
-        const int bend = (static_cast<int>(data1) << 7) | static_cast<int>(data0);
-        state->pitchBendSemis = (static_cast<float>(bend - 8192) / 8192.0f) * 2.0f;
+        break;
+    }
+    case tuning::SynthEventKind::AllNotesOff:
+    case tuning::SynthEventKind::AllSoundOff: {
+        const bool immediate = event.kind == tuning::SynthEventKind::AllSoundOff;
+        state->sustainPedal = false;
+        for (auto &v : state->voices) {
+            if (!v.active) continue;
+            v.sustained = false;
+            v.released = true;
+            v.stage = PrimitiveSynthVoice::ENV_RELEASE;
+            if (immediate) {
+                v.active = false;
+                v.needsTrigger = false;
+                v.env = 0.0f;
+                v.stage = PrimitiveSynthVoice::ENV_OFF;
+            }
+        }
+        break;
+    }
+    case tuning::SynthEventKind::PitchBend:
+        state->pitchBendSemis = std::clamp(event.pitchBendSemis, -24.0f, 24.0f);
+        break;
+    default:
+        break;
     }
 }
 
@@ -226,7 +226,7 @@ void processPrimitiveSynth(const StereoIo &io, uint32_t frames, const float *par
 
     for (auto &v : state->voices) {
         if (v.active && v.needsTrigger) {
-            triggerVoice(v, v.note, v.velocity, v.age, state->rngState);
+            triggerVoice(v, v.pitchHz, v.velocity, v.age, state->rngState);
         }
     }
 
@@ -261,8 +261,7 @@ void processPrimitiveSynth(const StereoIo &io, uint32_t frames, const float *par
                 }
             }
 
-            const float edoVal = static_cast<float>((v.edo >= 1U && v.edo <= 999U) ? v.edo : 12U);
-            const float baseFreq = 440.0f * std::pow(2.0f, (static_cast<float>(v.note) - 69.0f) / edoVal) * bendRatio;
+            const float baseFreq = v.pitchHz * bendRatio;
             const float dt = std::min(baseFreq / sr, 0.45f);
 
             float oscL = 0.0f;

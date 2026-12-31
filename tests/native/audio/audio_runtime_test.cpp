@@ -353,8 +353,35 @@ static void testPlaybackResamplingContinuity() {
     puts("Playback interpolation matches a continuous fractional-position oracle across blocks and ratio changes");
 }
 
-AudioContext::AudioContext(Audiox *context) : app(context) {}
+AudioContext::AudioContext(Audiox *context) : app(context) {
+    tuningConfig = audiox::tuning::defaultTuningConfig();
+    audiox::tuning::buildTuningTable(tuningConfig, tuningTable);
+}
 AudioContext::~AudioContext() {}
+void AudioContext::setTuningConfig(const audiox::tuning::TuningConfig &cfg) {
+    audiox::tuning::TuningConfig normalized = cfg;
+    audiox::tuning::normalizeTuningConfig(normalized);
+    audiox::tuning::TuningTable table{};
+    audiox::tuning::buildTuningTable(normalized, table);
+    {
+        std::lock_guard<std::mutex> lock(tuningMutex);
+        tuningConfig = normalized;
+        tuningTable = table;
+    }
+    tuningSeq.fetch_add(1U, std::memory_order_release);
+}
+audiox::tuning::TuningConfig AudioContext::getTuningConfig() const {
+    std::lock_guard<std::mutex> lock(tuningMutex);
+    return tuningConfig;
+}
+audiox::tuning::TuningTable AudioContext::getTuningTable() const {
+    std::lock_guard<std::mutex> lock(tuningMutex);
+    return tuningTable;
+}
+float AudioContext::notePitchRatio(uint8_t note, uint8_t rootNote) const {
+    std::lock_guard<std::mutex> lock(tuningMutex);
+    return tuningTable.pitchRatio(note, rootNote);
+}
 int AudioContext::getEffectParams(const char *id, audiox::effects::SlotParams *out) const {
     auto it = effectStates.find(id);
     if (it == effectStates.end()) return RET_ERR;
@@ -2038,11 +2065,45 @@ int main(int argc, char **argv) {
         assert(harpState != nullptr);
         bool sawHarp19EdoVoice = false;
         for (const auto &v : harpState->voices) {
-            if (v.active && v.note == 88U && v.edo == 19U) {
+            if (v.active && audiox::tuning::pitchMatches(v.pitchHz, audiox::tuning::edoFreqHz(19, 88))) {
                 sawHarp19EdoVoice = true;
             }
         }
         assert(sawHarp19EdoVoice);
+
+        // Verify global tuning change propagates to harp via pitch input and mid-note tuning change still releases cleanly.
+        context->pendingSfxStopAll.fetch_add(1U, std::memory_order_release);
+        processGraphBlock(context.get(), swRuntime.get(), swCapture.get());
+        auto jiCfg = audiox::tuning::defaultTuningConfig();
+        jiCfg.mode = audiox::tuning::TUNING_JUST;
+        jiCfg.justPreset = audiox::tuning::JI_5_LIMIT;
+        jiCfg.rootNote = 69;
+        jiCfg.referenceHz = 440.0f;
+        context->setTuningConfig(jiCfg);
+        auto &wLive = context->midiQueue[context->midiQueueWrite.load(std::memory_order_relaxed) % AudioContext::kMidiQueueCap];
+        wLive = {0x90U, 73U, 110U, 0U, {}, 0U};
+        std::strncpy(wLive.targetId, harpId, sizeof(wLive.targetId) - 1);
+        context->midiQueueWrite.fetch_add(1U, std::memory_order_release);
+        processGraphBlock(context.get(), swRuntime.get(), swCapture.get());
+        bool sawJiThird = false;
+        for (const auto &v : harpState->voices) {
+            if (v.active && !v.released && audiox::tuning::pitchMatches(v.pitchHz, 550.0f)) {
+                sawJiThird = true;
+            }
+        }
+        assert(sawJiThird);
+        // Switch tuning while key 73 is held, then release key 73 — voice must still release!
+        context->setTuningConfig(audiox::tuning::defaultTuningConfig());
+        auto &wOff = context->midiQueue[context->midiQueueWrite.load(std::memory_order_relaxed) % AudioContext::kMidiQueueCap];
+        wOff = {0x80U, 73U, 0U, 0U, {}, 0U};
+        std::strncpy(wOff.targetId, harpId, sizeof(wOff.targetId) - 1);
+        context->midiQueueWrite.fetch_add(1U, std::memory_order_release);
+        processGraphBlock(context.get(), swRuntime.get(), swCapture.get());
+        for (const auto &v : harpState->voices) {
+            if (audiox::tuning::pitchMatches(v.pitchHz, 550.0f)) {
+                assert(v.released);
+            }
+        }
 
         context->pendingSfxStopAll.fetch_add(1U, std::memory_order_release);
         processGraphBlock(context.get(), swRuntime.get(), swCapture.get());

@@ -384,6 +384,7 @@ async function initializeGraphFromConfig() {
   await loadMidiDevices();
   await loadSustainState();
   await loadSamplerConfig();
+  await loadTuningConfig();
   await loadRoutingThings();
   await loadPluginCatalog();
   if (effectsManager) {
@@ -876,3 +877,4 @@ loadBootFailure();
 loadLightConfig();
 loadLightDim();
 loadSamplerConfig();
+loadTuningConfig();

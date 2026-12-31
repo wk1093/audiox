@@ -1428,8 +1428,8 @@ void MidiContext::consumeInput(MidiInput &input, const uint8_t *buf, size_t n, u
             if (isNoteOn && !activeInstrumentId[0] && samplerSelectedValid && app->audio) {
                 char path[256];
                 if (buildAbsoluteSfxPath(samplerSelectedSfx, path, sizeof(path)) != RET_OK ||
-                    app->audio->triggerSfxPitch(path, audiox::processing::semitoneToPitchRatio(
-                        int(d0) - int(cachedMidiMap.samplerRootNote))) != RET_OK) {
+                    app->audio->triggerSfxPitch(
+                        path, app->audio->notePitchRatio(d0, cachedMidiMap.samplerRootNote)) != RET_OK) {
                     printf("[MIDI] [WARN] keyboard sample trigger failed: %s note=%u\n", input.path, d0);
                 }
             }
@@ -1573,8 +1573,7 @@ void MidiContext::consumeInput(MidiInput &input, const uint8_t *buf, size_t n, u
             if (samplerSelectedValid) {
                 char samplerSfxPath[256];
                 if (buildAbsoluteSfxPath(samplerSelectedSfx, samplerSfxPath, sizeof(samplerSfxPath)) == RET_OK) {
-                    int semitones = (int)d0 - (int)samplerRootNote;
-                    float pitchRatio = audiox::processing::semitoneToPitchRatio(semitones);
+                    float pitchRatio = app->audio->notePitchRatio(d0, samplerRootNote);
                     int samplerRc = app->audio->triggerSfxPitch(samplerSfxPath, pitchRatio);
                     if (samplerRc == RET_OK) {
                         printf("[MIDI] NOTE ON ch=%u n=%u v=%u -> sampler %s ratio=%.3f\n",

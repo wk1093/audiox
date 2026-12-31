@@ -3862,6 +3862,10 @@ static void testSoundboardConfiguration() {
             assert(socketpair(AF_UNIX, SOCK_STREAM, 0, socks) == 0);
             if (strcmp(method, "PUT") == 0 && strncmp(path, "/api/rootfs/", 12) == 0) {
                 assert(handleApiPutRootfs(&sbHttp, socks[0], path, static_cast<const char *>(body), len) == 0);
+            } else if (strcmp(path, HTTP_MIDI_TUNING_PATH) == 0) {
+                assert(handleMidiTuning(&sbHttp, socks[0], method, static_cast<const char *>(body), len) == 0);
+            } else if (strcmp(path, HTTP_MIDI_TUNING_SCALA_PATH) == 0) {
+                assert(handleMidiTuningScala(&sbHttp, socks[0], method, static_cast<const char *>(body), len) == 0);
             } else if (strcmp(method, "DELETE") == 0) {
                 assert(handleApiDeleteRootfs(&sbHttp, socks[0], path) == 0);
             } else if (strcmp(path, HTTP_SOUNDBOARD_SYNTHS_PATH) == 0) {
@@ -3996,6 +4000,46 @@ static void testSoundboardConfiguration() {
         const MidiMapData afterDel = sbConfig.readMidiMapFile();
         assert(afterDel.soundSynthCount == 0);
         assert(afterDel.soundEdoCount == 0);
+
+        // Global tuning HTTP API: defaults, EDO, Just Intonation, Scala import/clear, validation, persistence.
+        const std::string tuningDefault = sendReq("GET", "/api/midi/tuning");
+        assert(tuningDefault.find("\"mode\":\"edo\"") != std::string::npos);
+        assert(tuningDefault.find("\"edo\":12") != std::string::npos);
+        assert(tuningDefault.find("\"root_note\":69") != std::string::npos);
+
+        const std::string badMode = "mode=unknown";
+        assert(sendReq("POST", "/api/midi/tuning", badMode.data(), badMode.size()).find("400 Bad Request") != std::string::npos);
+        const std::string badScalaMode = "mode=scala";
+        assert(sendReq("POST", "/api/midi/tuning", badScalaMode.data(), badScalaMode.size()).find("400 Bad Request") != std::string::npos);
+
+        const std::string setJi = "mode=just&just_preset=5-limit&root_note=60&reference_hz=261.6256";
+        assert(sendReq("POST", "/api/midi/tuning", setJi.data(), setJi.size()).find("200 OK") != std::string::npos);
+        const MidiMapData jiSaved = sbConfig.readMidiMapFile();
+        assert(jiSaved.tuning.mode == audiox::tuning::TUNING_JUST);
+        assert(jiSaved.tuning.justPreset == audiox::tuning::JI_5_LIMIT);
+        assert(jiSaved.tuning.rootNote == 60U);
+        assert(std::fabs(jiSaved.tuning.referenceHz - 261.6256f) < 0.01f);
+        assert(std::fabs(sbAudio.getTuningTable().freqHz(64) - (261.6256f * 5.0f / 4.0f)) < 0.05f);
+
+        const std::string badScl = "Broken\n2\n1/0\n2/1\n";
+        assert(sendReq("POST", "/api/midi/tuning/scala", badScl.data(), badScl.size()).find("400 Bad Request") != std::string::npos);
+        const std::string goodScl =
+            "! test.scl\n"
+            "Custom 3-note\n"
+            "3\n"
+            "400.0\n"
+            "3/2\n"
+            "2/1\n";
+        assert(sendReq("POST", "/api/midi/tuning/scala", goodScl.data(), goodScl.size()).find("200 OK") != std::string::npos);
+        const MidiMapData sclSaved = sbConfig.readMidiMapFile();
+        assert(sclSaved.tuning.mode == audiox::tuning::TUNING_SCALA);
+        assert(sclSaved.tuning.scalaDegreeCount == 3U);
+        assert(std::fabs(sbAudio.getTuningTable().freqHz(62) - (261.6256f * 1.5f)) < 0.05f);
+
+        assert(sendReq("DELETE", "/api/midi/tuning/scala").find("200 OK") != std::string::npos);
+        const MidiMapData sclCleared = sbConfig.readMidiMapFile();
+        assert(sclCleared.tuning.mode == audiox::tuning::TUNING_EDO);
+        assert(sclCleared.tuning.scalaDegreeCount == 0U);
     }
 
     {

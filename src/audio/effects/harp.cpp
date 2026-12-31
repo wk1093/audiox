@@ -23,7 +23,7 @@ float randBipolar(uint32_t &state) {
     return static_cast<float>(static_cast<int32_t>(nextRand(state))) * (1.0f / 2147483648.0f);
 }
 
-void exciteHarpVoice(HarpVoice &v, uint32_t &rng, float brightness, float stereoWidth) {
+void exciteHarpVoice(HarpVoice &v, uint32_t &rng, float brightness, float stereoWidth, float pitchBendSemis) {
     // Keep released/sustained: a note-off may arrive in the same block as its note-on.
     v.needsExcite = false;
     v.prevSample = 0.0f;
@@ -34,11 +34,13 @@ void exciteHarpVoice(HarpVoice &v, uint32_t &rng, float brightness, float stereo
     v.envPeak = 1.0f;
     v.silentRun = 0;
 
-    const float edoVal = static_cast<float>((v.edo >= 1U && v.edo <= 999U) ? v.edo : 12U);
-    float note = 69.0f + (static_cast<float>(v.note) - 69.0f) * (12.0f / edoVal);
+    float freq = tuning::clampPitchHz(v.pitchHz) * std::pow(2.0f, pitchBendSemis / 12.0f);
+    float note = tuning::freqToMidi(freq);
     const float panNote = note;
-    while (note < 21.0f) note += 12.0f;
-    const float freq = 440.0f * std::pow(2.0f, (note - 69.0f) / 12.0f);
+    while (note < 21.0f) {
+        note += 12.0f;
+        freq *= 2.0f;
+    }
     // Account for ~0.5 sample phase delay of the loop averaging filter.
     float totalDelay = static_cast<float>(SAMPLE_RATE) / freq - 0.5f;
     totalDelay = std::clamp(totalDelay, 4.0f, static_cast<float>(v.line.size() - 2U));
@@ -97,15 +99,9 @@ void resetHarp(HarpState *state) {
         v.line.fill(0.0f);
     }
     state->sustainPedal = false;
-    state->edo = 12U;
     state->pitchBendSemis = 0.0f;
     state->bodyZ1L = state->bodyZ2L = 0.0f;
     state->bodyZ1R = state->bodyZ2R = 0.0f;
-}
-
-void harpSetEdo(HarpState *state, uint16_t edo) {
-    if (!state) return;
-    state->edo = (edo >= 1U && edo <= 999U) ? edo : 12U;
 }
 
 bool harpHasPendingAudio(const HarpState &state, float threshold) {
@@ -116,10 +112,12 @@ bool harpHasPendingAudio(const HarpState &state, float threshold) {
     return false;
 }
 
-void harpMidiEvent(HarpState *state, uint8_t status, uint8_t data0, uint8_t data1) {
+void harpEvent(HarpState *state, const tuning::SynthEvent &event) {
     if (!state) return;
-    const uint8_t kind = status & 0xF0u;
-    if (kind == 0x90u && data1 > 0u) {
+    switch (event.kind) {
+    case tuning::SynthEventKind::NoteOn: {
+        if (event.velocity == 0u) break;
+        const float pitchHz = tuning::clampPitchHz(event.pitchHz);
         HarpVoice *chosen = nullptr;
         for (auto &v : state->voices) {
             if (!v.active) {
@@ -130,7 +128,7 @@ void harpMidiEvent(HarpState *state, uint8_t status, uint8_t data0, uint8_t data
         if (!chosen) {
             chosen = &state->voices[0];
             for (auto &v : state->voices) {
-                if (v.note == data0) {
+                if (tuning::pitchMatches(v.pitchHz, pitchHz)) {
                     chosen = &v;
                     break;
                 }
@@ -144,51 +142,56 @@ void harpMidiEvent(HarpState *state, uint8_t status, uint8_t data0, uint8_t data
         chosen->released = false;
         chosen->sustained = false;
         chosen->needsExcite = true;
-        chosen->note = data0 & 0x7Fu;
-        chosen->velocity = data1 & 0x7Fu;
-        chosen->edo = (state->edo >= 1U && state->edo <= 999U) ? state->edo : 12U;
+        chosen->pitchHz = pitchHz;
+        chosen->velocity = event.velocity & 0x7Fu;
         chosen->age = ++state->noteSeq;
         chosen->envPeak = 1.0f;
-        return;
+        break;
     }
-    if (kind == 0x80u || (kind == 0x90u && data1 == 0u)) {
-        const uint8_t note = data0 & 0x7Fu;
+    case tuning::SynthEventKind::NoteOff: {
+        const float pitchHz = tuning::clampPitchHz(event.pitchHz);
         for (auto &v : state->voices) {
-            if (v.active && v.note == note && !v.released) {
+            if (v.active && tuning::pitchMatches(v.pitchHz, pitchHz) && !v.released) {
                 if (state->sustainPedal) v.sustained = true;
                 else v.released = true;
             }
         }
-        return;
+        break;
     }
-    if (kind == 0xB0u) {
-        if (data0 == 64u) {
-            const bool down = data1 >= 64u;
-            state->sustainPedal = down;
-            if (!down) {
-                for (auto &v : state->voices) {
-                    if (v.active && v.sustained) {
-                        v.sustained = false;
-                        v.released = true;
-                    }
-                }
-            }
-        } else if (data0 == 120u || data0 == 123u) {
-            state->sustainPedal = false;
+    case tuning::SynthEventKind::Sustain: {
+        const bool down = event.value >= 64u;
+        state->sustainPedal = down;
+        if (!down) {
             for (auto &v : state->voices) {
-                if (v.active) {
+                if (v.active && v.sustained) {
                     v.sustained = false;
                     v.released = true;
-                    if (data0 == 120u) {
-                        v.active = false;
-                        v.needsExcite = false;
-                    }
                 }
             }
         }
-    } else if (kind == 0xE0u) {
-        const int bend = (static_cast<int>(data1) << 7) | static_cast<int>(data0);
-        state->pitchBendSemis = (static_cast<float>(bend - 8192) / 8192.0f) * 2.0f;
+        break;
+    }
+    case tuning::SynthEventKind::AllNotesOff:
+    case tuning::SynthEventKind::AllSoundOff: {
+        const bool immediate = event.kind == tuning::SynthEventKind::AllSoundOff;
+        state->sustainPedal = false;
+        for (auto &v : state->voices) {
+            if (v.active) {
+                v.sustained = false;
+                v.released = true;
+                if (immediate) {
+                    v.active = false;
+                    v.needsExcite = false;
+                }
+            }
+        }
+        break;
+    }
+    case tuning::SynthEventKind::PitchBend:
+        state->pitchBendSemis = std::clamp(event.pitchBendSemis, -24.0f, 24.0f);
+        break;
+    default:
+        break;
     }
 }
 
@@ -205,7 +208,7 @@ void processHarp(const StereoIo &io, uint32_t frames, const float *params, HarpS
 
     for (auto &v : state->voices) {
         if (v.active && v.needsExcite) {
-            exciteHarpVoice(v, state->rngState, brightness, stereoWidth);
+            exciteHarpVoice(v, state->rngState, brightness, stereoWidth, state->pitchBendSemis);
         }
     }
 

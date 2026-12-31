@@ -1,6 +1,7 @@
 #pragma once
 
 #include "audio/effects/stereo.hpp"
+#include "audio/tuning.hpp"
 #include "defs.hpp"
 
 #include <array>
@@ -13,9 +14,8 @@ struct HarpVoice {
     bool released{};
     bool sustained{};
     bool needsExcite{};
-    uint8_t note{};
+    float pitchHz{};
     uint8_t velocity{};
-    uint16_t edo{12};
     uint32_t age{};
     uint32_t delayLen{};
     uint32_t writePos{};
@@ -38,7 +38,6 @@ struct HarpState {
     uint32_t rngState{0x12345678u};
     uint32_t noteSeq{};
     bool sustainPedal{};
-    uint16_t edo{12};
     float pitchBendSemis{};
     float bodyZ1L{}, bodyZ2L{};
     float bodyZ1R{}, bodyZ2R{};
@@ -46,8 +45,7 @@ struct HarpState {
 
 void resetHarp(HarpState *state);
 bool harpHasPendingAudio(const HarpState &state, float threshold = 1.0e-12f);
-void harpSetEdo(HarpState *state, uint16_t edo);
-void harpMidiEvent(HarpState *state, uint8_t status, uint8_t data0, uint8_t data1);
+void harpEvent(HarpState *state, const tuning::SynthEvent &event);
 
 // params: [0]=gain [0,4]=0.8, [1]=decay [0.90,0.999]=0.994,
 //         [2]=brightness [0,1]=0.65, [3]=damping [0,1]=0.15,

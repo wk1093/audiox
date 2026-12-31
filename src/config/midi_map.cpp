@@ -817,6 +817,7 @@ static int readMidiMapPath(const char *path, MidiMapData *out, bool scriptsOnly 
     bool explicitSamplerEnabled = false;
     data.samplerKeyboardChannel = 0;
     data.samplerRootNote = 60;
+    data.tuning = audiox::tuning::defaultTuningConfig();
     data.gridRows = 4;
     data.gridColumns = 4;
     // defaults: channel 0, all states off (vel=0)
@@ -1049,6 +1050,76 @@ static int readMidiMapPath(const char *path, MidiMapData *out, bool scriptsOnly 
             if (v >= 0 && v <= 127) {
                 data.samplerRootNote = (uint8_t)v;
             }
+        } else if (strcmp(key, "tuning_mode") == 0) {
+            if (audiox::tuning::isValidTuningModeString(value)) {
+                data.tuning.mode = audiox::tuning::tuningModeFromString(value);
+            }
+        } else if (strcmp(key, "tuning_edo") == 0) {
+            char *ep = nullptr;
+            long v = strtol(value, &ep, 10);
+            if (ep && ep != value && *ep == '\0' &&
+                v >= (long)audiox::tuning::kEdoMin && v <= (long)audiox::tuning::kEdoMax) {
+                data.tuning.edo = (uint16_t)v;
+            }
+        } else if (strcmp(key, "tuning_just_preset") == 0) {
+            uint8_t preset = audiox::tuning::JI_5_LIMIT;
+            if (audiox::tuning::parseJustPresetString(value, preset)) {
+                data.tuning.justPreset = preset;
+            }
+        } else if (strcmp(key, "tuning_root_note") == 0) {
+            char *ep = nullptr;
+            long v = strtol(value, &ep, 10);
+            if (ep && ep != value && *ep == '\0' && v >= 0 && v <= 127) {
+                data.tuning.rootNote = (uint8_t)v;
+            }
+        } else if (strcmp(key, "tuning_reference_hz") == 0) {
+            char *ep = nullptr;
+            float v = strtof(value, &ep);
+            if (ep && ep != value && *ep == '\0' && std::isfinite(v) &&
+                v >= audiox::tuning::kReferenceHzMin && v <= audiox::tuning::kReferenceHzMax) {
+                data.tuning.referenceHz = v;
+            }
+        } else if (strcmp(key, "tuning_scala_name") == 0) {
+            char name[audiox::tuning::kScalaNameMax]{};
+            if (scriptHexDecode(value, name, sizeof(name))) {
+                audiox::tuning::sanitizeTuningText(name, data.tuning.scalaName, sizeof(data.tuning.scalaName));
+            }
+        } else if (strcmp(key, "tuning_scala_desc") == 0) {
+            char desc[audiox::tuning::kScalaDescMax]{};
+            if (scriptHexDecode(value, desc, sizeof(desc))) {
+                audiox::tuning::sanitizeTuningText(desc, data.tuning.scalaDescription, sizeof(data.tuning.scalaDescription));
+            }
+        } else if (strcmp(key, "tuning_scala_cents") == 0) {
+            uint8_t count = 0;
+            bool ok = value[0] != '\0';
+            char *cursor = value;
+            while (ok && *cursor) {
+                if (count >= audiox::tuning::kMaxScalaDegrees) {
+                    ok = false;
+                    break;
+                }
+                char *ep = nullptr;
+                float c = strtof(cursor, &ep);
+                if (!ep || ep == cursor || !std::isfinite(c) || std::fabs(c) > 120000.0f) {
+                    ok = false;
+                    break;
+                }
+                data.tuning.scalaCents[count++] = c;
+                if (*ep == ',') {
+                    cursor = ep + 1;
+                    if (*cursor == '\0') ok = false;
+                } else if (*ep == '\0') {
+                    cursor = ep;
+                } else {
+                    ok = false;
+                }
+            }
+            if (ok && count > 0 && data.tuning.scalaCents[count - 1] > 0.0f) {
+                data.tuning.scalaDegreeCount = count;
+            } else {
+                data.tuning.scalaDegreeCount = 0;
+                std::fill_n(data.tuning.scalaCents, audiox::tuning::kMaxScalaDegrees, 0.0f);
+            }
         } else if (strcmp(key, "cc_volume") == 0) {
             (void)parseCcVolumeLine(value, data.ccVolumeMappings, &data.ccVolumeMappingCount);
         } else if (strcmp(key, "fx_state") == 0) {
@@ -1138,6 +1209,7 @@ static int readMidiMapPath(const char *path, MidiMapData *out, bool scriptsOnly 
     }
     if (data.soundboardLayout == SOUNDBOARD_LAYOUT_GRID || data.gridCellCount > 0)
         data.gridInitialized = 1;
+    audiox::tuning::normalizeTuningConfig(data.tuning);
     *out = data;
     return RET_OK;
 }
@@ -1380,6 +1452,27 @@ static int writeMidiMapPath(const char *path, MidiMapData *data, bool scriptsOnl
     fprintf(fd, "sampler_keyboard_enabled=%u\n", (unsigned)data->samplerKeyboardEnabled);
     fprintf(fd, "sampler_keyboard_channel=%u\n", (unsigned)data->samplerKeyboardChannel);
     fprintf(fd, "sampler_root_note=%u\n", (unsigned)data->samplerRootNote);
+    audiox::tuning::TuningConfig tuning = data->tuning;
+    audiox::tuning::normalizeTuningConfig(tuning);
+    fprintf(fd, "# global tuning config\n");
+    fprintf(fd, "tuning_mode=%s\n", audiox::tuning::tuningModeToString(tuning.mode));
+    fprintf(fd, "tuning_edo=%u\n", (unsigned)tuning.edo);
+    fprintf(fd, "tuning_just_preset=%s\n", audiox::tuning::justPresetToString(tuning.justPreset));
+    fprintf(fd, "tuning_root_note=%u\n", (unsigned)tuning.rootNote);
+    fprintf(fd, "tuning_reference_hz=%.4f\n", (double)tuning.referenceHz);
+    if (tuning.scalaDegreeCount > 0U) {
+        if (tuning.scalaName[0]) {
+            fprintf(fd, "tuning_scala_name=%s\n", scriptHexEncode(tuning.scalaName).c_str());
+        }
+        if (tuning.scalaDescription[0]) {
+            fprintf(fd, "tuning_scala_desc=%s\n", scriptHexEncode(tuning.scalaDescription).c_str());
+        }
+        fprintf(fd, "tuning_scala_cents=");
+        for (uint8_t i = 0; i < tuning.scalaDegreeCount; ++i) {
+            fprintf(fd, "%s%.6f", i ? "," : "", (double)tuning.scalaCents[i]);
+        }
+        fprintf(fd, "\n");
+    }
     for (const auto &mode : data->deviceModes) {
         fprintf(fd, "device_mode=%s,%s\n", scriptHexEncode(mode.id).c_str(),
                 mode.keyboard ? "keyboard" : "normal");

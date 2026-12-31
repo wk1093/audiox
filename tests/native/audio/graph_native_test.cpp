@@ -327,8 +327,13 @@ static void testDsp(NativeGraph &graph, Schedule &schedule) {
                     }
                 }
                 if (type == EFFECT_SOUNDFONT && (block == 1 || block == 100)) {
+                    audiox::tuning::SynthEvent ev{};
+                    ev.kind = block == 1 ? audiox::tuning::SynthEventKind::NoteOn
+                                         : audiox::tuning::SynthEventKind::NoteOff;
+                    ev.pitchHz = audiox::tuning::edoFreqHz(19, 72);
+                    ev.velocity = 100;
                     for (auto *state : {original->soundfont.get(), compiled->soundfont.get()})
-                        soundFontMidiEvent(state, params, 19, block == 1 ? 0x90 : 0x80, 72, 100);
+                        soundFontEvent(state, params, ev);
                 }
                 if (block == 80) {
                     ++schedule.generation;

@@ -717,3 +717,107 @@ test('leaving Scripts cancels MIDI learning; returning loads Scripts API', async
   f.context.setActiveTab('scripts');
   assert.equal(f.reads.length, 1);
 });
+
+test('MIDI tuning controls load, switch modes, save EDO/JI, and import/clear Scala scales', async () => {
+  const calls = [], notices = [], elements = new Map();
+  let serverTuning = {
+    mode: 'edo', edo: 12, just_preset: '5-limit', root_note: 69, reference_hz: 440,
+    scala_name: '', scala_description: '', scala_degree_count: 0,
+    just_presets: [
+      { id: '5-limit', label: '5-Limit (Ptolemaic)' },
+      { id: 'pythagorean', label: 'Pythagorean (3-Limit)' },
+    ],
+  };
+  const makeEl = (id = '') => ({
+    id, value: '', hidden: false, disabled: false, children: [], files: [],
+    append(...items) { this.children.push(...items); },
+    replaceChildren() { this.children = []; },
+    addEventListener(name, cb) { this[name] = cb; },
+  });
+  const get = (id) => {
+    if (!elements.has(id)) elements.set(id, makeEl(id));
+    return elements.get(id);
+  };
+  const context = apiContext({
+    TextEncoder,
+    document: { createElement: () => makeEl(), getElementById: get },
+    AudioxUI: { setUnsaved() {}, resolve() {} },
+    setStatus: (...args) => notices.push(args),
+    fetch: async (url, options = {}) => {
+      calls.push({ url, method: options.method || 'GET', body: options.body || '' });
+      if (url === '/api/midi/tuning' && (!options.method || options.method === 'GET')) {
+        return { ok: true, text: async () => JSON.stringify(serverTuning) };
+      }
+      if (url === '/api/midi/tuning' && options.method === 'POST') {
+        const params = new URLSearchParams(options.body);
+        serverTuning = {
+          ...serverTuning,
+          mode: params.get('mode'),
+          edo: Number(params.get('edo')),
+          just_preset: params.get('just_preset'),
+          root_note: Number(params.get('root_note')),
+          reference_hz: Number(params.get('reference_hz')),
+        };
+        return { ok: true, text: async () => JSON.stringify({ ok: true, ...serverTuning }) };
+      }
+      if (url === '/api/midi/tuning/scala' && options.method === 'POST') {
+        serverTuning = {
+          ...serverTuning,
+          mode: 'scala',
+          scala_name: 'mini.scl',
+          scala_description: 'Mini Scale',
+          scala_degree_count: 3,
+        };
+        return { ok: true, text: async () => JSON.stringify({ ok: true, ...serverTuning }) };
+      }
+      if (url === '/api/midi/tuning/scala' && options.method === 'DELETE') {
+        serverTuning = {
+          ...serverTuning,
+          mode: 'edo',
+          scala_name: '',
+          scala_description: '',
+          scala_degree_count: 0,
+        };
+        return { ok: true, text: async () => JSON.stringify({ ok: true, ...serverTuning }) };
+      }
+      return { ok: false, status: 404, text: async () => 'not found' };
+    },
+  });
+  vm.runInContext(source.slice(source.indexOf('function chordHexEncode('),
+    source.indexOf('function chordHexDecode(')), context);
+  const start = source.indexOf('let currentTuningState =');
+  const endMarker = "document.getElementById('btn-tuning-scala-clear')?.addEventListener('click', clearScalaScale);";
+  const end = source.indexOf(endMarker, start) + endMarker.length;
+  vm.runInContext(source.slice(start, end), context);
+
+  await context.loadTuningConfig();
+  assert.equal(get('tuning_mode').value, 'edo');
+  assert.equal(get('tuning-edo-row').hidden, false);
+  assert.equal(get('tuning-just-row').hidden, true);
+  assert.equal(get('tuning-scala-row').hidden, true);
+  assert.match(get('tuning-status').textContent, /12-EDO/);
+
+  get('tuning_mode').value = 'just';
+  get('tuning_mode').change();
+  assert.equal(get('tuning-edo-row').hidden, true);
+  assert.equal(get('tuning-just-row').hidden, false);
+  get('tuning_just_preset').value = 'pythagorean';
+  get('tuning_root_note').value = '60';
+  get('tuning_reference_hz').value = '261.6';
+  await context.saveTuningConfig();
+  assert.equal(calls.at(-1).url, '/api/midi/tuning');
+  assert.match(calls.at(-1).body, /mode=just&edo=12&just_preset=pythagorean&root_note=60&reference_hz=261\.6/);
+  assert.match(get('tuning-status').textContent, /Pythagorean/);
+
+  get('tuning-scala-file').files = [{ name: 'mini.scl', text: async () => 'Mini Scale\n3\n400.0\n3/2\n2/1\n' }];
+  await context.importScalaFile();
+  assert.equal(calls.at(-1).url, '/api/midi/tuning/scala');
+  assert.match(get('tuning-scala-summary').textContent, /mini\.scl \(3 degrees\)/);
+  assert.equal(get('btn-tuning-scala-clear').disabled, false);
+
+  await context.clearScalaScale();
+  assert.equal(calls.at(-1).method, 'DELETE');
+  assert.equal(get('tuning_mode').value, 'edo');
+  assert.equal(get('btn-tuning-scala-clear').disabled, true);
+  assert.match(notices.at(-1)[0], /Scala scale cleared/);
+});

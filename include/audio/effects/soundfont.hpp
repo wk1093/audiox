@@ -1,6 +1,8 @@
 #pragma once
 
 #include "audio/effects/stereo.hpp"
+#include "audio/tuning.hpp"
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -19,10 +21,11 @@ struct SoundFontPreset {
     std::string name;
 };
 struct SoundFontState {
+    static constexpr size_t kMaxVoices = 64;
     tsf *synth{};
     int preset{-1};
-    uint16_t edo{12};
     uint32_t presetCount{};
+    std::array<float, kMaxVoices> voicePitchHz{};
     std::shared_ptr<SoundFontBank> bank;
     ~SoundFontState();
 };
@@ -34,8 +37,7 @@ bool soundFontPresets(const char *name, std::vector<SoundFontPreset> &presets, s
 bool installSoundFont(int fd, const char *name, std::string &error);
 void resetSoundFont(SoundFontState *state);
 bool soundFontHasPendingAudio(const SoundFontState &state);
-void soundFontMidiEvent(SoundFontState *state, const float *params, uint16_t edo,
-                       uint8_t status, uint8_t data0, uint8_t data1);
+void soundFontEvent(SoundFontState *state, const float *params, const tuning::SynthEvent &event);
 void processSoundFont(const StereoIo &io, uint32_t frames, const float *params, SoundFontState *state);
 
 } // namespace audiox::effects

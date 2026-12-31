@@ -47,14 +47,46 @@ void selectPreset(SoundFontState *state, const float *params) {
 
 void tuneVoices(SoundFontState *state) {
     auto *synth = state->synth;
+    const int limit = std::min(synth->voiceNum, static_cast<int>(SoundFontState::kMaxVoices));
     for (int i = 0; i < synth->voiceNum; ++i) {
         auto &voice = synth->voices[i];
         if (voice.playingPreset < 0) continue;
         const auto &channel = synth->channels->channels[voice.playingChannel];
         const float bend = channel.pitchWheel == 8192 ? 0 :
             (channel.pitchWheel / 16383.0f * 2 - 1) * channel.pitchRange;
-        const float edoShift = (voice.playingKey - 69) * (12.0f / state->edo - 1);
-        tsf_voice_calcpitchratio(&voice, channel.tuning + bend + edoShift, synth->outSampleRate);
+        const float pitchShift = (i < limit && state->voicePitchHz[static_cast<size_t>(i)] > 0.0f)
+            ? (tuning::freqToMidi(state->voicePitchHz[static_cast<size_t>(i)]) -
+               static_cast<float>(voice.playingKey))
+            : 0.0f;
+        tsf_voice_calcpitchratio(&voice, channel.tuning + bend + pitchShift, synth->outSampleRate);
+    }
+}
+
+void noteOffByPitch(SoundFontState *state, int channel, float pitchHz) {
+    auto *synth = state->synth;
+    const int limit = std::min(synth->voiceNum, static_cast<int>(SoundFontState::kMaxVoices));
+    int matchFirst = -1;
+    unsigned int minPlayIndex = 0;
+    for (int i = 0; i < limit; ++i) {
+        auto &v = synth->voices[i];
+        if (v.playingPreset == -1 || v.playingChannel != channel ||
+            v.ampenv.segment >= TSF_SEGMENT_RELEASE || v.heldSustain) continue;
+        if (!tuning::pitchMatches(state->voicePitchHz[static_cast<size_t>(i)], pitchHz)) continue;
+        if (matchFirst < 0 || v.playIndex < minPlayIndex) {
+            matchFirst = i;
+            minPlayIndex = v.playIndex;
+        }
+    }
+    if (matchFirst < 0) return;
+    const unsigned sustain = synth->channels->channels[channel].sustain;
+    for (int i = matchFirst; i < limit; ++i) {
+        auto &v = synth->voices[i];
+        if (v.playingPreset == -1 || v.playingChannel != channel ||
+            v.ampenv.segment >= TSF_SEGMENT_RELEASE || v.heldSustain) continue;
+        if (v.playIndex != minPlayIndex) continue;
+        if (!tuning::pitchMatches(state->voicePitchHz[static_cast<size_t>(i)], pitchHz)) continue;
+        if (sustain) v.heldSustain = 1;
+        else tsf_voice_end(synth, &v);
     }
 }
 }
@@ -69,31 +101,68 @@ void resetSoundFont(SoundFontState *state) {
         tsf_channel_set_pitchwheel(state->synth, channel, 8192);
     }
     state->preset = -1;
-    state->edo = 12;
+    state->voicePitchHz.fill(0.0f);
 }
 
 bool soundFontHasPendingAudio(const SoundFontState &state) {
     return state.synth && tsf_active_voice_count(state.synth) > 0;
 }
 
-void soundFontMidiEvent(SoundFontState *state, const float *params, uint16_t edo,
-                       uint8_t status, uint8_t data0, uint8_t data1) {
+void soundFontEvent(SoundFontState *state, const float *params, const tuning::SynthEvent &event) {
     if (!state || !state->synth) return;
     selectPreset(state, params);
-    state->edo = edo >= 1 && edo <= 999 ? edo : 12;
-    const int channel = status & 15;
-    data0 &= 127;
-    data1 &= 127;
-    switch (status & 0xF0) {
-    case 0x80: tsf_channel_note_off(state->synth, channel, data0); break;
-    case 0x90:
-        if (data1) tsf_channel_note_on(state->synth, channel, data0, data1 / 127.0f);
-        else tsf_channel_note_off(state->synth, channel, data0);
+    const int channel = event.channel & 15;
+    switch (event.kind) {
+    case tuning::SynthEventKind::NoteOn: {
+        if (!event.velocity) break;
+        const float pitchHz = tuning::clampPitchHz(event.pitchHz);
+        const int key = std::clamp(static_cast<int>(std::lround(tuning::freqToMidi(pitchHz))), 0, 127);
+        const int prevLimit = std::min(state->synth->voiceNum, static_cast<int>(SoundFontState::kMaxVoices));
+        unsigned int prevPlayIndex[SoundFontState::kMaxVoices]{};
+        bool prevActive[SoundFontState::kMaxVoices]{};
+        for (int i = 0; i < prevLimit; ++i) {
+            prevActive[i] = state->synth->voices[i].playingPreset >= 0;
+            prevPlayIndex[i] = state->synth->voices[i].playIndex;
+        }
+        tsf_channel_note_on(state->synth, channel, key, (event.velocity & 127) / 127.0f);
+        const int newLimit = std::min(state->synth->voiceNum, static_cast<int>(SoundFontState::kMaxVoices));
+        for (int i = 0; i < newLimit; ++i) {
+            auto &v = state->synth->voices[i];
+            if (v.playingPreset >= 0 && v.playingChannel == channel && v.playingKey == key &&
+                (!prevActive[i] || v.playIndex != prevPlayIndex[i] || v.sourceSamplePosition == 0.0)) {
+                state->voicePitchHz[static_cast<size_t>(i)] = pitchHz;
+            }
+        }
         break;
-    case 0xB0: tsf_channel_midi_control(state->synth, channel, data0, data1); break;
-    case 0xC0: tsf_channel_set_presetnumber(state->synth, channel, data0, channel == 9); break;
-    case 0xE0: tsf_channel_set_pitchwheel(state->synth, channel, data0 | (data1 << 7)); break;
-    default: break;
+    }
+    case tuning::SynthEventKind::NoteOff:
+        noteOffByPitch(state, channel, tuning::clampPitchHz(event.pitchHz));
+        break;
+    case tuning::SynthEventKind::Sustain:
+        tsf_channel_midi_control(state->synth, channel, 64, event.value >= 64 ? 127 : 0);
+        break;
+    case tuning::SynthEventKind::AllNotesOff:
+        tsf_channel_midi_control(state->synth, channel, 123, 0);
+        break;
+    case tuning::SynthEventKind::AllSoundOff:
+        tsf_channel_midi_control(state->synth, channel, 120, 0);
+        state->voicePitchHz.fill(0.0f);
+        break;
+    case tuning::SynthEventKind::PitchBend: {
+        const float semis = std::clamp(event.pitchBendSemis, -2.0f, 2.0f);
+        const int wheel = std::clamp(static_cast<int>(std::lround(8192.0f + (semis / 2.0f) * 8192.0f)),
+                                     0, 16383);
+        tsf_channel_set_pitchwheel(state->synth, channel, wheel);
+        break;
+    }
+    case tuning::SynthEventKind::ControlChange:
+        tsf_channel_midi_control(state->synth, channel, event.control & 127, event.value & 127);
+        break;
+    case tuning::SynthEventKind::ProgramChange:
+        tsf_channel_set_presetnumber(state->synth, channel, event.control & 127, channel == 9);
+        break;
+    default:
+        break;
     }
     tuneVoices(state);
 }

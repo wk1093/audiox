@@ -11,7 +11,7 @@ static_assert(std::atomic<uint32_t>::is_always_lock_free);
 static_assert(std::atomic<bool>::is_always_lock_free);
 
 constexpr uint32_t kMagic = 0x41585731;
-constexpr uint32_t kVersion = 14;
+constexpr uint32_t kVersion = 15;
 
 template <typename T> struct Mailbox {
     static_assert(std::is_trivially_copyable_v<T>);
@@ -65,6 +65,8 @@ struct Control {
     uint32_t samplerFrames{}, samplerSampleRate{}, samplerSampleCount{};
     uint8_t samplerChannels{};
     uint8_t samplerRootNote{60};
+    audiox::tuning::TuningConfig tuning{};
+    uint32_t tuningSequence{1};
 };
 
 struct Telemetry {

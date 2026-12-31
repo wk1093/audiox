@@ -17,6 +17,7 @@
 #include "audio/effects/slot.hpp"
 #include "audio/effects/soundfont.hpp"
 #include "audio/midi_clip.hpp"
+#include "audio/tuning.hpp"
 #include "audio/plugin_host.hpp"
 #include "audio/gadget_volume.hpp"
 #include "audio/bluetooth_stream.hpp"
@@ -269,6 +270,10 @@ struct AudioContext {
     std::atomic<int16_t> samplerSlotIndex{-1};
     std::atomic<uint8_t> samplerRootNote{60};
     std::atomic<uint32_t> activeInstrumentSeq{1};
+    audiox::tuning::TuningConfig tuningConfig{};
+    audiox::tuning::TuningTable tuningTable{};
+    mutable std::mutex tuningMutex;
+    std::atomic<uint32_t> tuningSeq{1};
     struct ScriptSoundEvent {
         char sound[MIDI_SFX_PATH_MAX]{};
         bool started{false};
@@ -394,6 +399,10 @@ struct AudioContext {
     void syncSoundSynths(const MidiMapData &map);
     void setActiveInstrumentTarget(const char *effectId);
     void setSamplerSelection(const char *sfxBasename, uint8_t rootNote);
+    void setTuningConfig(const audiox::tuning::TuningConfig &cfg);
+    audiox::tuning::TuningConfig getTuningConfig() const;
+    audiox::tuning::TuningTable getTuningTable() const;
+    float notePitchRatio(uint8_t note, uint8_t rootNote) const;
     bool resolveMidiSoundTarget(const char *sfxPath,
                                 char *outEffectId,
                                 size_t outSz,

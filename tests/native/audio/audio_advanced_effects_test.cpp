@@ -284,8 +284,27 @@ void testHarp() {
         assert(std::fabs(outL[i]) < 1e-6f && std::fabs(outR[i]) < 1e-6f);
     }
 
-    // Note-On (A4 = 69) excites Karplus-Strong string and creates audible output.
-    harpMidiEvent(state.get(), 0x90, 69, 100);
+    // Note-On (A4 = 440 Hz) excites Karplus-Strong string and creates audible output.
+    const auto noteOn = [](float hz, uint8_t vel = 100) {
+        audiox::tuning::SynthEvent ev{};
+        ev.kind = audiox::tuning::SynthEventKind::NoteOn;
+        ev.pitchHz = hz;
+        ev.velocity = vel;
+        return ev;
+    };
+    const auto noteOff = [](float hz) {
+        audiox::tuning::SynthEvent ev{};
+        ev.kind = audiox::tuning::SynthEventKind::NoteOff;
+        ev.pitchHz = hz;
+        return ev;
+    };
+    const auto allNotesOff = []() {
+        audiox::tuning::SynthEvent ev{};
+        ev.kind = audiox::tuning::SynthEventKind::AllNotesOff;
+        return ev;
+    };
+
+    harpEvent(state.get(), noteOn(440.0f, 100));
     assert(harpHasPendingAudio(*state));
     processHarp({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()), params, state.get());
     float peak = 0.0f;
@@ -296,7 +315,7 @@ void testHarp() {
     assert(peak > 0.05f);
 
     // Note-Off + time decays tail to silence cleanly.
-    harpMidiEvent(state.get(), 0x80, 69, 0);
+    harpEvent(state.get(), noteOff(440.0f));
     const float fastDampParams[] = {0.8f, 0.92f, 0.5f, 0.8f, 0.5f, 0.25f};
     for (int block = 0; block < 120 && harpHasPendingAudio(*state); ++block) {
         processHarp({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()),
@@ -304,10 +323,10 @@ void testHarp() {
     }
     assert(!harpHasPendingAudio(*state));
 
-    // All-Notes-Off (CC 123) damps active voices rapidly.
-    harpMidiEvent(state.get(), 0x90, 60, 110);
+    // All-Notes-Off damps active voices rapidly.
+    harpEvent(state.get(), noteOn(audiox::tuning::midiToFreq12(60.0f), 110));
     processHarp({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()), params, state.get());
-    harpMidiEvent(state.get(), 0xB0, 123, 0);
+    harpEvent(state.get(), allNotesOff());
     for (int block = 0; block < 40 && harpHasPendingAudio(*state); ++block) {
         processHarp({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()),
                     fastDampParams, state.get());
@@ -315,8 +334,9 @@ void testHarp() {
     assert(!harpHasPendingAudio(*state));
 
     // Note-Off in the same block as its Note-On (fast "slap") still releases the string.
-    harpMidiEvent(state.get(), 0x90, 64, 120);
-    harpMidiEvent(state.get(), 0x80, 64, 0);
+    const float e4 = audiox::tuning::midiToFreq12(64.0f);
+    harpEvent(state.get(), noteOn(e4, 120));
+    harpEvent(state.get(), noteOff(e4));
     for (int block = 0; block < 120 && harpHasPendingAudio(*state); ++block) {
         processHarp({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()),
                     fastDampParams, state.get());
@@ -335,9 +355,30 @@ void testPiano() {
         assert(std::fabs(outL[i]) < 1e-6f && std::fabs(outR[i]) < 1e-6f);
     }
 
+    auto noteOn = [](float hz, uint8_t vel = 100) {
+        audiox::tuning::SynthEvent ev{};
+        ev.kind = audiox::tuning::SynthEventKind::NoteOn;
+        ev.pitchHz = hz;
+        ev.velocity = vel;
+        return ev;
+    };
+    auto noteOff = [](float hz) {
+        audiox::tuning::SynthEvent ev{};
+        ev.kind = audiox::tuning::SynthEventKind::NoteOff;
+        ev.pitchHz = hz;
+        return ev;
+    };
+    auto sustain = [](bool down) {
+        audiox::tuning::SynthEvent ev{};
+        ev.kind = audiox::tuning::SynthEventKind::Sustain;
+        ev.value = down ? 127 : 0;
+        return ev;
+    };
+    const float c4 = audiox::tuning::midiToFreq12(60.0f);
+
     // Sustain pedal holds note across Note-Off until pedal lifts.
-    pianoMidiEvent(state.get(), 0xB0, 64, 127);
-    pianoMidiEvent(state.get(), 0x90, 60, 100);
+    pianoEvent(state.get(), sustain(true));
+    pianoEvent(state.get(), noteOn(c4, 100));
     processPiano({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()), params, state.get());
     float peak = 0.0f;
     for (size_t i = 0; i < outL.size(); ++i) {
@@ -345,7 +386,7 @@ void testPiano() {
         peak = std::max({peak, std::fabs(outL[i]), std::fabs(outR[i])});
     }
     assert(peak > 0.05f);
-    pianoMidiEvent(state.get(), 0x80, 60, 0);
+    pianoEvent(state.get(), noteOff(c4));
     for (int block = 0; block < 10; ++block) {
         processPiano({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()), params,
                      state.get());
@@ -353,7 +394,7 @@ void testPiano() {
     assert(pianoHasPendingAudio(*state));
 
     // Releasing sustain pedal triggers voice release and eventual silence.
-    pianoMidiEvent(state.get(), 0xB0, 64, 0);
+    pianoEvent(state.get(), sustain(false));
     for (int block = 0; block < 60 && pianoHasPendingAudio(*state); ++block) {
         processPiano({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()), params,
                      state.get());
@@ -361,8 +402,10 @@ void testPiano() {
     assert(!pianoHasPendingAudio(*state));
 
     // Note-Off in the same block as its Note-On (fast chord "slap") still releases every key.
-    for (uint8_t n : {uint8_t(57), uint8_t(60), uint8_t(64)}) pianoMidiEvent(state.get(), 0x90, n, 110);
-    for (uint8_t n : {uint8_t(57), uint8_t(60), uint8_t(64)}) pianoMidiEvent(state.get(), 0x80, n, 0);
+    for (uint8_t n : {uint8_t(57), uint8_t(60), uint8_t(64)})
+        pianoEvent(state.get(), noteOn(audiox::tuning::midiToFreq12(n), 110));
+    for (uint8_t n : {uint8_t(57), uint8_t(60), uint8_t(64)})
+        pianoEvent(state.get(), noteOff(audiox::tuning::midiToFreq12(n)));
     for (int block = 0; block < 60 && pianoHasPendingAudio(*state); ++block) {
         processPiano({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()), params,
                      state.get());
@@ -373,7 +416,7 @@ void testPiano() {
     resetPiano(state.get());
     std::vector<float> ppOut(SAMPLE_RATE / 4, 0.0f), ppR(SAMPLE_RATE / 4, 0.0f);
     std::vector<float> zeroLong(SAMPLE_RATE / 4, 0.0f);
-    pianoMidiEvent(state.get(), 0x90, 69, 40); // A4 p (440 Hz)
+    pianoEvent(state.get(), noteOn(440.0f, 40)); // A4 p (440 Hz)
     processPiano({{zeroLong.data(), zeroLong.data()}, {ppOut.data(), ppR.data()}}, uint32_t(ppOut.size()), params,
                  state.get());
     const double ppF1 = amplitudeAt(ppOut, 1024, 440.0f);
@@ -382,7 +425,7 @@ void testPiano() {
 
     resetPiano(state.get());
     std::vector<float> ffOut(SAMPLE_RATE / 4, 0.0f), ffR(SAMPLE_RATE / 4, 0.0f);
-    pianoMidiEvent(state.get(), 0x90, 69, 120); // A4 ff (440 Hz)
+    pianoEvent(state.get(), noteOn(440.0f, 120)); // A4 ff (440 Hz)
     processPiano({{zeroLong.data(), zeroLong.data()}, {ffOut.data(), ffR.data()}}, uint32_t(ffOut.size()), params,
                  state.get());
     const double ffF1 = amplitudeAt(ffOut, 1024, 440.0f);
@@ -408,7 +451,7 @@ void testPiano() {
     // Rich chord sustains cleanly without clipping or instability.
     resetPiano(state.get());
     for (uint8_t n : {uint8_t(48), uint8_t(55), uint8_t(60), uint8_t(64), uint8_t(67)}) {
-        pianoMidiEvent(state.get(), 0x90, n, 105);
+        pianoEvent(state.get(), noteOn(audiox::tuning::midiToFreq12(n), 105));
     }
     processPiano({{zero.data(), zero.data()}, {outL.data(), outR.data()}}, uint32_t(zero.size()), params, state.get());
     float chordPeak = 0.0f;
@@ -424,7 +467,7 @@ void testPiano() {
         const float qParams[] = {0.7f, 0.6f, 1.5f, 220.0f, 0.25f, 0.35f, q, 1.0f};
         std::vector<float> qOutL(SAMPLE_RATE / 8, 0.0f), qOutR(SAMPLE_RATE / 8, 0.0f);
         std::vector<float> qZero(SAMPLE_RATE / 8, 0.0f);
-        pianoMidiEvent(state.get(), 0x90, 60, 100);
+        pianoEvent(state.get(), noteOn(c4, 100));
         processPiano({{qZero.data(), qZero.data()}, {qOutL.data(), qOutR.data()}}, uint32_t(qOutL.size()),
                      qParams, state.get());
         assert(amplitudeAt(qOutL, 512, 261.63f) > 0.01);
@@ -436,7 +479,7 @@ void testPiano() {
         const float vParams[] = {0.7f, 0.6f, 1.5f, 220.0f, 0.25f, 0.35f, 1.0f, velocityCurve};
         std::vector<float> vOutL(SAMPLE_RATE / 8, 0.0f), vOutR(SAMPLE_RATE / 8, 0.0f);
         std::vector<float> vZero(SAMPLE_RATE / 8, 0.0f);
-        pianoMidiEvent(state.get(), 0x90, 60, 20);
+        pianoEvent(state.get(), noteOn(c4, 20));
         processPiano({{vZero.data(), vZero.data()}, {vOutL.data(), vOutR.data()}}, uint32_t(vOutL.size()),
                      vParams, state.get());
         float peak = 0.0f;
@@ -461,10 +504,31 @@ void testPrimitiveSynth() {
     std::vector<float> outR(256, 0.0f);
     float params[9] = {0.8f, 2.0f, 0.5f, 4.0f, 120.0f, 0.6f, 40.0f, 9000.0f, 0.2f};
 
+    auto noteOn = [](float hz, uint8_t vel = 100) {
+        audiox::tuning::SynthEvent ev{};
+        ev.kind = audiox::tuning::SynthEventKind::NoteOn;
+        ev.pitchHz = hz;
+        ev.velocity = vel;
+        return ev;
+    };
+    auto noteOff = [](float hz) {
+        audiox::tuning::SynthEvent ev{};
+        ev.kind = audiox::tuning::SynthEventKind::NoteOff;
+        ev.pitchHz = hz;
+        return ev;
+    };
+    auto sustain = [](bool down) {
+        audiox::tuning::SynthEvent ev{};
+        ev.kind = audiox::tuning::SynthEventKind::Sustain;
+        ev.value = down ? 127 : 0;
+        return ev;
+    };
+    const float c4 = audiox::tuning::midiToFreq12(60.0f);
+
     for (int wave = PRIM_WAVE_SINE; wave <= PRIM_WAVE_PULSE; ++wave) {
         resetPrimitiveSynth(state.get());
         params[1] = static_cast<float>(wave);
-        primitiveSynthMidiEvent(state.get(), 0x90, 60, 110);
+        primitiveSynthEvent(state.get(), noteOn(c4, 110));
         assert(primitiveSynthHasPendingAudio(*state));
         float peakL = 0.0f, peakR = 0.0f, diffSum = 0.0f;
         for (int block = 0; block < 4; ++block) {
@@ -480,7 +544,7 @@ void testPrimitiveSynth() {
         assert(peakL > 0.05f && peakR > 0.05f);
         if (wave == PRIM_WAVE_SUPERSAW) assert(diffSum > 0.1f);
         // ADSR release tail finishes cleanly.
-        primitiveSynthMidiEvent(state.get(), 0x80, 60, 0);
+        primitiveSynthEvent(state.get(), noteOff(c4));
         for (int block = 0; block < 80 && primitiveSynthHasPendingAudio(*state); ++block) {
             processPrimitiveSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
                                   uint32_t(outL.size()), params, state.get());
@@ -489,9 +553,10 @@ void testPrimitiveSynth() {
     }
 
     // Note-Off in the same block as its Note-On still releases the voice.
+    const float g4 = audiox::tuning::midiToFreq12(67.0f);
     resetPrimitiveSynth(state.get());
-    primitiveSynthMidiEvent(state.get(), 0x90, 67, 110);
-    primitiveSynthMidiEvent(state.get(), 0x80, 67, 0);
+    primitiveSynthEvent(state.get(), noteOn(g4, 110));
+    primitiveSynthEvent(state.get(), noteOff(g4));
     for (int block = 0; block < 80 && primitiveSynthHasPendingAudio(*state); ++block) {
         processPrimitiveSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
                               uint32_t(outL.size()), params, state.get());
@@ -499,18 +564,19 @@ void testPrimitiveSynth() {
     assert(!primitiveSynthHasPendingAudio(*state));
 
     // Sustain pedal holds note until released.
+    const float e4 = audiox::tuning::midiToFreq12(64.0f);
     resetPrimitiveSynth(state.get());
-    primitiveSynthMidiEvent(state.get(), 0xB0, 64, 127);
-    primitiveSynthMidiEvent(state.get(), 0x90, 64, 100);
+    primitiveSynthEvent(state.get(), sustain(true));
+    primitiveSynthEvent(state.get(), noteOn(e4, 100));
     processPrimitiveSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
                           uint32_t(outL.size()), params, state.get());
-    primitiveSynthMidiEvent(state.get(), 0x80, 64, 0);
+    primitiveSynthEvent(state.get(), noteOff(e4));
     for (int block = 0; block < 20; ++block) {
         processPrimitiveSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
                               uint32_t(outL.size()), params, state.get());
     }
     assert(primitiveSynthHasPendingAudio(*state));
-    primitiveSynthMidiEvent(state.get(), 0xB0, 64, 0);
+    primitiveSynthEvent(state.get(), sustain(false));
     for (int block = 0; block < 80 && primitiveSynthHasPendingAudio(*state); ++block) {
         processPrimitiveSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
                               uint32_t(outL.size()), params, state.get());
@@ -528,7 +594,12 @@ void testFmSynth() {
     std::vector<float> outR(256, 0.0f);
     float params[9] = {0.8f, 2.0f, 3.0f, 0.2f, 200.0f, 4.0f, 240.0f, 0.4f, 40.0f};
 
-    fmSynthMidiEvent(state.get(), 0x90, 62, 115);
+    const float d4 = audiox::tuning::midiToFreq12(62.0f);
+    audiox::tuning::SynthEvent on{};
+    on.kind = audiox::tuning::SynthEventKind::NoteOn;
+    on.pitchHz = d4;
+    on.velocity = 115;
+    fmSynthEvent(state.get(), on);
     assert(fmSynthHasPendingAudio(*state));
     float peak = 0.0f;
     for (int block = 0; block < 6; ++block) {
@@ -541,7 +612,10 @@ void testFmSynth() {
     }
     assert(peak > 0.05f);
 
-    fmSynthMidiEvent(state.get(), 0x80, 62, 0);
+    audiox::tuning::SynthEvent off{};
+    off.kind = audiox::tuning::SynthEventKind::NoteOff;
+    off.pitchHz = d4;
+    fmSynthEvent(state.get(), off);
     for (int block = 0; block < 80 && fmSynthHasPendingAudio(*state); ++block) {
         processFmSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
                        uint32_t(outL.size()), params, state.get());
@@ -566,14 +640,35 @@ void testCustomEdo() {
     std::vector<float> zero(256, 0.0f);
     std::vector<float> outL(256, 0.0f);
     std::vector<float> outR(256, 0.0f);
+    auto noteOn = [](float hz, uint8_t vel = 110) {
+        audiox::tuning::SynthEvent ev{};
+        ev.kind = audiox::tuning::SynthEventKind::NoteOn;
+        ev.pitchHz = hz;
+        ev.velocity = vel;
+        return ev;
+    };
 
-    // 1. Primitive synth (sine wave, wide open filter): note 88 in 19-EDO = 69 + 19 = 880 Hz (octave above A4).
+    // Build EDO tuning tables and verify synths reproduce the exact pitch input.
+    audiox::tuning::TuningConfig cfg19 = audiox::tuning::defaultTuningConfig();
+    cfg19.mode = audiox::tuning::TUNING_EDO;
+    cfg19.edo = 19;
+    audiox::tuning::TuningTable tbl19{};
+    audiox::tuning::buildTuningTable(cfg19, tbl19);
+    assert(std::fabs(tbl19.freqHz(88) - 880.0f) < 0.05f);
+
+    audiox::tuning::TuningConfig cfg24 = audiox::tuning::defaultTuningConfig();
+    cfg24.mode = audiox::tuning::TUNING_EDO;
+    cfg24.edo = 24;
+    audiox::tuning::TuningTable tbl24{};
+    audiox::tuning::buildTuningTable(cfg24, tbl24);
+    assert(std::fabs(tbl24.freqHz(81) - 622.254f) < 0.05f);
+
+    // 1. Primitive synth (sine wave, wide open filter): pitch from 19-EDO note 88 = 880 Hz.
     {
         auto state = std::make_unique<PrimitiveSynthState>();
         resetPrimitiveSynth(state.get());
         float params[10] = {0.8f, 0.0f, 0.0f, 1.0f, 10.0f, 1.0f, 40.0f, 18000.0f, 0.0f, 0.0f};
-        primitiveSynthSetEdo(state.get(), 19);
-        primitiveSynthMidiEvent(state.get(), 0x90, 88, 110);
+        primitiveSynthEvent(state.get(), noteOn(tbl19.freqHz(88)));
         std::vector<float> steady;
         for (int block = 0; block < 16; ++block) {
             processPrimitiveSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
@@ -583,10 +678,9 @@ void testCustomEdo() {
         const float f880 = measurePosZeroCrossingFreq(steady);
         assert(std::fabs(f880 - 880.0f) < 12.0f);
 
-        // Reset + 24-EDO note 81 (69 + 12 = half octave = 440 * sqrt(2) ~ 622.25 Hz).
+        // 24-EDO note 81 (half octave = 440 * sqrt(2) ~ 622.25 Hz).
         resetPrimitiveSynth(state.get());
-        primitiveSynthSetEdo(state.get(), 24);
-        primitiveSynthMidiEvent(state.get(), 0x90, 81, 110);
+        primitiveSynthEvent(state.get(), noteOn(tbl24.freqHz(81)));
         steady.clear();
         for (int block = 0; block < 16; ++block) {
             processPrimitiveSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
@@ -597,42 +691,92 @@ void testCustomEdo() {
         assert(std::fabs(fQuarter - 622.25f) < 12.0f);
     }
 
-    // 2. FM synth (pure carrier sine): note 88 in 19-EDO = 880 Hz; note 50 (69 - 19) = 220 Hz.
+    // 2. FM synth (pure carrier sine): 19-EDO note 88 = 880 Hz; Just Intonation pure 5/4 third = 550 Hz.
     {
         auto state = std::make_unique<FmSynthState>();
         resetFmSynth(state.get());
         float params[9] = {0.8f, 1.0f, 0.0f, 0.0f, 100.0f, 1.0f, 10.0f, 1.0f, 40.0f};
-        fmSynthSetEdo(state.get(), 19);
-        fmSynthMidiEvent(state.get(), 0x90, 88, 110);
+        fmSynthEvent(state.get(), noteOn(tbl19.freqHz(88)));
         std::vector<float> steady;
         for (int block = 0; block < 16; ++block) {
             processFmSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
                            uint32_t(outL.size()), params, state.get());
             if (block >= 4) steady.insert(steady.end(), outL.begin(), outL.end());
         }
-        const float f880 = measurePosZeroCrossingFreq(steady);
-        assert(std::fabs(f880 - 880.0f) < 12.0f);
+        assert(std::fabs(measurePosZeroCrossingFreq(steady) - 880.0f) < 12.0f);
 
-        // Concurrent voice captured with default/12-EDO keeps 12-EDO pitch (out-of-range 0 defaults to 12).
+        audiox::tuning::TuningConfig cfgJi = audiox::tuning::defaultTuningConfig();
+        cfgJi.mode = audiox::tuning::TUNING_JUST;
+        cfgJi.justPreset = audiox::tuning::JI_5_LIMIT;
+        cfgJi.rootNote = 69;
+        cfgJi.referenceHz = 440.0f;
+        audiox::tuning::TuningTable tblJi{};
+        audiox::tuning::buildTuningTable(cfgJi, tblJi);
+        assert(std::fabs(tblJi.freqHz(73) - 550.0f) < 0.05f); // 5/4 pure major third above 440 Hz
+        assert(std::fabs(tblJi.freqHz(76) - 660.0f) < 0.05f); // 3/2 pure fifth above 440 Hz
+
         resetFmSynth(state.get());
-        fmSynthSetEdo(state.get(), 0);
-        fmSynthMidiEvent(state.get(), 0x90, 81, 110); // 12-EDO A5 = 880 Hz
+        fmSynthEvent(state.get(), noteOn(tblJi.freqHz(73)));
         steady.clear();
         for (int block = 0; block < 16; ++block) {
             processFmSynth({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
                            uint32_t(outL.size()), params, state.get());
             if (block >= 4) steady.insert(steady.end(), outL.begin(), outL.end());
         }
-        assert(std::fabs(measurePosZeroCrossingFreq(steady) - 880.0f) < 12.0f);
+        assert(std::fabs(measurePosZeroCrossingFreq(steady) - 550.0f) < 10.0f);
     }
 
-    // 3. Harp and Piano accept custom EDOs cleanly without NaN or silence.
+    // 3. Just Intonation presets and custom Scala (.scl) parser (ratios, cents, integer, non-octave tritave).
+    {
+        for (uint8_t p = 0; p < audiox::tuning::JI_PRESET_COUNT; ++p) {
+            audiox::tuning::TuningConfig cfg = audiox::tuning::defaultTuningConfig();
+            cfg.mode = audiox::tuning::TUNING_JUST;
+            cfg.justPreset = p;
+            audiox::tuning::TuningTable tbl{};
+            audiox::tuning::buildTuningTable(cfg, tbl);
+            assert(std::fabs(tbl.freqHz(69) - 440.0f) < 0.01f);
+            assert(std::fabs(tbl.freqHz(81) - 880.0f) < 0.05f);
+            for (int n = 1; n < 128; ++n) {
+                assert(tbl.noteHz[n] >= tbl.noteHz[n - 1]);
+                assert(std::isfinite(tbl.noteHz[n]));
+            }
+        }
+
+        // Bohlen-Pierce tritave scale (3/1 equave, mixed ratios/cents/integers + comments).
+        const char *scl =
+            "! bp_test.scl\n"
+            "!\n"
+            "Mini Tritave Test\n"
+            " 4\n"
+            "!\n"
+            " 300.0 cents step\n"
+            " 5/3\n"
+            " 7/3\n"
+            " 3\n";
+        audiox::tuning::TuningConfig scalaCfg = audiox::tuning::defaultTuningConfig();
+        char err[128]{};
+        assert(audiox::tuning::parseScalaScale(scl, std::strlen(scl), scalaCfg, err, sizeof(err)));
+        assert(scalaCfg.mode == audiox::tuning::TUNING_SCALA);
+        assert(scalaCfg.scalaDegreeCount == 4);
+        assert(std::strcmp(scalaCfg.scalaDescription, "Mini Tritave Test") == 0);
+        audiox::tuning::TuningTable scalaTbl{};
+        audiox::tuning::buildTuningTable(scalaCfg, scalaTbl);
+        assert(std::fabs(scalaTbl.freqHz(69) - 440.0f) < 0.05f);
+        assert(std::fabs(scalaTbl.freqHz(71) - (440.0f * 5.0f / 3.0f)) < 0.5f);
+        assert(std::fabs(scalaTbl.freqHz(73) - (440.0f * 3.0f)) < 0.5f); // Tritave = 1320 Hz!
+        assert(std::fabs(scalaTbl.freqHz(65) - (440.0f / 3.0f)) < 0.5f); // Negative wrap!
+
+        // Invalid Scala files are rejected cleanly.
+        const char *badScl = "Bad\n2\n1/0\n2/1\n";
+        assert(!audiox::tuning::parseScalaScale(badScl, std::strlen(badScl), scalaCfg, err, sizeof(err)));
+    }
+
+    // 4. Harp and Piano accept arbitrary pitches cleanly without NaN or silence.
     {
         auto harp = std::make_unique<HarpState>();
         resetHarp(harp.get());
         float harpParams[6] = {0.8f, 0.994f, 0.65f, 0.15f, 0.5f, 0.25f};
-        harpSetEdo(harp.get(), 31);
-        harpMidiEvent(harp.get(), 0x90, 69, 100);
+        harpEvent(harp.get(), noteOn(440.0f, 100));
         float harpPeak = 0.0f;
         for (int block = 0; block < 4; ++block) {
             processHarp({{zero.data(), zero.data()}, {outL.data(), outR.data()}},
@@ -647,8 +791,7 @@ void testCustomEdo() {
         auto piano = std::make_unique<PianoState>();
         resetPiano(piano.get());
         float pianoParams[8] = {0.8f, 0.6f, 1.5f, 220.0f, 0.25f, 0.35f, 2.0f, 1.0f};
-        pianoSetEdo(piano.get(), 19);
-        pianoMidiEvent(piano.get(), 0x90, 69, 100);
+        pianoEvent(piano.get(), noteOn(440.0f, 100));
         float pianoPeak = 0.0f;
         for (int block = 0; block < 6; ++block) {
             processPiano({{zero.data(), zero.data()}, {outL.data(), outR.data()}},

@@ -105,6 +105,8 @@
 #define HTTP_MIDI_LIGHT_REFRESH_PATH HTTP_API_PREFIX "midi/light_refresh"
 #define HTTP_MIDI_LIGHT_DIM_PATH HTTP_API_PREFIX "midi/light_dim"
 #define HTTP_MIDI_SAMPLER_CONFIG_PATH HTTP_API_PREFIX "midi/sampler_config"
+#define HTTP_MIDI_TUNING_PATH HTTP_API_PREFIX "midi/tuning"
+#define HTTP_MIDI_TUNING_SCALA_PATH HTTP_API_PREFIX "midi/tuning/scala"
 #define HTTP_MIDI_SAMPLER_MODE_PATH HTTP_API_PREFIX "midi/sampler_mode"
 #define HTTP_MIDI_PASSTHROUGH_ONLY_PATH HTTP_API_PREFIX "midi/passthrough_only"
 #define HTTP_MIDI_SUSTAIN_PATH HTTP_API_PREFIX "midi/sustain"
@@ -2737,6 +2739,257 @@ static int handleMidiSamplerConfig(HttpServer *server,
 		n = 0;
 	}
 	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out, (size_t)n);
+}
+
+static std::string buildMidiTuningJson(const audiox::tuning::TuningConfig &raw, bool includeOk) {
+	audiox::tuning::TuningConfig cfg = raw;
+	audiox::tuning::normalizeTuningConfig(cfg);
+	char refBuf[32];
+	snprintf(refBuf, sizeof(refBuf), "%.4f", (double)cfg.referenceHz);
+	std::string out = includeOk ? "{\"ok\":true," : "{";
+	out += "\"mode\":\"";
+	out += audiox::tuning::tuningModeToString(cfg.mode);
+	out += "\",\"edo\":";
+	out += std::to_string(cfg.edo);
+	out += ",\"just_preset\":\"";
+	out += audiox::tuning::justPresetToString(cfg.justPreset);
+	out += "\",\"root_note\":";
+	out += std::to_string(cfg.rootNote);
+	out += ",\"reference_hz\":";
+	out += refBuf;
+	out += ",\"scala_name\":\"";
+	out += audiox::json::escape(cfg.scalaName);
+	out += "\",\"scala_description\":\"";
+	out += audiox::json::escape(cfg.scalaDescription);
+	out += "\",\"scala_degree_count\":";
+	out += std::to_string(cfg.scalaDegreeCount);
+	out += ",\"scala_cents\":[";
+	for (uint8_t i = 0; i < cfg.scalaDegreeCount; ++i) {
+		char cbuf[32];
+		snprintf(cbuf, sizeof(cbuf), "%s%.4f", i ? "," : "", (double)cfg.scalaCents[i]);
+		out += cbuf;
+	}
+	out += "],\"just_presets\":[";
+	for (uint8_t p = 0; p < audiox::tuning::JI_PRESET_COUNT; ++p) {
+		if (p) out += ",";
+		out += "{\"id\":\"";
+		out += audiox::tuning::justPresetToString(p);
+		out += "\",\"label\":\"";
+		out += audiox::json::escape(audiox::tuning::justPresetLabel(p));
+		out += "\"}";
+	}
+	out += "]}\n";
+	return out;
+}
+
+static bool hexValueFromBody(const char *body, size_t body_len, const char *key, std::string &out) {
+	if (!body || !key || !key[0]) return false;
+	const size_t keyLen = strlen(key);
+	size_t pos = 0;
+	while (pos < body_len) {
+		size_t end = pos;
+		while (end < body_len && body[end] != '&' && body[end] != '\n' && body[end] != '\r') ++end;
+		const size_t eqOffset = end - pos;
+		if (eqOffset > keyLen && memcmp(body + pos, key, keyLen) == 0 && body[pos + keyLen] == '=') {
+			const char *hex = body + pos + keyLen + 1;
+			const size_t hexLen = end - (pos + keyLen + 1);
+			if (hexLen % 2 != 0) return false;
+			out.clear();
+			out.reserve(hexLen / 2);
+			auto hexNib = [](char c) -> int {
+				if (c >= '0' && c <= '9') return c - '0';
+				if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+				if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+				return -1;
+			};
+			for (size_t i = 0; i < hexLen; i += 2) {
+				const int hi = hexNib(hex[i]);
+				const int lo = hexNib(hex[i + 1]);
+				if (hi < 0 || lo < 0) return false;
+				out.push_back(static_cast<char>((hi << 4) | lo));
+			}
+			return true;
+		}
+		pos = end;
+		while (pos < body_len && (body[pos] == '&' || body[pos] == '\n' || body[pos] == '\r')) ++pos;
+	}
+	return false;
+}
+
+static int handleMidiTuning(HttpServer *server,
+							int cfd,
+							const char *method,
+							const char *body,
+							size_t body_len) {
+	if (!server || !server->app || !server->app->config || !method) {
+		return -1;
+	}
+	if (strcmp(method, "GET") == 0) {
+		MidiMapData data = server->app->config->readMidiMapFile();
+		const std::string out = buildMidiTuningJson(data.tuning, false);
+		return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out.c_str(), out.size());
+	}
+	if (strcmp(method, "POST") != 0 && strcmp(method, "PUT") != 0) {
+		return sendMethodNotAllowed(server, cfd);
+	}
+	if (!body) {
+		static const char bad[] = "missing body\n";
+		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+	}
+
+	MidiMapData data = server->app->config->readMidiMapFile();
+	audiox::tuning::normalizeTuningConfig(data.tuning);
+
+	char modeBuf[32];
+	if (body_get_value(body, body_len, "mode", modeBuf, sizeof(modeBuf))) {
+		if (!audiox::tuning::isValidTuningModeString(modeBuf)) {
+			static const char bad[] = "invalid tuning mode (expected edo, just, or scala)\n";
+			return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+		}
+		data.tuning.mode = audiox::tuning::tuningModeFromString(modeBuf);
+	}
+
+	char edoBuf[32];
+	if (body_get_value(body, body_len, "edo", edoBuf, sizeof(edoBuf))) {
+		char *ep = nullptr;
+		long v = strtol(edoBuf, &ep, 10);
+		if (!ep || ep == edoBuf || *ep != '\0' ||
+			v < (long)audiox::tuning::kEdoMin || v > (long)audiox::tuning::kEdoMax) {
+			static const char bad[] = "invalid EDO (expected 1-999)\n";
+			return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+		}
+		data.tuning.edo = (uint16_t)v;
+	}
+
+	char justBuf[32];
+	if (body_get_value(body, body_len, "just_preset", justBuf, sizeof(justBuf))) {
+		uint8_t preset = audiox::tuning::JI_5_LIMIT;
+		if (!audiox::tuning::parseJustPresetString(justBuf, preset)) {
+			static const char bad[] = "invalid just intonation preset\n";
+			return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+		}
+		data.tuning.justPreset = preset;
+	}
+
+	char rootBuf[32];
+	if (body_get_value(body, body_len, "root_note", rootBuf, sizeof(rootBuf))) {
+		char *ep = nullptr;
+		long v = strtol(rootBuf, &ep, 10);
+		if (!ep || ep == rootBuf || *ep != '\0' || v < 0 || v > 127) {
+			static const char bad[] = "invalid root_note (expected 0-127)\n";
+			return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+		}
+		data.tuning.rootNote = (uint8_t)v;
+	}
+
+	char refBuf[32];
+	if (body_get_value(body, body_len, "reference_hz", refBuf, sizeof(refBuf))) {
+		char *ep = nullptr;
+		float v = strtof(refBuf, &ep);
+		if (!ep || ep == refBuf || *ep != '\0' || !std::isfinite(v) ||
+			v < audiox::tuning::kReferenceHzMin || v > audiox::tuning::kReferenceHzMax) {
+			static const char bad[] = "invalid reference_hz (expected 20-2000)\n";
+			return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+		}
+		data.tuning.referenceHz = v;
+	}
+
+	if (data.tuning.mode == audiox::tuning::TUNING_SCALA && data.tuning.scalaDegreeCount == 0U) {
+		static const char bad[] = "no custom Scala scale imported\n";
+		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+	}
+
+	if (server->app->config->writeMidiMapFile(&data) != RET_OK) {
+		static const char err[] = "failed to write midi_map\n";
+		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8", err, sizeof(err) - 1);
+	}
+	if (server->app->midi) {
+		server->app->midi->cachedMidiMap = data;
+	}
+	if (server->app->audio) {
+		server->app->audio->setTuningConfig(data.tuning);
+	}
+
+	const std::string out = buildMidiTuningJson(data.tuning, true);
+	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out.c_str(), out.size());
+}
+
+static int handleMidiTuningScala(HttpServer *server,
+								 int cfd,
+								 const char *method,
+								 const char *body,
+								 size_t body_len) {
+	if (!server || !server->app || !server->app->config || !method) {
+		return -1;
+	}
+
+	if (strcmp(method, "DELETE") == 0) {
+		MidiMapData data = server->app->config->readMidiMapFile();
+		data.tuning.scalaDegreeCount = 0U;
+		data.tuning.scalaName[0] = '\0';
+		data.tuning.scalaDescription[0] = '\0';
+		std::fill_n(data.tuning.scalaCents, audiox::tuning::kMaxScalaDegrees, 0.0f);
+		if (data.tuning.mode == audiox::tuning::TUNING_SCALA) {
+			data.tuning.mode = audiox::tuning::TUNING_EDO;
+		}
+		if (server->app->config->writeMidiMapFile(&data) != RET_OK) {
+			static const char err[] = "failed to write midi_map\n";
+			return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8", err, sizeof(err) - 1);
+		}
+		if (server->app->midi) server->app->midi->cachedMidiMap = data;
+		if (server->app->audio) server->app->audio->setTuningConfig(data.tuning);
+		const std::string out = buildMidiTuningJson(data.tuning, true);
+		return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out.c_str(), out.size());
+	}
+
+	if (strcmp(method, "POST") != 0 && strcmp(method, "PUT") != 0) {
+		return sendMethodNotAllowed(server, cfd);
+	}
+	if (!body || body_len == 0) {
+		static const char bad[] = "missing Scala file content\n";
+		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+	}
+
+	std::string decodedName;
+	std::string decodedScl;
+	const char *sclData = body;
+	size_t sclLen = body_len;
+	const bool hasHexPayload = hexValueFromBody(body, body_len, "scl_hex", decodedScl);
+	if (hasHexPayload) {
+		sclData = decodedScl.data();
+		sclLen = decodedScl.size();
+		(void)hexValueFromBody(body, body_len, "name_hex", decodedName);
+	}
+
+	MidiMapData data = server->app->config->readMidiMapFile();
+	audiox::tuning::normalizeTuningConfig(data.tuning);
+	char errBuf[128]{};
+	if (!audiox::tuning::parseScalaScale(sclData, sclLen, data.tuning, errBuf, sizeof(errBuf))) {
+		std::string msg = errBuf[0] ? std::string(errBuf) + "\n" : "invalid Scala file\n";
+		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", msg.c_str(), msg.size());
+	}
+	if (!decodedName.empty()) {
+		const char *base = decodedName.c_str();
+		if (const char *slash = strrchr(base, '/')) base = slash + 1;
+		if (const char *bslash = strrchr(base, '\\')) base = bslash + 1;
+		audiox::tuning::sanitizeTuningText(base, data.tuning.scalaName, sizeof(data.tuning.scalaName));
+	} else {
+		audiox::tuning::sanitizeTuningText("custom.scl", data.tuning.scalaName, sizeof(data.tuning.scalaName));
+	}
+
+	if (server->app->config->writeMidiMapFile(&data) != RET_OK) {
+		static const char err[] = "failed to write midi_map\n";
+		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8", err, sizeof(err) - 1);
+	}
+	if (server->app->midi) {
+		server->app->midi->cachedMidiMap = data;
+	}
+	if (server->app->audio) {
+		server->app->audio->setTuningConfig(data.tuning);
+	}
+
+	const std::string out = buildMidiTuningJson(data.tuning, true);
+	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out.c_str(), out.size());
 }
 
 static int handleMidiLastCc(HttpServer *server,
@@ -7564,6 +7817,12 @@ int handleApiRequest(HttpServer *server,
 
 	if (strcmp(path, HTTP_MIDI_SAMPLER_CONFIG_PATH) == 0) {
 		return handleMidiSamplerConfig(server, cfd, method, path, body, body_len);
+	}
+	if (strcmp(path, HTTP_MIDI_TUNING_PATH) == 0) {
+		return handleMidiTuning(server, cfd, method, body, body_len);
+	}
+	if (strcmp(path, HTTP_MIDI_TUNING_SCALA_PATH) == 0) {
+		return handleMidiTuningScala(server, cfd, method, body, body_len);
 	}
 	if (strcmp(path, HTTP_API_PREFIX "midi/devices") == 0)
 		return handleMidiDevices(server, cfd, method, body, body_len);

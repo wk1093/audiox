@@ -98,6 +98,7 @@ struct KeyParams {
 };
 
 KeyParams makeKeyParams(float midi,
+                        float freqHz,
                         float brightness,
                         float decayParam,
                         float detuneParam) {
@@ -107,7 +108,7 @@ KeyParams makeKeyParams(float midi,
     const float unisonScale = std::clamp(detuneParam * 1.40f, 0.0f, 2.5f);
 
     KeyParams k{};
-    k.f0 = midiToFreq(midi);
+    k.f0 = std::isfinite(freqHz) && freqHz > 0.0f ? freqHz : midiToFreq(midi);
 
     static constexpr float kLengthPts[][2] = {
         {21.0f, 1.92f}, {36.0f, 1.30f}, {48.0f, 0.92f}, {60.0f, 0.65f},
@@ -788,12 +789,18 @@ void triggerPianoVoice(PianoVoice &v,
     v.releaseAge = 0;
     v.dampNoisePos = v.dampNoiseLen = 0;
 
-    const float edoVal = static_cast<float>((v.edo >= 1U && v.edo <= 999U) ? v.edo : 12U);
-    float midi = 69.0f + (static_cast<float>(v.note) - 69.0f) * (12.0f / edoVal) + state.pitchBendSemis;
-    while (midi < 21.0f) midi += 12.0f;
-    while (midi > 108.0f) midi -= 12.0f;
+    float freq = tuning::clampPitchHz(v.pitchHz) * std::pow(2.0f, state.pitchBendSemis / 12.0f);
+    float midi = tuning::freqToMidi(freq);
+    while (midi < 21.0f) {
+        midi += 12.0f;
+        freq *= 2.0f;
+    }
+    while (midi > 108.0f) {
+        midi -= 12.0f;
+        freq *= 0.5f;
+    }
 
-    const KeyParams k = makeKeyParams(midi, brightness, decayParam, detune);
+    const KeyParams k = makeKeyParams(midi, freq, brightness, decayParam, detune);
     v.f0 = k.f0;
     v.hasDamper = k.hasDamper;
     v.damperScale = std::clamp(releaseMs / 220.0f, 0.15f, 4.0f);
@@ -805,7 +812,7 @@ void triggerPianoVoice(PianoVoice &v,
 
     const uint32_t noteSeedBit = static_cast<uint32_t>(std::floor(k.f0 * 1024.0f + 0.5f));
     uint64_t tuningRng = 0x7069616e6fULL ^ noteSeedBit;
-    uint64_t strikeRng = 0x51a90ULL ^ (static_cast<uint64_t>(v.note) * 0x9e3779b97f4a7c15ULL) ^ v.age;
+    uint64_t strikeRng = 0x51a90ULL ^ (static_cast<uint64_t>(noteSeedBit) * 0x9e3779b97f4a7c15ULL) ^ v.age;
 
     const uint32_t effStrings = (quality == 0U) ? k.nStrings
                               : (quality == 1U) ? std::min<uint32_t>(k.nStrings, 2U)
@@ -1073,15 +1080,9 @@ void resetPiano(PianoState *state) {
         v.peakAmp = 0.0f;
     }
     state->sustainPedal = false;
-    state->edo = 12U;
     state->pitchBendSemis = 0.0f;
     state->boardInit = false;
     state->boardTailSamples = 0;
-}
-
-void pianoSetEdo(PianoState *state, uint16_t edo) {
-    if (!state) return;
-    state->edo = (edo >= 1U && edo <= 999U) ? edo : 12U;
 }
 
 bool pianoHasPendingAudio(const PianoState &state, float threshold) {
@@ -1093,10 +1094,12 @@ bool pianoHasPendingAudio(const PianoState &state, float threshold) {
     return false;
 }
 
-void pianoMidiEvent(PianoState *state, uint8_t status, uint8_t data0, uint8_t data1) {
+void pianoEvent(PianoState *state, const tuning::SynthEvent &event) {
     if (!state) return;
-    const uint8_t kind = status & 0xF0u;
-    if (kind == 0x90u && data1 > 0u) {
+    switch (event.kind) {
+    case tuning::SynthEventKind::NoteOn: {
+        if (event.velocity == 0u) break;
+        const float pitchHz = tuning::clampPitchHz(event.pitchHz);
         const uint32_t voiceLimit = (state->quality == 0U) ? 12U : (state->quality == 1U) ? 10U : 8U;
         PianoVoice *chosen = nullptr;
         for (uint32_t vi = 0; vi < voiceLimit; ++vi) {
@@ -1109,7 +1112,7 @@ void pianoMidiEvent(PianoState *state, uint8_t status, uint8_t data0, uint8_t da
             chosen = &state->voices[0];
             for (uint32_t vi = 0; vi < voiceLimit; ++vi) {
                 auto &v = state->voices[vi];
-                if (v.note == data0) {
+                if (tuning::pitchMatches(v.pitchHz, pitchHz)) {
                     chosen = &v;
                     break;
                 }
@@ -1123,54 +1126,59 @@ void pianoMidiEvent(PianoState *state, uint8_t status, uint8_t data0, uint8_t da
         chosen->released = false;
         chosen->sustained = false;
         chosen->needsTrigger = true;
-        chosen->note = data0 & 0x7Fu;
-        chosen->velocity = data1 & 0x7Fu;
-        chosen->edo = (state->edo >= 1U && state->edo <= 999U) ? state->edo : 12U;
+        chosen->pitchHz = pitchHz;
+        chosen->velocity = event.velocity & 0x7Fu;
         chosen->age = ++state->noteSeq;
         chosen->peakAmp = 1.0f;
-        return;
+        break;
     }
-    if (kind == 0x80u || (kind == 0x90u && data1 == 0u)) {
-        const uint8_t note = data0 & 0x7Fu;
+    case tuning::SynthEventKind::NoteOff: {
+        const float pitchHz = tuning::clampPitchHz(event.pitchHz);
         for (auto &v : state->voices) {
-            if (v.active && v.note == note && !v.released) {
+            if (v.active && tuning::pitchMatches(v.pitchHz, pitchHz) && !v.released) {
                 if (state->sustainPedal) v.sustained = true;
                 else v.released = true;
             }
         }
-        return;
+        break;
     }
-    if (kind == 0xB0u) {
-        if (data0 == 64u) {
-            const bool down = data1 >= 64u;
-            state->sustainPedal = down;
-            if (!down) {
-                for (auto &v : state->voices) {
-                    if (v.active && v.sustained) {
-                        v.sustained = false;
-                        v.released = true;
-                    }
-                }
-            }
-        } else if (data0 == 120u || data0 == 123u) {
-            state->sustainPedal = false;
+    case tuning::SynthEventKind::Sustain: {
+        const bool down = event.value >= 64u;
+        state->sustainPedal = down;
+        if (!down) {
             for (auto &v : state->voices) {
-                if (v.active) {
+                if (v.active && v.sustained) {
                     v.sustained = false;
                     v.released = true;
-                    if (data0 == 120u) {
-                        v.active = false;
-                        v.needsTrigger = false;
-                    }
                 }
             }
-            if (data0 == 120u) {
-                state->boardTailSamples = 0;
+        }
+        break;
+    }
+    case tuning::SynthEventKind::AllNotesOff:
+    case tuning::SynthEventKind::AllSoundOff: {
+        const bool immediate = event.kind == tuning::SynthEventKind::AllSoundOff;
+        state->sustainPedal = false;
+        for (auto &v : state->voices) {
+            if (v.active) {
+                v.sustained = false;
+                v.released = true;
+                if (immediate) {
+                    v.active = false;
+                    v.needsTrigger = false;
+                }
             }
         }
-    } else if (kind == 0xE0u) {
-        const int bend = (static_cast<int>(data1) << 7) | static_cast<int>(data0);
-        state->pitchBendSemis = (static_cast<float>(bend - 8192) / 8192.0f) * 2.0f;
+        if (immediate) {
+            state->boardTailSamples = 0;
+        }
+        break;
+    }
+    case tuning::SynthEventKind::PitchBend:
+        state->pitchBendSemis = std::clamp(event.pitchBendSemis, -24.0f, 24.0f);
+        break;
+    default:
+        break;
     }
 }
 

@@ -117,6 +117,8 @@ struct AudioWorkerSupervisor::State {
         }
         control.instrumentVolume = context.instrumentVolume.load(std::memory_order_relaxed);
         control.samplerRootNote = context.samplerRootNote.load(std::memory_order_acquire);
+        control.tuning = context.getTuningConfig();
+        control.tuningSequence = context.tuningSeq.load(std::memory_order_acquire);
         {
             std::lock_guard<std::mutex> bank(context.sfxBankMutex);
             const int16_t slot = context.samplerSlotIndex.load(std::memory_order_acquire);
@@ -697,6 +699,10 @@ bool applyControl(AudioContext &ctx, const Control &control,
     ctx.setActiveInstrumentTarget(control.activeInstrumentId);
     ctx.samplerSlotIndex.store(control.samplerSlot, std::memory_order_release);
     ctx.samplerRootNote.store(control.samplerRootNote, std::memory_order_release);
+    if (ctx.tuningSeq.load(std::memory_order_relaxed) != control.tuningSequence) {
+        ctx.setTuningConfig(control.tuning);
+        ctx.tuningSeq.store(control.tuningSequence, std::memory_order_release);
+    }
     ctx.activeInstrumentSeq.fetch_add(1U, std::memory_order_release);
     if (ctx.routingGraphPublished.generation != control.graph.generation) {
         ctx.routingGraphPublished = control.graph;

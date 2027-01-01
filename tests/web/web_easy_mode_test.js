@@ -34,6 +34,7 @@ function makeFixture() {
     { id: 'routing', parent: null, label: 'Routing', description: '', page: 'routing', enabled: true, effective: true },
     { id: 'midi', parent: null, label: 'MIDI', description: '', page: 'midi', enabled: true, effective: true },
   ];
+  const unsaved = [];
   const context = apiContext({
     state: { things: [], edges: [], dormantEdges: [] },
     setStatus() {},
@@ -43,6 +44,7 @@ function makeFixture() {
     arrangeRoutingGraph() {},
     resizeRoutingCanvas() {},
     buildNodesFromThings() {},
+    AudioxUI: { setUnsaved(key, dirty) { unsaved.push({ key, dirty }); } },
     saveRouting: async () => true,
     loadRoutingFile: async () => {},
     document: {
@@ -73,54 +75,86 @@ function makeFixture() {
   const endMarker = "document.getElementById('btn-easy-tracks-save')?.addEventListener('click', () => {";
   const end = source.indexOf('});', source.indexOf(endMarker, start)) + 3;
   vm.runInContext(source.slice(start, end), context);
-  return { context, elements, shell, calls };
+  return { context, elements, shell, calls, unsaved };
 }
 
-test('Easy Mode builds default Input/Output tracks, groups inputs, compiles linear effect chains, and infers tracks', () => {
+test('Easy Mode builds default Input/Output tracks, groups inputs, compiles srcChannel/dstChannel edges, and infers tracks', () => {
   const { context } = makeFixture();
+  // Match real firmware port directions from src/audio/graph.cpp:
+  // usb_gadget_out is a sink (inputs=2, outputs=0); usb_gadget_in is a source (inputs=0, outputs=2).
   const things = [
-    { id: 'usb_gadget_out', name: 'USB Host Playback', inputs: 0, outputs: 2, is_gadget: true },
-    { id: 'usb_gadget_in', name: 'USB Host Capture', inputs: 2, outputs: 0, is_gadget: true },
+    { id: 'usb_gadget_out', name: 'To computer (USB)', inputs: 2, outputs: 0 },
+    { id: 'usb_gadget_in', name: 'From computer (USB)', inputs: 0, outputs: 2 },
     { id: 'mic_1', name: 'USB Mic', inputs: 0, outputs: 1 },
-    { id: 'bt_a_in', name: 'From Phone A (Bluetooth)', inputs: 0, outputs: 2 },
-    { id: 'bt_b_in', name: 'From Phone B (Bluetooth)', inputs: 0, outputs: 2 },
+    { id: 'bt_001122334455_in', name: 'From Phone A (Bluetooth)', inputs: 0, outputs: 2 },
+    { id: 'bluetooth_in', name: 'Legacy Bluetooth In', inputs: 0, outputs: 2 },
     { id: 'hp_1', name: 'Headphones', inputs: 2, outputs: 0 },
     { id: 'fx_1', name: 'Parametric EQ 1', inputs: 2, outputs: 2 },
     { id: 'fx_2', name: 'Compressor 2', inputs: 2, outputs: 2 },
+    { id: 'usb_4ch_in', name: '4ch Interface In', inputs: 0, outputs: 4 },
+    { id: 'usb_4ch_out', name: '4ch Interface Out', inputs: 4, outputs: 0 },
   ];
 
   const defaults = JSON.parse(JSON.stringify(context.buildDefaultEasyTracks(things)));
   assert.equal(defaults.length, 2);
   assert.deepEqual(defaults[0].inputs, ['mic_1']);
-  assert.deepEqual(defaults[0].outputs, ['usb_gadget_in']);
-  assert.deepEqual(defaults[1].inputs, ['usb_gadget_out']);
+  assert.deepEqual(defaults[0].outputs, ['usb_gadget_out']);
+  assert.deepEqual(defaults[1].inputs, ['usb_gadget_in']);
   assert.deepEqual(defaults[1].outputs, ['hp_1']);
 
-  // Mono mic fans out to stereo USB capture; grouped BT inputs sum through ordered FX into Headphones.
+  // Mono mic fans out to stereo USB capture; grouped BT inputs (including legacy ID) sum through ordered FX.
   const tracks = [
     defaults[0],
-    { id: 99, name: 'Bluetooth Mix', inputs: ['bt_a_in', 'bt_b_in'], effects: ['fx_1', 'fx_2'], outputs: ['hp_1'] },
+    { id: 99, name: 'Bluetooth Mix', inputs: ['bt_001122334455_in', 'bluetooth_in'], effects: ['fx_1', 'fx_2'], outputs: ['hp_1'] },
+    { id: 100, name: '4ch Direct', inputs: ['usb_4ch_in'], effects: [], outputs: ['usb_4ch_out'] },
   ];
   const edges = JSON.parse(JSON.stringify(context.compileEasyTracksToEdges(tracks, things)));
   assert.deepEqual(edges, [
-    { src: 'mic_1', dst: 'usb_gadget_in', srcCh: 0, dstCh: 0 },
-    { src: 'mic_1', dst: 'usb_gadget_in', srcCh: 0, dstCh: 1 },
-    { src: 'bt_a_in', dst: 'fx_1', srcCh: 0, dstCh: 0 },
-    { src: 'bt_a_in', dst: 'fx_1', srcCh: 1, dstCh: 1 },
-    { src: 'bt_b_in', dst: 'fx_1', srcCh: 0, dstCh: 0 },
-    { src: 'bt_b_in', dst: 'fx_1', srcCh: 1, dstCh: 1 },
-    { src: 'fx_1', dst: 'fx_2', srcCh: 0, dstCh: 0 },
-    { src: 'fx_1', dst: 'fx_2', srcCh: 1, dstCh: 1 },
-    { src: 'fx_2', dst: 'hp_1', srcCh: 0, dstCh: 0 },
-    { src: 'fx_2', dst: 'hp_1', srcCh: 1, dstCh: 1 },
+    { src: 'mic_1', dst: 'usb_gadget_out', srcChannel: 0, dstChannel: 0 },
+    { src: 'mic_1', dst: 'usb_gadget_out', srcChannel: 0, dstChannel: 1 },
+    { src: 'bt_001122334455_in', dst: 'fx_1', srcChannel: 0, dstChannel: 0 },
+    { src: 'bt_001122334455_in', dst: 'fx_1', srcChannel: 1, dstChannel: 1 },
+    { src: 'bluetooth_in', dst: 'fx_1', srcChannel: 0, dstChannel: 0 },
+    { src: 'bluetooth_in', dst: 'fx_1', srcChannel: 1, dstChannel: 1 },
+    { src: 'fx_1', dst: 'fx_2', srcChannel: 0, dstChannel: 0 },
+    { src: 'fx_1', dst: 'fx_2', srcChannel: 1, dstChannel: 1 },
+    { src: 'fx_2', dst: 'hp_1', srcChannel: 0, dstChannel: 0 },
+    { src: 'fx_2', dst: 'hp_1', srcChannel: 1, dstChannel: 1 },
+    { src: 'usb_4ch_in', dst: 'usb_4ch_out', srcChannel: 0, dstChannel: 0 },
+    { src: 'usb_4ch_in', dst: 'usb_4ch_out', srcChannel: 1, dstChannel: 1 },
+    { src: 'usb_4ch_in', dst: 'usb_4ch_out', srcChannel: 2, dstChannel: 2 },
+    { src: 'usb_4ch_in', dst: 'usb_4ch_out', srcChannel: 3, dstChannel: 3 },
   ]);
 
-  // Reverse-inference recovers both the mono input track and the grouped BT chain.
-  const inferred = JSON.parse(JSON.stringify(context.inferEasyTracksFromEdges(edges, things)));
-  assert.equal(inferred.length, 2);
-  assert.deepEqual(inferred[1].inputs.sort(), ['bt_a_in', 'bt_b_in']);
-  assert.deepEqual(inferred[1].effects, ['fx_1', 'fx_2']);
-  assert.deepEqual(inferred[1].outputs, ['hp_1']);
+  // Reverse-inference recovers tracks and keeps BT route labels distinct from Mic/Headphones labels.
+  const btToPcEdges = [
+    { src: 'bt_001122334455_in', dst: 'usb_gadget_out', srcChannel: 0, dstChannel: 0 },
+    ...edges,
+  ];
+  const inferred = JSON.parse(JSON.stringify(context.inferEasyTracksFromEdges(btToPcEdges, things)));
+  assert.equal(inferred[0].name, 'From Phone A (Bluetooth) → To computer (USB)');
+  const btMix = inferred.find((t) => t.outputs.includes('hp_1'));
+  assert.deepEqual(btMix.inputs.sort(), ['bluetooth_in', 'bt_001122334455_in']);
+  assert.deepEqual(btMix.effects, ['fx_1', 'fx_2']);
+});
+
+test('saveEasyTracks restores previous state.edges when saveRouting fails and updates unsaved state', async () => {
+  const { context, unsaved } = makeFixture();
+  const originalEdges = [{ src: 'mic_1', dst: 'usb_gadget_out', srcChannel: 0, dstChannel: 0 }];
+  context.state.things = [
+    { id: 'mic_1', name: 'USB Mic', inputs: 0, outputs: 1 },
+    { id: 'usb_gadget_out', name: 'To computer (USB)', inputs: 2, outputs: 0 },
+  ];
+  context.state.edges = originalEdges.map((e) => ({ ...e }));
+  context.saveRouting = async () => false;
+  await context.setEasyMode(true, true);
+  context.setEasyTracksDirty(true);
+  assert.equal(unsaved.at(-1).key, 'routing');
+  assert.equal(unsaved.at(-1).dirty, true);
+
+  const ok = await context.saveEasyTracks();
+  assert.equal(ok, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.state.edges)), originalEdges);
 });
 
 test('Easy Mode toggle switches panel visibility and posts apply_preset to /api/easy_mode', async () => {
@@ -141,9 +175,10 @@ test('Easy Mode toggle switches panel visibility and posts apply_preset to /api/
   assert.equal(shell.hidden, false);
 });
 
-test('Easy Mode toggle lives only on Config page and hidden panels collapse via CSS', () => {
+test('Easy Mode toggle lives only on Config page, hidden panels collapse via CSS, and sub-features have data-feature hooks', () => {
   const html = fs.readFileSync(path.join(repoRoot, 'web', 'embedded', 'index.html'), 'utf8');
   const css = fs.readFileSync(path.join(repoRoot, 'web', 'embedded', 'styles.css'), 'utf8');
+  const appJs = fs.readFileSync(path.join(repoRoot, 'web', 'embedded', 'app.js'), 'utf8');
   const routingSection = html.slice(
     html.indexOf('<section class="page active" data-page="routing">'),
     html.indexOf('<section class="page" data-page="desktop">'),
@@ -153,4 +188,10 @@ test('Easy Mode toggle lives only on Config page and hidden panels collapse via 
   const featuresCard = html.slice(html.indexOf('<section class="card stack" id="features-card">'));
   assert.ok(featuresCard.includes('id="btn-config-easy-mode"'));
   assert.match(css, /\.easy-mode-panel\[hidden\]\s*,\s*\.graph-shell\[hidden\]\s*\{\s*display:\s*none;/);
+  assert.ok(html.includes('data-feature="routing.scenes"'));
+  assert.ok(html.includes('data-feature="effects.plugins"'));
+  assert.ok(html.includes('data-feature="routing.meters"'));
+  assert.ok(html.includes('data-feature="controls.framebuffer"'));
+  assert.ok(html.includes('data-feature="soundboard.grid"'));
+  assert.equal((appJs.match(/\bloadFeatureToggles\(\)/g) || []).length, 1);
 });

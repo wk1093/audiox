@@ -60,6 +60,7 @@ static inline void normalizeConfig(ConfigData *cfg) {
     cfg->hatV1Confirmed = cfg->hatV1Confirmed ? 1 : 0;
     cfg->easyMode = cfg->easyMode ? 1 : 0;
     cfg->features.normalize();
+    cfg->easyModePrevFeatures.normalize();
     if (cfg->updateChannel != UPDATE_CHANNEL_STABLE && cfg->updateChannel != UPDATE_CHANNEL_NIGHTLY) {
         cfg->updateChannel = UPDATE_CHANNEL_STABLE;
 #if defined(AUDIOX_VERSION_STRING)
@@ -175,6 +176,8 @@ static int readConfigPath(const char *path, ConfigData *out, int warnIfMissing) 
             else printf("[CONFIG] [WARN] invalid update_channel: %s\n", value);
         } else if (strcmp(key, "features_disabled") == 0) {
             audiox::features::parseDisabledList(value, cfg.features);
+        } else if (strcmp(key, "features_disabled_prev") == 0) {
+            audiox::features::parseDisabledList(value, cfg.easyModePrevFeatures);
         } else if (strcmp(key, "easy_mode") == 0) {
             cfg.easyMode = strcmp(value, "1") == 0;
         } else if (strcmp(key, "config_version") == 0) {
@@ -482,11 +485,13 @@ int ConfigStore::writeConfigFile(ConfigData *cfg) {
         return -1;
     }
     const std::string disabledFeatures = audiox::features::formatDisabledList(cfg->features);
+    const std::string prevDisabledFeatures = audiox::features::formatDisabledList(cfg->easyModePrevFeatures);
     int n = dprintf(fd, "config_version=%u\nusb_sample_rate=%u\nusb_playback_channels=%u\nusb_capture_channels=%u\n"
                    "usb_sample_size=%u\nsoundboard_mode=%s\nframebuffer_view=%s\n"
                    "midi_passthrough=%s\nkeyboard_macros=%u\nupdate_notifications=%u\nupdate_channel=%s\nhat_v1_confirmed=%u\n"
                    "hat_v1_fan=%d %d %d %d %d %d %d %d %d %d\n"
                    "easy_mode=%u\n"
+                   "%s%s%s"
                    "%s%s%s",
                    cfg->schemaVersion, cfg->sampleRate, cfg->playbackChannels, cfg->captureChannels, cfg->sampleSize,
                    soundboardModeToString(cfg->soundboardMode), cfg->framebufferSoundboard ? "soundboard" : "meters",
@@ -499,7 +504,10 @@ int ConfigStore::writeConfigFile(ConfigData *cfg) {
                    cfg->easyMode ? 1u : 0u,
                    disabledFeatures.empty() ? "" : "features_disabled=",
                    disabledFeatures.c_str(),
-                   disabledFeatures.empty() ? "" : "\n");
+                   disabledFeatures.empty() ? "" : "\n",
+                   prevDisabledFeatures.empty() ? "" : "features_disabled_prev=",
+                   prevDisabledFeatures.c_str(),
+                   prevDisabledFeatures.empty() ? "" : "\n");
     bool ok = n >= 0 && fsync(fd) == 0;
     int error = errno;
     if (close(fd) < 0 && ok) { ok = false; error = errno; }

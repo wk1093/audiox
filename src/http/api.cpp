@@ -2976,11 +2976,21 @@ static int handleEasyMode(HttpServer *server,
 	}
 
 	ConfigData cfg = server->app->config->readConfigFile();
+	const bool wasEasy = cfg.easyMode != 0;
 	cfg.easyMode = enableEasy ? 1 : 0;
 	if (applyPreset) {
-		cfg.features.disabledBits = enableEasy ? audiox::features::kEasyModeDisabledMask : 0U;
+		if (enableEasy) {
+			if (!wasEasy) {
+				cfg.easyModePrevFeatures = cfg.features;
+			}
+			cfg.features.disabledBits = audiox::features::kEasyModeDisabledMask;
+		} else if (wasEasy) {
+			cfg.features = cfg.easyModePrevFeatures;
+			cfg.easyModePrevFeatures = {};
+		}
 	}
 	cfg.features.normalize();
+	cfg.easyModePrevFeatures.normalize();
 	if (server->app->config->writeConfigFile(&cfg) != RET_OK) {
 		static const char err[] = "failed to write config\n";
 		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8", err, sizeof(err) - 1);

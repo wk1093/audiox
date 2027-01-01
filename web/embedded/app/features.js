@@ -12,6 +12,24 @@ function setFeaturesData(list) {
   featuresById = new Map(featuresList.map((item) => [item.id, item]));
 }
 
+function syncFeatureGraphTemplates() {
+  const types = typeof window !== 'undefined' ? window.LiteGraph?.registered_node_types : null;
+  if (!types) return;
+  const setFilter = (key, enabled) => {
+    if (types[key]) types[key].filter = enabled ? 'audiox' : 'audiox-internal';
+  };
+  setFilter('utility/mixer', isFeatureEnabled('routing.helpers'));
+  setFilter('effects/looper', isFeatureEnabled('effects.looper'));
+  const synthsOn = isFeatureEnabled('effects.synths');
+  for (const synth of ['harp', 'piano', 'primitive_synth', 'fm_synth', 'soundfont']) {
+    setFilter(`effects/${synth}`, synthsOn);
+  }
+  const pluginsOn = isFeatureEnabled('effects.plugins');
+  for (const key of Object.keys(types)) {
+    if (key.startsWith('plugin/')) setFilter(key, pluginsOn);
+  }
+}
+
 function applyFeatureVisibility() {
   let activeDisabled = false;
   for (const item of featuresList) {
@@ -28,6 +46,8 @@ function applyFeatureVisibility() {
     const id = el.dataset.feature;
     el.classList.toggle('feature-hidden', !isFeatureEnabled(id));
   });
+
+  syncFeatureGraphTemplates();
 
   if (activeDisabled && typeof setActiveTab === 'function') {
     const fallback = featuresList.find((item) => item.page && item.effective)?.page || 'config';

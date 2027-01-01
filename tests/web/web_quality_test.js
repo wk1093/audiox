@@ -127,7 +127,7 @@ test('collapsed health tools defer requests; opening fills device history, then 
 test('scenes and advanced tools are collapsed and scenes are hidden in expanded graphs', () => {
   const html = fs.readFileSync(require.resolve('../../web/embedded/index.html'), 'utf8');
   const css = fs.readFileSync(require.resolve('../../web/embedded/scenes.css'), 'utf8');
-  assert.match(html, /<details id="scenes-menu" class="scenes-menu">/);
+  assert.match(html, /<details id="scenes-menu" class="scenes-menu"(?: data-feature="routing\.scenes")?>/);
   assert.match(html, /<details id="system-advanced" class="card system-advanced"[^>]*>/);
   assert.match(css, /\.graph-shell\.expanded \.scenes-menu.*display: none/);
   assert.doesNotMatch(html, /Firmware throttling flags do not identify|Collecting readings while/);

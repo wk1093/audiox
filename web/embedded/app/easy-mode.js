@@ -4,6 +4,7 @@ let easyTracks = [];
 let easyTrackNextId = 1;
 let easyTracksDirty = false;
 let easyTracksInitialized = false;
+const easySessionCreatedEffects = new Set();
 
 const EASY_EFFECT_TYPES = [
   ['eq', 'Parametric EQ'],
@@ -30,7 +31,9 @@ function isEasyHelperThing(thing) {
 }
 
 function isEasyBluetoothThing(thing) {
-  return Boolean(thing && String(thing.id || '').startsWith('bt_'));
+  const id = String(thing?.id || '');
+  if (typeof isBluetoothRouteId === 'function') return isBluetoothRouteId(id);
+  return /^(bt_[0-9A-Fa-f]{12}_(in|out)|bluetooth_(in|out))$/.test(id) || id.startsWith('bt_');
 }
 
 function isEasyGadgetThing(thing) {
@@ -85,14 +88,14 @@ function connectPairEdges(srcId, dstId, byId) {
   if (!outCount || !inCount) return [];
   if (outCount === 1 && inCount >= 2) {
     return [
-      { src: srcId, dst: dstId, srcCh: 0, dstCh: 0 },
-      { src: srcId, dst: dstId, srcCh: 0, dstCh: 1 },
+      { src: srcId, dst: dstId, srcChannel: 0, dstChannel: 0 },
+      { src: srcId, dst: dstId, srcChannel: 0, dstChannel: 1 },
     ];
   }
-  const pairs = Math.min(outCount, inCount, 2);
+  const pairs = Math.min(outCount, inCount);
   const out = [];
   for (let ch = 0; ch < pairs; ch += 1) {
-    out.push({ src: srcId, dst: dstId, srcCh: ch, dstCh: ch });
+    out.push({ src: srcId, dst: dstId, srcChannel: ch, dstChannel: ch });
   }
   return out;
 }
@@ -102,7 +105,7 @@ function compileEasyTracksToEdges(tracks, things = state.things || []) {
   const seen = new Set();
   const edges = [];
   const pushEdge = (edge) => {
-    const key = `${edge.src},${edge.dst},${edge.srcCh},${edge.dstCh}`;
+    const key = `${edge.src},${edge.dst},${edge.srcChannel},${edge.dstChannel}`;
     if (seen.has(key)) return;
     seen.add(key);
     edges.push(edge);
@@ -187,8 +190,11 @@ function inferEasyTracksFromEdges(edges = state.edges || [], things = state.thin
             const srcThing = byId.get(src);
             const dstThing = byId.get(next);
             let name = `${srcThing?.name || src} → ${dstThing?.name || next}`;
-            if (isEasyGadgetThing(dstThing)) name = 'Input (Mic → Computer)';
-            else if (isEasyGadgetThing(srcThing)) name = 'Output (Computer → Headphones)';
+            if (isEasyGadgetThing(dstThing) && !isEasyBluetoothThing(srcThing) && String(src) !== 'soundboard') {
+              name = 'Input (Mic → Computer)';
+            } else if (isEasyGadgetThing(srcThing) && !isEasyBluetoothThing(dstThing)) {
+              name = 'Output (Computer → Headphones)';
+            }
             const track = {
               id: easyTrackNextId++,
               name,
@@ -228,6 +234,9 @@ function setEasyTracksDirty(dirty) {
   easyTracksDirty = Boolean(dirty);
   const status = document.getElementById('easy-routing-dirty');
   if (status) status.textContent = easyTracksDirty ? 'Unsaved changes' : 'Tracks saved';
+  if (easyModeEnabled && typeof AudioxUI?.setUnsaved === 'function') {
+    AudioxUI.setUnsaved('routing', easyTracksDirty);
+  }
 }
 
 function applyEasyModeVisibility(forceGraphRefresh = false) {
@@ -238,7 +247,7 @@ function applyEasyModeVisibility(forceGraphRefresh = false) {
   if (panel) panel.hidden = !easyModeEnabled;
   if (shell) shell.hidden = easyModeEnabled;
   if (configToggle) {
-    configToggle.textContent = easyModeEnabled ? 'Switch to Full Mode (All Features)' : 'Switch to Easy Mode';
+    configToggle.textContent = easyModeEnabled ? 'Switch to Full Mode' : 'Switch to Easy Mode';
   }
   if (configSummary) {
     configSummary.textContent = easyModeEnabled
@@ -413,7 +422,9 @@ function renderEasyEffectsChain(track) {
           if (effectsManager.effectsById?.has?.(fxId)) {
             effectsManager.openEffect(fxId);
           } else {
-            effectsManager.loadEffects?.().then(() => effectsManager.openEffect(fxId));
+            effectsManager.loadEffects?.()
+              ?.then(() => effectsManager.openEffect(fxId))
+              ?.catch((err) => setStatus(`Could not open effect controls: ${err?.message || err}`, 'warn'));
           }
         } else {
           setActiveTab('effects');
@@ -424,8 +435,26 @@ function renderEasyEffectsChain(track) {
       remove.type = 'button';
       remove.className = 'flat';
       remove.textContent = 'Remove';
-      remove.addEventListener('click', () => {
+      remove.addEventListener('click', async () => {
         track.effects.splice(idx, 1);
+        const stillUsed = easyTracks.some((t) => (t.effects || []).includes(fxId))
+          || (state.edges || []).some((e) => e.src === fxId || e.dst === fxId);
+        if (easySessionCreatedEffects.has(fxId) && !stillUsed) {
+          try {
+            const res = await apiFetch('/api/effect/delete', {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain' },
+              body: `id=${encodeURIComponent(fxId)}`,
+            });
+            if (res.ok) {
+              easySessionCreatedEffects.delete(fxId);
+              if (typeof loadRoutingThings === 'function') await loadRoutingThings();
+              if (typeof effectsManager?.loadEffects === 'function') await effectsManager.loadEffects();
+            }
+          } catch (err) {
+            setStatus(`Removed from track, but cleanup failed: ${err?.message || err}`, 'warn');
+          }
+        }
         setEasyTracksDirty(true);
         renderEasyTracks();
       });
@@ -469,11 +498,19 @@ function renderEasyEffectsChain(track) {
       const data = JSON.parse(txt);
       const id = data?.id || data?.effect?.id;
       if (!id) throw new Error('Device did not return new effect ID.');
+      easySessionCreatedEffects.add(id);
       if (typeof loadRoutingThings === 'function') await loadRoutingThings();
+      if (typeof effectsManager?.loadEffects === 'function') {
+        try {
+          await effectsManager.loadEffects();
+        } catch (err) {
+          setStatus(`Effect created, but controls refresh failed: ${err?.message || err}`, 'warn');
+        }
+      }
       track.effects.push(id);
       setEasyTracksDirty(true);
       renderEasyTracks();
-      setStatus(`Added ${select.options[select.selectedIndex].textContent} to ${track.name}`, 'ok');
+      setStatus(`Added ${select.options[select.selectedIndex].textContent} to ${track.name} — save tracks to keep it connected`, 'ok');
     } catch (err) {
       setStatus(`Could not add effect: ${err?.message || err}`, 'warn');
     } finally {
@@ -506,6 +543,7 @@ function renderEasyTracks() {
     titleInput.type = 'text';
     titleInput.className = 'easy-track-title';
     titleInput.value = track.name;
+    titleInput.title = 'Display name for this session (routing.txt stores connections)';
     titleInput.setAttribute('aria-label', `Track ${idx + 1} name`);
     titleInput.addEventListener('input', () => {
       track.name = titleInput.value;
@@ -535,12 +573,23 @@ function renderEasyTracks() {
 }
 
 async function saveEasyTracks() {
+  const prevEdges = Array.isArray(state.edges) ? state.edges.map((e) => ({ ...e })) : [];
   const edges = compileEasyTracksToEdges(easyTracks, state.things || []);
   state.edges = edges;
-  const ok = await saveRouting();
-  if (ok) {
+  try {
+    const ok = await saveRouting();
+    if (!ok) {
+      state.edges = prevEdges;
+      return false;
+    }
+    easySessionCreatedEffects.clear();
     setEasyTracksDirty(false);
     if (typeof loadRoutingFile === 'function') await loadRoutingFile();
+    return true;
+  } catch (err) {
+    state.edges = prevEdges;
+    setStatus(`Could not save tracks: ${err?.message || err}`, 'warn');
+    return false;
   }
 }
 

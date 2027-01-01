@@ -1133,9 +1133,16 @@
     if (f.enabled !== '0' && f.enabled !== '1' && f.enabled !== 'true' && f.enabled !== 'false') {
       return fail('expected enabled=0|1');
     }
+    const wasEasy = Boolean(S.easyMode);
     S.easyMode = f.enabled === '1' || f.enabled === 'true';
     if (f.apply_preset === '1' || f.apply_preset === 'true') {
-      S.featuresDisabled = S.easyMode ? new Set(demoEasyModeDisabled) : new Set();
+      if (S.easyMode) {
+        if (!wasEasy) S.easyModePrevDisabled = new Set(demoDisabled());
+        S.featuresDisabled = new Set(demoEasyModeDisabled);
+      } else if (wasEasy) {
+        S.featuresDisabled = new Set(S.easyModePrevDisabled || []);
+        S.easyModePrevDisabled = new Set();
+      }
     }
     return reply({ ok: true, easy_mode: Boolean(S.easyMode), ...demoFeaturesJson(false) });
   });

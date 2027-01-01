@@ -4105,11 +4105,23 @@ static void testSoundboardConfiguration() {
         assert(sbApp.featureEnabled(audiox::features::Feature::Bluetooth));
         assert(sbApp.featureEnabled(audiox::features::Feature::Volume));
 
-        // Switching back to Full Mode with apply_preset=1 restores all features.
+        // Switching back to Full Mode with apply_preset=1 restores all features (fresh state).
         const std::string easyOff = "enabled=0&apply_preset=1";
         assert(sendReq("POST", "/api/easy_mode", easyOff.data(), easyOff.size()).find("200 OK") != std::string::npos);
         assert(sbConfig.readConfigFile().easyMode == 0U);
         assert(sbApp.featuresDisabledBits.load() == 0U);
+
+        // Custom Full Mode flags are preserved across Easy Mode ON -> OFF.
+        const std::string disableDesktop = "id=desktop&enabled=0";
+        assert(sendReq("POST", "/api/features", disableDesktop.data(), disableDesktop.size()).find("200 OK") != std::string::npos);
+        assert(!sbApp.featureEnabled(audiox::features::Feature::Desktop));
+        assert(sendReq("POST", "/api/easy_mode", easyOn.data(), easyOn.size()).find("200 OK") != std::string::npos);
+        assert(sbConfig.readConfigFile().easyMode == 1U);
+        assert(sendReq("POST", "/api/easy_mode", easyOff.data(), easyOff.size()).find("200 OK") != std::string::npos);
+        assert(sbConfig.readConfigFile().easyMode == 0U);
+        assert(!sbApp.featureEnabled(audiox::features::Feature::Desktop));
+        assert(sbApp.featureEnabled(audiox::features::Feature::Scripts));
+        assert(sbApp.featureEnabled(audiox::features::Feature::Midi));
 
         // Fresh install (no config.txt) defaults to Easy Mode + beginner feature preset.
         assert(unlink("config/config.txt") == 0);

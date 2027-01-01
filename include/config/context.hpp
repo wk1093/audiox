@@ -154,6 +154,7 @@ struct ConfigData {
     uint32_t schemaVersion;
     HatFanCurve hatFanCurve;
     audiox::features::FeatureFlags features;
+    audiox::features::FeatureFlags easyModePrevFeatures;
 };
 
 bool applyScriptSetting(ConfigData &config, const char *key, const ScriptStateEntry &value);

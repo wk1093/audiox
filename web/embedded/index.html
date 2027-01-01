@@ -114,7 +114,7 @@
             <canvas id="graph-canvas"></canvas>
           </div>
           <section id="scene-routing-conflict" class="card small" role="alert" hidden>Scene recalled on device. Download your wire draft, then load active routing.</section>
-          <details id="scenes-menu" class="scenes-menu">
+          <details id="scenes-menu" class="scenes-menu" data-feature="routing.scenes">
             <summary>Scenes</summary>
             <section id="scenes-panel" class="stack"></section>
           </details>
@@ -195,7 +195,7 @@
 
     <section class="page" data-page="effects">
       <div class="effects-layout">
-        <section class="card plugin-manager">
+        <section class="card plugin-manager" data-feature="effects.plugins">
           <h2>Plugins</h2>
           <p class="small plugin-warning">Plugins are native code that runs inside the audio engine. A malicious or faulty plugin can disrupt audio, read or damage device data, and its custom UI can show misleading controls. Install only .axm packages from authors you trust.</p>
           <div class="plugin-install">
@@ -250,7 +250,7 @@
             <span class="small" id="vol-cc-status">Use Assign CC to map a hardware control.</span>
           </div>
           <label class="vol-effect-filter"><input id="vol-show-effects" type="checkbox"> Show effect channels</label>
-          <button id="btn-vol-spectrum" class="flat" type="button" aria-haspopup="dialog" aria-controls="spectrum-dialog">Spectrum</button>
+          <button id="btn-vol-spectrum" class="flat" type="button" aria-haspopup="dialog" aria-controls="spectrum-dialog" data-feature="routing.meters">Spectrum</button>
           <button id="btn-vol-refresh" class="flat">Refresh</button>
         </div>
         <p id="vol-effect-summary" class="small" role="status"></p>
@@ -274,11 +274,11 @@
             <button id="btn-sb-stop-all" class="warn">Stop All</button>
             <button id="btn-sb-refresh" class="flat sb-edit-only">Refresh</button>
           </div>
-          <button id="btn-fb-view" class="flat" type="button" aria-pressed="false">Show Soundboard on Display</button>
+          <button id="btn-fb-view" class="flat" type="button" aria-pressed="false" data-feature="controls.framebuffer">Show Soundboard on Display</button>
         </div>
 
         <div class="sb-edit-tools sb-edit-only">
-        <details class="card sb-setup-panel" id="sb-grid-settings">
+        <details class="card sb-setup-panel" id="sb-grid-settings" data-feature="soundboard.grid">
           <summary>Layout &amp; MIDI setup</summary>
           <div class="stack sb-panel-content">
           <p class="small">Set the pad layout and MIDI grid calibration.</p>

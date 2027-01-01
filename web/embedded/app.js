@@ -205,9 +205,11 @@ function registerPluginTemplates(plugins) {
     const type = pluginTemplateNodeType(id);
     const label = `${plugin.name || id} (plugin)`;
     const existing = lite.registered_node_types[type];
+    const pluginFilter = (typeof isFeatureEnabled === 'function' && !isFeatureEnabled('effects.plugins'))
+      ? 'audiox-internal' : 'audiox';
     if (existing) {
       existing.title = label;
-      existing.filter = 'audiox';
+      existing.filter = pluginFilter;
       continue;
     }
     function AudioxPluginEffectNode() {
@@ -220,7 +222,7 @@ function registerPluginTemplates(plugins) {
       this.addOutput('out 2', 'audio');
     }
     AudioxPluginEffectNode.title = label;
-    AudioxPluginEffectNode.filter = 'audiox';
+    AudioxPluginEffectNode.filter = pluginFilter;
     lite.registerNodeType(type, AudioxPluginEffectNode);
   }
 }
@@ -880,4 +882,3 @@ loadLightConfig();
 loadLightDim();
 loadSamplerConfig();
 loadTuningConfig();
-loadFeatureToggles();

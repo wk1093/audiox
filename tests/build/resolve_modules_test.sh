@@ -109,6 +109,9 @@ for SEEDS in bootmod depmod; do
         if [[ "$BOARD" == pi5 ]]; then
             grep -Fxq "$FAN_PATH" "$WORK/out/module-load.base.list"
             [[ "$(cat "$WORK/out/modules_staging/$KV/kernel/drivers/hwmon/pwm-fan.ko")" == "fake module" ]]
+        elif [[ "$BOARD" == pi4 && "$SEEDS" == depmod ]]; then
+            ! grep -Fq "$FAN_PATH" "$WORK/out/module-load.list"
+            [[ "$(cat "$WORK/out/modules_staging/$KV/kernel/drivers/hwmon/pwm-fan.ko")" == "fake module" ]]
         else
             ! grep -Fq "$FAN_PATH" "$WORK/out/module-load.list"
             [[ ! -e "$WORK/out/modules_staging/$KV/kernel/drivers/hwmon/pwm-fan.ko" ]]

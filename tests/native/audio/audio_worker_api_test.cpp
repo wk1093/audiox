@@ -23,11 +23,12 @@ audiox::tuning::TuningConfig AudioContext::getTuningConfig() const {
     std::lock_guard<std::mutex> lock(tuningMutex);
     return tuningConfig;
 }
-void AudioContext::setTuningConfig(const audiox::tuning::TuningConfig &cfg) {
+void AudioContext::setTuningConfig(const audiox::tuning::TuningConfig &cfg, uint32_t explicitSeq) {
     std::lock_guard<std::mutex> lock(tuningMutex);
     tuningConfig = cfg;
     audiox::tuning::buildTuningTable(tuningConfig, tuningTable);
-    tuningSeq.fetch_add(1U, std::memory_order_release);
+    if (explicitSeq != 0U) tuningSeq.store(explicitSeq, std::memory_order_release);
+    else tuningSeq.fetch_add(1U, std::memory_order_release);
 }
 audiox::plugin::PluginHost::~PluginHost() {}
 size_t AudioContext::copyDeviceInfos(AudioDeviceInfo *, size_t) const { return 0; }

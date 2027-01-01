@@ -820,4 +820,10 @@ test('MIDI tuning controls load, switch modes, save EDO/JI, and import/clear Sca
   assert.equal(get('tuning_mode').value, 'edo');
   assert.equal(get('btn-tuning-scala-clear').disabled, true);
   assert.match(notices.at(-1)[0], /Scala scale cleared/);
+
+  const callsBeforeOversize = calls.length;
+  get('tuning-scala-file').files = [{ name: 'huge.scl', text: async () => 'x'.repeat(26000) }];
+  await context.importScalaFile();
+  assert.equal(calls.length, callsBeforeOversize);
+  assert.match(notices.at(-1)[0], /too large for WebUI upload/);
 });

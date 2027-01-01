@@ -399,7 +399,7 @@ struct AudioContext {
     void syncSoundSynths(const MidiMapData &map);
     void setActiveInstrumentTarget(const char *effectId);
     void setSamplerSelection(const char *sfxBasename, uint8_t rootNote);
-    void setTuningConfig(const audiox::tuning::TuningConfig &cfg);
+    void setTuningConfig(const audiox::tuning::TuningConfig &cfg, uint32_t explicitSeq = 0);
     audiox::tuning::TuningConfig getTuningConfig() const;
     audiox::tuning::TuningTable getTuningTable() const;
     float notePitchRatio(uint8_t note, uint8_t rootNote) const;

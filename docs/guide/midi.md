@@ -154,7 +154,9 @@ for the current AudioX session and does not change saved effect gains. It
 scales only the generated sound for built-in synths, or the output of an
 active third-party instrument plugin. It does not change sampler volume.
 In Normal mode, use the enabled **Keyboard Channel**; in **Synth / Keyboard**
-mode, any channel can set the level.
+mode, any channel can set the level. Note that CC7 is captured locally on the
+keyboard channel even while the sampler is active (so it does not pass through
+to the USB host in `unmapped` mode), while leaving sampler volume unchanged.
 
 Built-in synthesizers (**Harp Synth** and **Piano Synth (WIP)**) and MIDI-capable
 `.axm` plugins (`midi=1`) can hook into the same configured **Keyboard Channel**
@@ -168,6 +170,19 @@ as the sampler:
   from all Normal controller channels and Synth / Keyboard devices, alongside
   whichever instrument or sampler is active. Passthrough Only suppresses Normal
   devices' local MIDI hooks.
+
+## Global tuning
+
+Use the **Tuning** card on the **MIDI** page to set the global pitch system for all built-in synthesizers, external MIDI plugins (translated via nearest key and pitch bend), and pitched sampler playback. Built-in synths receive resolved frequencies (Hz) rather than raw MIDI note numbers.
+
+- **Equal Division (EDO)**: 1–999 equal divisions per octave (default `12`), with quick preset suggestions (`12`, `19`, `24`, `31`, `53`).
+- **Just Intonation**: built-in 12-note presets — **5-Limit (Ptolemaic)**, **Pythagorean (3-Limit)**, **7-Limit (Septimal)**, **Quarter-Comma Meantone**, and **Harmonic Series (16–32)**.
+- **Custom Scala (`.scl`)**: upload a `.scl` file supporting comments (`!`), description, 1–128 degrees, cents, rational ratios (`num/den`), integer ratios (`num/1`), and non-octave equaves (such as tritave scales). WebUI uploads are hex-encoded and limited to ~24 KiB; raw API uploads accept up to 48 KiB.
+- **Root MIDI Note & Reference Frequency**: anchor degree `0` (`1/1`) to any MIDI note (`0`–`127`, default `69` / A4) and frequency (`20`–`2000` Hz, default `440`).
+- **SoundFont percussion**: MIDI channel 9 preserves standard GM percussion key mapping instead of applying microtonal retuning.
+- **Mid-note tuning changes**: active notes are tracked per node so changing tuning while holding keys still releases cleanly without stuck notes.
+
+Tuning settings persist in `config/midi_map.txt` and are included in backups.
 
 ## Looper pedal effect
 

@@ -24,7 +24,7 @@ They are not paths on the computer running your browser.
 | `config/config.txt` | Active USB configuration and persistent view/playback preferences |
 | `config/config.staging.txt` | Staged configuration saved before USB reload |
 | `config/routing.txt` | Saved signal connections and routing-helper configuration |
-| `config/midi_map.txt` | Sound/action/CC mappings, sampler, lighting, effects, and sound order |
+| `config/midi_map.txt` | Sound/action/CC mappings, sampler, global tuning, lighting, effects, and sound order |
 | `config/scripts.txt` | Named script definitions, trigger bindings, and permissions |
 | `config/scripts/` | Script-owned persistent options and custom files |
 | `config/scenes/` | Named setup scenes |
@@ -221,6 +221,8 @@ See [Routing](./routing) for connection syntax and graph limitations, and
 | `GET /api/midi/mappings`, `POST /api/midi/mapping/set`, `/delete` | Sound note bindings |
 | `GET /api/midi/actions`, `POST /api/midi/action/set`, `/delete` | `stop_all`, `sampler_toggle`, and `passthrough_toggle` note mappings |
 | `GET` / `POST /api/midi/sampler_config` | Sampler keyboard enable, channel, and root note |
+| `GET` / `POST` / `PUT /api/midi/tuning` | Global tuning mode (`edo`, `just`, `scala`), EDO (`1`–`999`), Just Intonation preset, root note, and reference Hz |
+| `POST` / `PUT` / `DELETE /api/midi/tuning/scala` | Import (raw `.scl` up to 48 KiB or `name_hex`/`scl_hex`) or clear the custom Scala scale |
 | `GET` / `POST /api/midi/light_config` | Global LED output channel and state velocities |
 | `GET /api/midi/light_sounds`, `POST /api/midi/light_sound/set`, `/delete` | Per-sound light overrides |
 | `POST /api/midi/light_refresh` | Resend current LEDs |

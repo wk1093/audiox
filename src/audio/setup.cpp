@@ -661,7 +661,7 @@ void AudioContext::syncSoundSynths(const MidiMapData &map) {
     setTuningConfig(map.tuning);
 }
 
-void AudioContext::setTuningConfig(const audiox::tuning::TuningConfig &cfg) {
+void AudioContext::setTuningConfig(const audiox::tuning::TuningConfig &cfg, uint32_t explicitSeq) {
     audiox::tuning::TuningConfig normalized = cfg;
     audiox::tuning::normalizeTuningConfig(normalized);
     audiox::tuning::TuningTable table{};
@@ -671,7 +671,11 @@ void AudioContext::setTuningConfig(const audiox::tuning::TuningConfig &cfg) {
         tuningConfig = normalized;
         tuningTable = table;
     }
-    tuningSeq.fetch_add(1U, std::memory_order_release);
+    if (explicitSeq != 0U) {
+        tuningSeq.store(explicitSeq, std::memory_order_release);
+    } else {
+        tuningSeq.fetch_add(1U, std::memory_order_release);
+    }
 }
 
 audiox::tuning::TuningConfig AudioContext::getTuningConfig() const {

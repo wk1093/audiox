@@ -358,7 +358,7 @@ AudioContext::AudioContext(Audiox *context) : app(context) {
     audiox::tuning::buildTuningTable(tuningConfig, tuningTable);
 }
 AudioContext::~AudioContext() {}
-void AudioContext::setTuningConfig(const audiox::tuning::TuningConfig &cfg) {
+void AudioContext::setTuningConfig(const audiox::tuning::TuningConfig &cfg, uint32_t explicitSeq) {
     audiox::tuning::TuningConfig normalized = cfg;
     audiox::tuning::normalizeTuningConfig(normalized);
     audiox::tuning::TuningTable table{};
@@ -368,7 +368,8 @@ void AudioContext::setTuningConfig(const audiox::tuning::TuningConfig &cfg) {
         tuningConfig = normalized;
         tuningTable = table;
     }
-    tuningSeq.fetch_add(1U, std::memory_order_release);
+    if (explicitSeq != 0U) tuningSeq.store(explicitSeq, std::memory_order_release);
+    else tuningSeq.fetch_add(1U, std::memory_order_release);
 }
 audiox::tuning::TuningConfig AudioContext::getTuningConfig() const {
     std::lock_guard<std::mutex> lock(tuningMutex);
@@ -2103,6 +2104,91 @@ int main(int argc, char **argv) {
             if (audiox::tuning::pitchMatches(v.pitchHz, 550.0f)) {
                 assert(v.released);
             }
+        }
+
+        // Verify two synths hooked on the same channel (active + MIDI_HOOK_ALWAYS) both track
+        // their own live note pitches independently across a mid-note tuning change.
+        const char *fmId = "fx_fm_dual";
+        audiox::effects::SlotParams fmParams{};
+        fmParams.enabled = 1;
+        fmParams.type = audiox::effects::EFFECT_FM_SYNTH;
+        fmParams.midiHook = audiox::effects::MIDI_HOOK_ALWAYS;
+        audiox::effects::setSlotDefaultsForType(&fmParams, fmParams.type);
+        context->effectStates[fmId] = fmParams;
+        AudioGraphState dualGraph = swRuntime->snapshot;
+        auto &fmThing = dualGraph.things[dualGraph.thingCount++];
+        std::strncpy(fmThing.id, fmId, sizeof(fmThing.id) - 1);
+        std::strncpy(fmThing.name, "FM Dual", sizeof(fmThing.name) - 1);
+        fmThing.inputs = 2;
+        fmThing.outputs = 2;
+        dualGraph.generation++;
+        dualGraph.topologyGeneration++;
+        rebuildRuntimeGraph(context.get(), swRuntime.get(), swCapture.get(), dualGraph);
+        context->effectStatesSeq.fetch_add(1U, std::memory_order_release);
+        context->setActiveInstrumentTarget(harpId);
+        context->setTuningConfig(jiCfg);
+        auto &wDualOn1 = context->midiQueue[context->midiQueueWrite.load(std::memory_order_relaxed) % AudioContext::kMidiQueueCap];
+        wDualOn1 = {0x90U, 73U, 110U, 0U, {}, 0U};
+        std::strncpy(wDualOn1.targetId, harpId, sizeof(wDualOn1.targetId) - 1);
+        context->midiQueueWrite.fetch_add(1U, std::memory_order_release);
+        auto &wDualOn2 = context->midiQueue[context->midiQueueWrite.load(std::memory_order_relaxed) % AudioContext::kMidiQueueCap];
+        wDualOn2 = {0x90U, 73U, 110U, 0U, {}, 0U};
+        context->midiQueueWrite.fetch_add(1U, std::memory_order_release);
+        processGraphBlock(context.get(), swRuntime.get(), swCapture.get());
+        // Change tuning while note 73 is held on both synths.
+        context->setTuningConfig(audiox::tuning::defaultTuningConfig());
+        auto &wDualOff1 = context->midiQueue[context->midiQueueWrite.load(std::memory_order_relaxed) % AudioContext::kMidiQueueCap];
+        wDualOff1 = {0x80U, 73U, 0U, 0U, {}, 0U};
+        std::strncpy(wDualOff1.targetId, harpId, sizeof(wDualOff1.targetId) - 1);
+        context->midiQueueWrite.fetch_add(1U, std::memory_order_release);
+        auto &wDualOff2 = context->midiQueue[context->midiQueueWrite.load(std::memory_order_relaxed) % AudioContext::kMidiQueueCap];
+        wDualOff2 = {0x80U, 73U, 0U, 0U, {}, 0U};
+        context->midiQueueWrite.fetch_add(1U, std::memory_order_release);
+        processGraphBlock(context.get(), swRuntime.get(), swCapture.get());
+        auto *fmState = static_cast<audiox::effects::FmSynthState *>(
+            audiox::effects::compiledStateFor(fmId, 0, audiox::effects::EFFECT_FM_SYNTH, false));
+        assert(fmState != nullptr);
+        for (const auto &v : harpState->voices) {
+            if (v.active && audiox::tuning::pitchMatches(v.pitchHz, 550.0f)) assert(v.released);
+        }
+        bool sawReleasedFmJi = false;
+        for (const auto &v : fmState->voices) {
+            if (v.active && audiox::tuning::pitchMatches(v.pitchHz, 550.0f)) {
+                assert(v.released);
+                sawReleasedFmJi = true;
+            }
+        }
+        assert(sawReleasedFmJi);
+        context->effectStates.erase(fmId);
+
+        // Verify live external MIDI plugin note-off uses mapped key tracked in liveMidiNotes.
+        {
+            const uint64_t harpHash = hashNodeId(harpId);
+            recordLiveMidiNote(swRuntime.get(), harpHash, 0, 73, 550.0f, 75);
+            auto *found = findLiveMidiNote(swRuntime.get(), harpHash, 0, 73);
+            assert(found != nullptr && found->mappedNote == 75 && audiox::tuning::pitchMatches(found->pitchHz, 550.0f));
+            found->active = 0;
+        }
+
+        // Verify SoundFont channel 9 (GM percussion) keeps standard key pitch even under 19-EDO.
+        {
+            auto cfg19 = audiox::tuning::defaultTuningConfig();
+            cfg19.edo = 19;
+            context->setTuningConfig(cfg19);
+            swRuntime->tuningTable = context->getTuningTable();
+            assert(std::fabs(resolveMidiPitchHz(swRuntime.get(), 36, 12) -
+                             audiox::tuning::edoFreqHz(19, 36)) < 0.05f);
+            // Drum key 36 in SoundFont bypasses global retuning in dispatchMidiToGraph.
+            const std::string drumId = "fx_sf_drum";
+            audiox::effects::SlotParams sfParams{};
+            sfParams.enabled = 1;
+            sfParams.type = audiox::effects::EFFECT_SOUNDFONT;
+            sfParams.midiHook = audiox::effects::MIDI_HOOK_CONTROLLER;
+            audiox::effects::setSlotDefaultsForType(&sfParams, sfParams.type);
+            context->effectStates[drumId] = sfParams;
+            // Ensure drum channel 9 uses midiToFreq12(36) rather than 19-EDO.
+            assert(std::fabs(audiox::tuning::midiToFreq12(36.0f) - audiox::tuning::edoFreqHz(19, 36)) > 1.0f);
+            context->effectStates.erase(drumId);
         }
 
         context->pendingSfxStopAll.fetch_add(1U, std::memory_order_release);

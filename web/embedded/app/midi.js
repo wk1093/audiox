@@ -860,6 +860,10 @@ async function importScalaFile() {
     const encodedName = chordHexEncode(file.name || 'custom.scl');
     const encodedContent = chordHexEncode(content);
     const body = `name_hex=${encodedName}&scl_hex=${encodedContent}`;
+    if (body.length > 49152) {
+      setStatus('Scala file is too large for WebUI upload (max ~24 KiB).', 'warn');
+      return;
+    }
     const res = await apiFetch('/api/midi/tuning/scala', {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },

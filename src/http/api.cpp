@@ -2782,6 +2782,22 @@ static std::string buildMidiTuningJson(const audiox::tuning::TuningConfig &raw, 
 	return out;
 }
 
+static bool bodyHasKey(const char *body, size_t body_len, const char *key) {
+	if (!body || !key || !key[0]) return false;
+	const size_t keyLen = strlen(key);
+	size_t pos = 0;
+	while (pos < body_len) {
+		size_t end = pos;
+		while (end < body_len && body[end] != '&' && body[end] != '\n' && body[end] != '\r') ++end;
+		if (end - pos > keyLen && memcmp(body + pos, key, keyLen) == 0 && body[pos + keyLen] == '=') {
+			return true;
+		}
+		pos = end;
+		while (pos < body_len && (body[pos] == '&' || body[pos] == '\n' || body[pos] == '\r')) ++pos;
+	}
+	return false;
+}
+
 static bool hexValueFromBody(const char *body, size_t body_len, const char *key, std::string &out) {
 	if (!body || !key || !key[0]) return false;
 	const size_t keyLen = strlen(key);
@@ -2954,11 +2970,19 @@ static int handleMidiTuningScala(HttpServer *server,
 	std::string decodedScl;
 	const char *sclData = body;
 	size_t sclLen = body_len;
-	const bool hasHexPayload = hexValueFromBody(body, body_len, "scl_hex", decodedScl);
-	if (hasHexPayload) {
+	const bool hasSclHexKey = bodyHasKey(body, body_len, "scl_hex");
+	if (hasSclHexKey) {
+		if (!hexValueFromBody(body, body_len, "scl_hex", decodedScl)) {
+			static const char bad[] = "invalid hex-encoded Scala payload\n";
+			return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+		}
 		sclData = decodedScl.data();
 		sclLen = decodedScl.size();
-		(void)hexValueFromBody(body, body_len, "name_hex", decodedName);
+		if (bodyHasKey(body, body_len, "name_hex") &&
+			!hexValueFromBody(body, body_len, "name_hex", decodedName)) {
+			static const char bad[] = "invalid hex-encoded Scala filename\n";
+			return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+		}
 	}
 
 	MidiMapData data = server->app->config->readMidiMapFile();

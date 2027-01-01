@@ -4023,6 +4023,14 @@ static void testSoundboardConfiguration() {
 
         const std::string badScl = "Broken\n2\n1/0\n2/1\n";
         assert(sendReq("POST", "/api/midi/tuning/scala", badScl.data(), badScl.size()).find("400 Bad Request") != std::string::npos);
+        const std::string badHexScl = "name_hex=746573742e73636c&scl_hex=ZZZZ";
+        const std::string badHexResp = sendReq("POST", "/api/midi/tuning/scala", badHexScl.data(), badHexScl.size());
+        assert(badHexResp.find("400 Bad Request") != std::string::npos);
+        assert(badHexResp.find("invalid hex-encoded Scala payload") != std::string::npos);
+        const std::string badNameHex = "name_hex=ZZ&scl_hex=61";
+        const std::string badNameResp = sendReq("POST", "/api/midi/tuning/scala", badNameHex.data(), badNameHex.size());
+        assert(badNameResp.find("400 Bad Request") != std::string::npos);
+        assert(badNameResp.find("invalid hex-encoded Scala filename") != std::string::npos);
         const std::string goodScl =
             "! test.scl\n"
             "Custom 3-note\n"

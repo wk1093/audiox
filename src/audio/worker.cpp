@@ -700,8 +700,7 @@ bool applyControl(AudioContext &ctx, const Control &control,
     ctx.samplerSlotIndex.store(control.samplerSlot, std::memory_order_release);
     ctx.samplerRootNote.store(control.samplerRootNote, std::memory_order_release);
     if (ctx.tuningSeq.load(std::memory_order_relaxed) != control.tuningSequence) {
-        ctx.setTuningConfig(control.tuning);
-        ctx.tuningSeq.store(control.tuningSequence, std::memory_order_release);
+        ctx.setTuningConfig(control.tuning, control.tuningSequence);
     }
     ctx.activeInstrumentSeq.fetch_add(1U, std::memory_order_release);
     if (ctx.routingGraphPublished.generation != control.graph.generation) {

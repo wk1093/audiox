@@ -23,7 +23,7 @@ constexpr float kTuningMaxHz = 20000.0f;
 constexpr uint8_t kMaxScalaDegrees = 128U;
 constexpr size_t kScalaNameMax = 64U;
 constexpr size_t kScalaDescMax = 96U;
-constexpr size_t kScalaMaxInputBytes = 65536U;
+constexpr size_t kScalaMaxInputBytes = 49152U;
 
 enum TuningMode : uint8_t {
     TUNING_EDO = 0,
@@ -365,7 +365,7 @@ inline bool parseScalaScale(const char *text,
         return false;
     };
     if (!text || len == 0) return fail("Empty Scala file");
-    if (len > kScalaMaxInputBytes) return fail("Scala file is too large (max 64 KiB)");
+    if (len > kScalaMaxInputBytes) return fail("Scala file is too large (max 48 KiB)");
 
     bool haveDesc = false;
     bool haveCount = false;

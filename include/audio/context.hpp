@@ -17,6 +17,7 @@
 #include "audio/effects/slot.hpp"
 #include "audio/effects/soundfont.hpp"
 #include "audio/midi_clip.hpp"
+#include "audio/tuning.hpp"
 #include "audio/plugin_host.hpp"
 #include "audio/gadget_volume.hpp"
 #include "audio/bluetooth_stream.hpp"
@@ -117,6 +118,7 @@ struct AudioDeviceInfo {
     uint8_t hasCapture;
     uint8_t isUsb;
     uint8_t isGadget;
+    uint8_t hatChannels;
     uint8_t playbackChannels;
     uint8_t captureChannels;
     char nodeName[64];
@@ -202,6 +204,12 @@ struct AudioContext {
     int processingThreadStarted;
     std::atomic<int> processingThreadRun;
     std::atomic<uint64_t> processingProgressAtMs{0};
+    std::atomic<bool> hatAudioEnabled{false};
+    std::atomic<uint64_t> hatCaptureProgressAtMs{0};
+    std::atomic<uint64_t> hatPlaybackProgressAtMs{0};
+    std::atomic<uint64_t> hatStreamFaultSequence{0};
+    std::atomic<uint64_t> hatSilenceRequest{1};
+    std::atomic<uint64_t> hatSilenceAck{0};
     std::atomic<uint32_t> processingGraphGeneration{0};
     audiox::graph::CompileStatus nativeCompileStatus;
     AudioWorkerSupervisor *workerSupervisor{nullptr};
@@ -257,10 +265,15 @@ struct AudioContext {
     std::unordered_map<std::string, uint16_t> soundEdoLinks;
     mutable std::mutex soundSynthsMutex;
     std::string activeInstrumentTarget;
+    std::atomic<uint8_t> instrumentVolume{127};
     std::string samplerSelectedName;
     std::atomic<int16_t> samplerSlotIndex{-1};
     std::atomic<uint8_t> samplerRootNote{60};
     std::atomic<uint32_t> activeInstrumentSeq{1};
+    audiox::tuning::TuningConfig tuningConfig{};
+    audiox::tuning::TuningTable tuningTable{};
+    mutable std::mutex tuningMutex;
+    std::atomic<uint32_t> tuningSeq{1};
     struct ScriptSoundEvent {
         char sound[MIDI_SFX_PATH_MAX]{};
         bool started{false};
@@ -386,6 +399,10 @@ struct AudioContext {
     void syncSoundSynths(const MidiMapData &map);
     void setActiveInstrumentTarget(const char *effectId);
     void setSamplerSelection(const char *sfxBasename, uint8_t rootNote);
+    void setTuningConfig(const audiox::tuning::TuningConfig &cfg, uint32_t explicitSeq = 0);
+    audiox::tuning::TuningConfig getTuningConfig() const;
+    audiox::tuning::TuningTable getTuningTable() const;
+    float notePitchRatio(uint8_t note, uint8_t rootNote) const;
     bool resolveMidiSoundTarget(const char *sfxPath,
                                 char *outEffectId,
                                 size_t outSz,

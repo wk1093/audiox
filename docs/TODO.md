@@ -33,6 +33,17 @@ Maybe replace this with using github issues eventually, this works for now since
   - [ ] Design modular synth modules.
   - [ ] IMPORTANT: Sell the hardware as an incomplete package without the Pi, just the custom PCBs for power, audio interface, and stuff. This allows us to bypass the FCC requirement because selling it integrated with the Pi could require bluetooth certification (maybe look into this further)
 
+
+## Hardware TODO
+- [ ] Make hole for pi 5 display (only pi 4 display has a cutout)
+- [ ] Make cutout for pi 4 reverse ethernet layout to pi 5
+- [ ] Move fan pin to hardware PWM so we don't use software PWM
+- [x] AudioX HAT v1 on Pi 4: power, first stereo input/output pair, and HAT fan control verified on hardware. (RPM report not working)
+- [ ] AudioX HAT v1 on Pi 5:
+  - [x] From a cold boot, verify detection, recheck, and immediate activation after confirmation. Reboot and check that confirmation persists.
+  - [x] Route and test each of the four stereo input/output pairs individually, then test all eight capture and eight playback channels together.
+  - [ ] Verify the Pi 5 power button and HAT fan. Check that the HAT curve applies live, reports RPM, and leaves the built-in fan header unchanged.
+
 ## Hardware stuff
 
 Design a spec for a modular synth type thing. It will be like a mini-eurorack, using 3.5mm jacks instead of 1/4 inch jacks, and it will be designed to be good, but budget friendly (single pcb for a module and some 3d printed parts). Basically everything will be CV, since you don't want to have to reach through cables to get to a knob. and there will be simple modules that is just an array of knobs and CV outputs. Eventually I might even make haptic software-controlled knobs, so that when a value is changed via software, the knob will move to that position. I could even use brushless and an absolute encoder so that the knob's boundaries and click positions are completely software controlled. This would allow for a lot of flexibility, and would be a really cool feature. But that is a long way off, and I will probably just make simple modules with knobs and CV outputs for now.

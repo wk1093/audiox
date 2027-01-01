@@ -23,8 +23,49 @@ function pi5FanEditorFrom(settings) {
   };
 }
 
+let editingHatFan = false;
+let hatFanAvailable = false;
+let hatFanSettings = null;
+let hatFanLoading = false;
+function currentFanCurve() {
+  return editingHatFan && hatFanSettings ? hatFanSettings : state.pi5FanEditor;
+}
+function canSaveFanCurve() {
+  return editingHatFan ? hatFanAvailable && Boolean(hatFanSettings)
+    : state.pi5FanIsPi5 && state.pi5FanSettingsLoaded;
+}
+function canEditFanCurve() {
+  return canSaveFanCurve() || (!editingHatFan && !state.pi5FanIsPi5);
+}
+function canAdjustFanCurve() {
+  return canEditFanCurve() && (!editingHatFan || currentFanCurve().enabled);
+}
+function fanDirty() {
+  AudioxUI.setUnsaved(editingHatFan ? 'hat-fan' : 'pi5-fan', canSaveFanCurve());
+}
+
+function updateHatFan(hat, board) {
+  const fan = hat.fan;
+  const supported = board === 'pi4' || board === 'pi5';
+  const available = supported && hat.confirmed && Number.isInteger(fan?.pwm);
+  const text = available
+    ? `Fan: PWM ${fan.pwm}/255 · ${Number.isInteger(fan.rpm) ? `${fan.rpm} RPM` : 'RPM unavailable'}`
+    : hat.overlay_applied && hat.confirmed ? 'Fan driver not ready. Check System logs if this persists.'
+    : 'Fan settings require a confirmed HAT.';
+  const details = document.getElementById('sysinfo-hat-fan');
+  details.hidden = !supported || !hat.confirmed;
+  details.textContent = text;
+  const button = document.getElementById('btn-hat-fan-open');
+  button.hidden = !supported || !hat.confirmed;
+  button.disabled = !available;
+  document.getElementById('hat-fan-live').textContent = text;
+  const changed = available !== hatFanAvailable;
+  hatFanAvailable = available;
+  if (changed && editingHatFan && document.getElementById('pi5-fan-dialog').open) renderPi5FanCurve();
+}
+
 function renderPi5FanCurve() {
-  const { temperatures, speeds, hysteresis } = state.pi5FanEditor;
+  const { temperatures, speeds, hysteresis, enabled } = currentFanCurve();
   const svg = document.getElementById('pi5-fan-graph');
   const save = document.getElementById('btn-pi5-fan-save');
   const reset = document.getElementById('btn-pi5-fan-reset');
@@ -32,7 +73,7 @@ function renderPi5FanCurve() {
   const summary = document.getElementById('pi5-fan-curve-summary');
   if (!svg || !save || !reset || !hysteresisControl || !summary) return;
 
-  const ready = !state.pi5FanIsPi5 || state.pi5FanSettingsLoaded;
+  const ready = canAdjustFanCurve();
   const left = 82, right = 724, top = 38, bottom = 334;
   const x = (temperature) => left + (temperature - 40) / 40 * (right - left);
   const y = (speed) => bottom - speed / 255 * (bottom - top);
@@ -75,6 +116,9 @@ function renderPi5FanCurve() {
     <text x="${(left + right) / 2}" y="396" text-anchor="middle">CPU TEMPERATURE · °C</text>`;
   svg.classList.toggle('is-disabled', !ready);
   svg.setAttribute('aria-disabled', String(!ready));
+  const enabledControl = document.getElementById('pi5-fan-enabled');
+  enabledControl.checked = editingHatFan && enabled === true;
+  enabledControl.disabled = !editingHatFan || !canEditFanCurve();
   hysteresisControl.value = String(hysteresis);
   const maxHysteresis = Math.min(15, ...temperatures.slice(1).map((value, index) => value - temperatures[index] - 1));
   hysteresisControl.max = String(Math.max(1, maxHysteresis));
@@ -90,13 +134,14 @@ function renderPi5FanCurve() {
     row.append(label, value);
     return row;
   }));
-  save.disabled = !state.pi5FanIsPi5 || !ready;
+  save.disabled = !canSaveFanCurve();
+  reset.hidden = editingHatFan;
   reset.disabled = !ready;
 }
 
 function editPi5FanPoint(index, temperatureDelta, speedDelta, keepFocus = false) {
-  const curve = state.pi5FanEditor;
-  if (state.pi5FanIsPi5 && !state.pi5FanSettingsLoaded) return;
+  const curve = currentFanCurve();
+  if (!canAdjustFanCurve()) return;
   const minTemperature = index === 0 ? 40 : curve.temperatures[index - 1] + curve.hysteresis + 1;
   const maxTemperature = index === 3 ? 80 : curve.temperatures[index + 1] - curve.hysteresis - 1;
   const minSpeed = index === 0 ? 1 : curve.speeds[index - 1] + 1;
@@ -105,12 +150,13 @@ function editPi5FanPoint(index, temperatureDelta, speedDelta, keepFocus = false)
     Math.min(maxTemperature, curve.temperatures[index] + temperatureDelta));
   curve.speeds[index] = Math.max(minSpeed, Math.min(maxSpeed, curve.speeds[index] + speedDelta));
   renderPi5FanCurve();
-  AudioxUI.setUnsaved('pi5-fan', state.pi5FanIsPi5 && state.pi5FanSettingsLoaded);
+  fanDirty();
   if (keepFocus) document.querySelector(`#pi5-fan-graph [data-step="${index}"]`)?.focus();
 }
 
 function updatePi5FanPointFromPointer(event, index) {
-  if (state.pi5FanIsPi5 && !state.pi5FanSettingsLoaded) return;
+  const curve = currentFanCurve();
+  if (!canAdjustFanCurve()) return;
   const svg = document.getElementById('pi5-fan-graph');
   const matrix = svg.getScreenCTM();
   if (!matrix) return;
@@ -121,7 +167,6 @@ function updatePi5FanPointFromPointer(event, index) {
   const left = 82, right = 724, top = 38, bottom = 334;
   const temperature = Math.round(40 + (position.x - left) / (right - left) * 40);
   const speed = Math.round((bottom - position.y) / (bottom - top) * 255);
-  const curve = state.pi5FanEditor;
   const minTemperature = index === 0 ? 40 : curve.temperatures[index - 1] + curve.hysteresis + 1;
   const maxTemperature = index === 3 ? 80 : curve.temperatures[index + 1] - curve.hysteresis - 1;
   const minSpeed = index === 0 ? 1 : curve.speeds[index - 1] + 1;
@@ -132,59 +177,77 @@ function updatePi5FanPointFromPointer(event, index) {
   curve.temperatures[index] = nextTemperature;
   curve.speeds[index] = nextSpeed;
   renderPi5FanCurve();
-  AudioxUI.setUnsaved('pi5-fan', state.pi5FanIsPi5 && state.pi5FanSettingsLoaded);
+  fanDirty();
 }
 
-async function loadPi5FanSettings() {
-  if (!state.pi5FanIsPi5 || state.pi5FanSettingsLoading) return;
-  state.pi5FanSettingsLoading = true;
+function fanSettingsPath(hat) {
+  return hat ? '/api/system/hat/fan' : '/api/system/fan';
+}
+
+async function loadFanSettings(hat) {
+  if (hat ? (!hatFanAvailable || hatFanLoading)
+    : (!state.pi5FanIsPi5 || state.pi5FanSettingsLoading)) return;
+  if (hat) hatFanLoading = true;
+  else state.pi5FanSettingsLoading = true;
   const status = document.getElementById('pi5-fan-status');
   status.textContent = 'Loading saved fan curve…';
   renderPi5FanCurve();
   try {
-    const response = await apiFetch('/api/system/fan', { cache: 'no-store' });
+    const response = await apiFetch(fanSettingsPath(hat), { cache: 'no-store' });
     const text = (await response.text()).trim();
     if (!response.ok) throw new Error(`${response.status} ${text}`);
     const settings = JSON.parse(text);
-    if (!validFanCurve(settings)) throw new Error('device returned an invalid fan curve');
-    state.pi5FanEditor = pi5FanEditorFrom(settings);
-    state.pi5FanSettingsLoaded = true;
-    AudioxUI.setUnsaved('pi5-fan', false);
-    status.textContent = 'Fan curve loaded. Saved changes apply immediately.';
+    if (!validFanCurve(settings) || (hat && typeof settings.enabled !== 'boolean'))
+      throw new Error('device returned an invalid fan curve');
+    if (hat) hatFanSettings = settings;
+    else {
+      state.pi5FanEditor = pi5FanEditorFrom(settings);
+      state.pi5FanSettingsLoaded = true;
+    }
+    AudioxUI.setUnsaved(hat ? 'hat-fan' : 'pi5-fan', false);
+    if (editingHatFan === hat) status.textContent = hat
+      ? 'Changes apply without restarting. With the custom curve off, the fan runs at full speed.'
+      : 'Fan curve loaded. Saved changes apply immediately.';
     renderPi5FanCurve();
   } catch (error) {
-    status.textContent = `Could not load Pi 5 fan settings: ${error.message}. Close and reopen to retry.`;
+    if (editingHatFan === hat)
+      status.textContent = `Could not load fan settings: ${error.message}. Close and reopen to retry.`;
   } finally {
-    state.pi5FanSettingsLoading = false;
+    if (hat) hatFanLoading = false;
+    else state.pi5FanSettingsLoading = false;
     renderPi5FanCurve();
   }
 }
 
-function openPi5FanDialog() {
+function openPi5FanDialog(hat = false) {
+  editingHatFan = hat;
+  state.pi5FanDragging = undefined;
   const dialog = document.getElementById('pi5-fan-dialog');
   const warning = document.getElementById('pi5-fan-warning');
   const status = document.getElementById('pi5-fan-status');
-  warning.hidden = state.pi5FanIsPi5;
-  if (state.pi5FanIsPi5) {
-    status.textContent = state.pi5FanSettingsLoaded
-      ? status.textContent : 'Loading saved fan curve…';
-  } else {
-    status.textContent = 'Preview mode · saving disabled';
-  }
+  document.getElementById('fan-dialog-device').textContent = hat ? 'AudioX HAT cooling' : 'Raspberry Pi 5 header fan';
+  document.getElementById('pi5-fan-boot-curves').hidden = hat;
+  document.getElementById('pi5-fan-live').hidden = hat;
+  document.getElementById('hat-fan-live').hidden = !hat;
+  document.getElementById('hat-fan-enable').hidden = !hat;
+  warning.hidden = hat || state.pi5FanIsPi5;
+  status.textContent = hat ? 'Changes apply without restarting. With the custom curve off, the fan runs at full speed.'
+    : state.pi5FanIsPi5 ? 'Saved changes apply immediately.' : 'Preview mode · saving disabled';
   renderPi5FanCurve();
   dialog.showModal();
-  if (state.pi5FanIsPi5 && !state.pi5FanSettingsLoaded) loadPi5FanSettings();
+  if (hat ? !hatFanSettings : state.pi5FanIsPi5 && !state.pi5FanSettingsLoaded) void loadFanSettings(hat);
 }
 
 const pi5FanStatus = document.getElementById('pi5-fan-status');
 const pi5FanGraph = document.getElementById('pi5-fan-graph');
-document.getElementById('btn-pi5-fan-open').addEventListener('click', openPi5FanDialog);
+document.getElementById('btn-pi5-fan-open').addEventListener('click', () => openPi5FanDialog());
+document.getElementById('btn-hat-fan-open').addEventListener('click', () => openPi5FanDialog(true));
 document.getElementById('btn-pi5-fan-close').addEventListener('click', () => {
   document.getElementById('pi5-fan-dialog').close();
 });
 pi5FanGraph.addEventListener('pointerdown', (event) => {
   const point = event.target.closest?.('[data-step]');
-  if (!point || (state.pi5FanIsPi5 && !state.pi5FanSettingsLoaded)) return;
+  if (!point || !canAdjustFanCurve()) return;
   state.pi5FanDragging = Number(point.getAttribute('data-step'));
   pi5FanGraph.setPointerCapture(event.pointerId);
   event.preventDefault();
@@ -211,36 +274,44 @@ pi5FanGraph.addEventListener('keydown', (event) => {
   else return;
   event.preventDefault();
 });
+document.getElementById('pi5-fan-enabled').addEventListener('change', (event) => {
+  if (!editingHatFan || !canEditFanCurve()) return;
+  currentFanCurve().enabled = event.currentTarget.checked;
+  renderPi5FanCurve();
+  fanDirty();
+});
 document.getElementById('btn-pi5-fan-reset').addEventListener('click', () => {
-  if (state.pi5FanIsPi5 && !state.pi5FanSettingsLoaded) return;
+  if (editingHatFan || !canEditFanCurve()) return;
   state.pi5FanEditor = pi5FanEditorFrom(defaultFanCurve);
   renderPi5FanCurve();
   AudioxUI.setUnsaved('pi5-fan', state.pi5FanIsPi5 && state.pi5FanSettingsLoaded);
   pi5FanStatus.textContent = 'Default curve restored. Save to apply it.';
 });
 document.getElementById('pi5-fan-hysteresis').addEventListener('input', (event) => {
-  state.pi5FanEditor.hysteresis = Number(event.currentTarget.value);
+  currentFanCurve().hysteresis = Number(event.currentTarget.value);
   renderPi5FanCurve();
-  AudioxUI.setUnsaved('pi5-fan', state.pi5FanIsPi5 && state.pi5FanSettingsLoaded);
+  fanDirty();
 });
 document.getElementById('btn-pi5-fan-save').addEventListener('click', async () => {
-  if (!state.pi5FanIsPi5 || !state.pi5FanSettingsLoaded) {
-    pi5FanStatus.textContent = 'Fan curves can only be saved from a Raspberry Pi 5.';
+  if (!canSaveFanCurve()) {
+    pi5FanStatus.textContent = 'Fan settings are unavailable.';
     return;
   }
-  const curve = state.pi5FanEditor;
+  const hat = editingHatFan;
+  const curve = currentFanCurve();
   if (!validFanCurve(curve)) {
     pi5FanStatus.textContent = 'Invalid curve. Temperatures and speeds must increase at every step.';
     return;
   }
   const settings = {};
+  if (hat) settings.enabled = curve.enabled ? 1 : 0;
   for (let i = 0; i < 4; i += 1) {
     settings[`temperature${i}`] = curve.temperatures[i];
     settings[`speed${i}`] = curve.speeds[i];
   }
   settings.hysteresis = curve.hysteresis;
   try {
-    const response = await apiFetch('/api/system/fan', {
+    const response = await apiFetch(fanSettingsPath(hat), {
       method: 'PUT',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams(settings).toString(),
@@ -248,14 +319,17 @@ document.getElementById('btn-pi5-fan-save').addEventListener('click', async () =
     const text = (await response.text()).trim();
     if (!response.ok) throw new Error(`${response.status} ${text}`);
     const saved = JSON.parse(text);
-    if (!validFanCurve(saved)) throw new Error('device returned an invalid fan curve');
-    state.pi5FanEditor = pi5FanEditorFrom(saved);
-    state.pi5FanSettingsLoaded = true;
-    AudioxUI.setUnsaved('pi5-fan', false);
+    if (!validFanCurve(saved) || (hat && typeof saved.enabled !== 'boolean'))
+      throw new Error('device returned an invalid fan curve');
+    if (hat) hatFanSettings = saved;
+    else state.pi5FanEditor = pi5FanEditorFrom(saved);
+    AudioxUI.setUnsaved(hat ? 'hat-fan' : 'pi5-fan', false);
     renderPi5FanCurve();
-    pi5FanStatus.textContent = 'Fan curve saved and applied.';
+    if (editingHatFan === hat) pi5FanStatus.textContent = hat
+      ? 'HAT fan settings saved. Watch the live reading to verify the applied speed.'
+      : 'Fan curve saved and applied.';
   } catch (error) {
-    pi5FanStatus.textContent = `Fan curve save failed: ${error.message}`;
+    if (editingHatFan === hat) pi5FanStatus.textContent = `Fan curve save failed: ${error.message}`;
   }
 });
 

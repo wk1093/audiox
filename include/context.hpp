@@ -1,7 +1,10 @@
 #pragma once
 
 #include <cstddef>
+#include <atomic>
 #include <cstdint>
+#include <mutex>
+#include "hardware_hat.hpp"
 
 struct AudioContext;
 struct MidiContext;
@@ -22,6 +25,14 @@ struct Audiox {
     ConfigStore *config;
     HttpServer *http;
     BluetoothContext *bluetooth;
+    std::atomic<HatDetection> hatDetection{HatDetection::Unsupported};
+    std::atomic<bool> hatRecheckRequested{false};
+    std::atomic<bool> hatConfirmed{false};
+    std::atomic<HatActivationState> hatActivation{HatActivationState::Inactive};
+    std::atomic<bool> hatShutdownRequested{false};
+    std::mutex hatControlMutex;
+    HatActivation *hatController{nullptr};
+    HatFanCurve hatFanCurve;
     // Pi 5 only; null elsewhere. Used on the main thread only.
     audiox::fan::Controller *fan{nullptr};
     bool ready;

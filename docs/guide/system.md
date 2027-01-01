@@ -114,6 +114,24 @@ replaced with `*` or dropped) with its duration in `slowest_http_request_ms`.
 Web UI files (pages, scripts, styles and fonts) are served by the network
 thread and do not appear there; only API requests use the control loop.
 
+### AudioX HAT v1
+
+Use **Recheck hardware** if the HAT was missed at boot or activation failed.
+Confirm the board matches the detected signature when prompted. On confirmation,
+AudioX applies the overlay without a reboot, loads the drivers, and keeps audio
+muted until both capture and playback streams are progressing. Once the overlay
+is loaded, a recheck does not unplug or reconfigure active devices. Power off the
+Pi before fitting or removing the HAT.
+
+On Pi 4 and Pi 5, **HAT fan curve** becomes available when the confirmed HAT's fan
+driver binds. It uses the same four-step editor as the Pi 5 header fan, but saves and
+applies changes without restarting. With a custom curve enabled, the fan can stop
+below the first threshold and runs at full speed at 80 °C or above. Disabling the
+curve or losing the CPU temperature reading requests full speed. Check the live
+PWM and RPM readings in the HAT section; a PWM value is a command, not proof the
+fan is spinning. On Pi 5, this controls the HAT fan only, not the Pi's built-in
+fan connector.
+
 ### Fan curve
 
 Open **Fan curve** in the CPU Temperature card to configure the four automatic speed steps. Drag the graph points or focus one and use the arrow keys (Shift + arrow adjusts speed more finely); temperature thresholds must increase and stay farther apart than the hysteresis. A fan must be connected to the Pi 5 fan header; this does not control USB, GPIO, or case-specific fans.
@@ -132,7 +150,9 @@ stopped. If it still does not respond above that threshold, check the header
 connection and kernel logs for `pwm-fan` probe errors; with the debug shell,
 check for a `pwmfan` entry in `/sys/class/hwmon/hwmon*/name`.
 
-On Pi 4, the dialog displays a **preview-only warning** and the graph remains interactive for UI testing, but saving is disabled because Pi 4 does not have the Pi 5 fan connector/firmware fan-curve control.
+On Pi 4, this CPU Temperature card control is preview-only. On either board,
+for a fan plugged into an AudioX HAT v1, use **HAT fan curve** in the
+**AudioX HAT v1** section instead.
 
 After five X-runs within 30 seconds, AudioX temporarily increases the target
 ALSA period and reopens affected PCM streams. It attempts one step back after

@@ -11,6 +11,7 @@
 #include <string>
 #include <sys/types.h>
 #include "defs.hpp"
+#include "audio/tuning.hpp"
 #include "config/schema.hpp"
 #include "../context.hpp"
 #include "midi/usb.hpp"
@@ -147,7 +148,9 @@ struct ConfigData {
     // Zero (the default for configs without the key) keeps WebUI update notifications enabled.
     uint8_t updateNotificationsOff;
     uint8_t updateChannel;
+    uint8_t hatV1Confirmed;
     uint32_t schemaVersion;
+    HatFanCurve hatFanCurve;
 };
 
 bool applyScriptSetting(ConfigData &config, const char *key, const ScriptStateEntry &value);
@@ -281,6 +284,7 @@ struct MidiMapData {
     MidiEffectToggleMapping effectToggleMappings[MIDI_EFFECT_TOGGLE_MAPPINGS_MAX];
     uint32_t effectLightMappingCount;
     MidiEffectLightMapping effectLightMappings[MIDI_EFFECT_LIGHT_MAPPINGS_MAX];
+    audiox::tuning::TuningConfig tuning;
 };
 
 bool soundboardGridNote(const MidiMapData *data, uint8_t row, uint8_t column, uint8_t *note);

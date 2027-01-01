@@ -14,7 +14,7 @@ sudo apt-get update
 sudo apt-get install -y \
   build-essential autoconf automake libtool \
   gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
-  cpio curl wget parted e2fsprogs dosfstools mtools \
+  cpio curl wget parted e2fsprogs dosfstools mtools device-tree-compiler \
   libarchive-tools libncurses-dev xz-utils jq pkg-config
 ```
 

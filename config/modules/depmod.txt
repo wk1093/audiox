@@ -59,6 +59,12 @@ auto(!qemu): drivers/hid/hid-multitouch
 auto(!qemu): drivers/hid/i2c-hid/*
 auto(!qemu): drivers/hid/wacom
 auto(!qemu): sound/soc/codecs/snd-soc-hdmi-codec
+auto(pi4,pi5): sound/soc/generic/snd-soc-simple-card
+auto(pi4,pi5): sound/soc/codecs/snd-soc-spdif-tx
+auto(pi4,pi5): sound/soc/codecs/snd-soc-spdif-rx
+auto(pi4): sound/soc/bcm/snd-soc-bcm2835-i2s
+auto(pi5): sound/soc/dwc/designware_i2s
+auto(pi4): drivers/hwmon/pwm-fan
 # QEMU debug build (make debug) uses a virtio-gpu display instead.
 base(qemu): drivers/gpu/drm/virtio/virtio-gpu
 base: drivers/i2c/i2c-dev

@@ -54,9 +54,93 @@ document.getElementById('system-advanced').addEventListener('toggle', () => {
   if (document.getElementById('system-advanced').open && state.activeTab === 'system') loadLogs();
 });
 const notifyAudioHealth = AudioxLogs.createHealthNotifier(setStatus);
+let hatPromptSeen = false;
+let hatBusy = false;
+const hatRecheck = document.getElementById('btn-hat-recheck');
+async function updateHat(hat, board) {
+  if (!hat) return;
+  const status = document.getElementById('sysinfo-hat');
+  const forget = document.getElementById('btn-hat-forget');
+  const descriptions = {
+    unsupported: 'Not supported on this board.',
+    absent: 'No matching HAT signature detected.',
+    missing_clock: 'HAT-like signature detected, but LRCLK did not toggle.',
+    error: 'HAT detection failed; check System logs.',
+    detected: hat.confirmed ? ({
+      inactive: 'Confirmed; waiting to activate.',
+      applying: 'Applying HAT overlay.',
+      waiting_for_streams: 'Overlay applied. Audio is muted while capture and playback start.',
+      active: 'Active; capture and playback streams are progressing.',
+      error: 'Activation failed; check the mute state and System logs.',
+    }[hat.activation] || 'Confirmed; activation status unknown.') : 'Possible HAT detected; awaiting confirmation.',
+  };
+  status.textContent = hat.checking ? 'Rechecking hardware…' :
+    descriptions[hat.detection] || 'Unknown detection status.';
+  forget.hidden = !hat.confirmed;
+  hatRecheck.disabled = hat.checking || hatBusy || hat.detection === 'unsupported';
+  updateHatFan(hat, board);
+  if (hat.detection === 'missing_clock') {
+    AudioxUI.notify('Possible AudioX HAT: LRCLK was not detected. Audio remains disabled.', 'warn', 'hat-clock');
+  } else {
+    AudioxUI.resolve('hat-clock');
+  }
+  if (hat.detection !== 'detected' || hat.checking || hat.confirmed || hatPromptSeen || hatBusy ||
+      AudioxUI.isBusy() || document.querySelector('dialog[open]')) return;
+  hatPromptSeen = true;
+  const confirmed = await AudioxUI.confirm(
+    'A matching GPIO and clock signature was detected. Is the attached board an AudioX HAT v1? Verify AMP1 /SHDN polarity before unmuting: GPIO 13 HIGH must enable the amplifier. This saves your confirmation and enables automatic activation.',
+    { title: 'Confirm AudioX HAT v1', label: 'Confirm HAT' });
+  if (!confirmed) return;
+  hatBusy = true;
+  try {
+    const response = await apiFetch('/api/system/hat', {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'confirmed=1',
+    });
+    if (!response.ok) throw new Error(`Could not save HAT confirmation (${response.status}).`);
+    status.textContent = 'Confirmed; waiting to activate.';
+    forget.hidden = false;
+    AudioxUI.notify('HAT confirmation saved. Activating the overlay.', 'ok', 'hat');
+  } catch (error) {
+    hatPromptSeen = false;
+    AudioxUI.notify(error, 'warn', 'hat');
+  } finally { hatBusy = false; }
+}
+hatRecheck.addEventListener('click', async () => {
+  if (hatBusy) return;
+  hatBusy = true;
+  hatRecheck.disabled = true;
+  const status = document.getElementById('sysinfo-hat');
+  status.textContent = 'Rechecking hardware…';
+  try {
+    const response = await apiFetch('/api/system/hat/recheck', { method: 'POST' });
+    if (!response.ok) throw new Error((await response.text()).trim());
+    hatPromptSeen = false;
+  } catch (error) {
+    AudioxUI.notify(error, 'warn', 'hat');
+  } finally {
+    hatBusy = false;
+    hatRecheck.disabled = false;
+  }
+});
+document.getElementById('btn-hat-forget').addEventListener('click', async () => {
+  if (hatBusy) return;
+  hatBusy = true;
+  try {
+    const response = await apiFetch('/api/system/hat', {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'confirmed=0',
+    });
+    if (!response.ok) throw new Error(`Could not forget HAT confirmation (${response.status}).`);
+    document.getElementById('btn-hat-forget').hidden = true;
+    document.getElementById('sysinfo-hat').textContent = 'HAT confirmation forgotten.';
+    hatPromptSeen = true;
+    AudioxUI.notify('HAT confirmation forgotten.', 'ok', 'hat');
+  } catch (error) { AudioxUI.notify(error, 'warn', 'hat'); }
+  finally { hatBusy = false; }
+});
 const showAudioHealth = (data) => {
   notifyAudioHealth(data);
   window.AudioxSystemMonitor?.updateWorker(data?.audio_worker);
+  void updateHat(data?.hat, data?.board);
 };
 
 
@@ -300,6 +384,7 @@ async function initializeGraphFromConfig() {
   await loadMidiDevices();
   await loadSustainState();
   await loadSamplerConfig();
+  await loadTuningConfig();
   await loadRoutingThings();
   await loadPluginCatalog();
   if (effectsManager) {
@@ -792,3 +877,4 @@ loadBootFailure();
 loadLightConfig();
 loadLightDim();
 loadSamplerConfig();
+loadTuningConfig();

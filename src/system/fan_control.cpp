@@ -176,9 +176,10 @@ int levelPwm(const Curve &curve, int level) {
 	return curve.speedsPwm[(level > 4 ? 4 : level) - 1];
 }
 
-Controller::Controller(std::string settingsPath, std::string thermalRoot, std::string hwmonRoot)
+Controller::Controller(std::string settingsPath, std::string thermalRoot, std::string hwmonRoot,
+					   std::string headerFanNode)
 	: settingsPath_(std::move(settingsPath)), thermalRoot_(std::move(thermalRoot)),
-	  hwmonRoot_(std::move(hwmonRoot)) {}
+	  hwmonRoot_(std::move(hwmonRoot)), headerFanNode_(std::move(headerFanNode)) {}
 
 Controller::~Controller() { release(); }
 
@@ -225,7 +226,7 @@ bool Controller::discover() {
 	if (!detail::findSysfsEntry(thermalRoot_.c_str(), "thermal_zone", "type", zoneNames, 1,
 								zone, sizeof(zone)) ||
 		!detail::findSysfsEntry(hwmonRoot_.c_str(), "hwmon", "name", hwmonNames, 2,
-								hwmon, sizeof(hwmon))) return false;
+								hwmon, sizeof(hwmon), headerFanNode_.c_str())) return false;
 	zonePath_ = zone;
 	pwmPath_ = std::string(hwmon) + "/pwm1";
 	char cooling[512];

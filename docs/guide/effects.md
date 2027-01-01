@@ -78,11 +78,16 @@ and instances using the same font share its sample data.
 Select the synth as the keyboard instrument, use **Always Follow** MIDI hook mode, or
 link a MIDI soundboard clip as with the other built-in synths. It supports
 16 MIDI channels, velocity, sustain, pitch bend, bank/program changes,
-all-notes-off and non-12 EDO playback, with up to 64 sample voices per instance.
-The preset dropdown shows zero-based bank/program numbers. Incoming MIDI program
-changes can override the selected preset per channel until you select another
-preset or reload the font. **Output Gain** (0-4, default 0.7) scales synthesized
-audio without changing the dry input.
+all-notes-off and global tuning (EDO, Just Intonation, and custom Scala `.scl` scales), with up to 64 sample voices per instance.
+Melodic channels follow the global tuning; MIDI channel 9 preserves standard GM percussion key mapping.
+The preset dropdown shows zero-based bank/program numbers. If your MIDI
+keyboard's Program Up/Down buttons send Program Change, they select that
+program number in the current MIDI bank, not the next or previous dropdown
+entry. In Normal mode, enable **Keyboard Enabled** and use the configured
+**Keyboard Channel**; in **Synth / Keyboard** mode, any channel works.
+Program Change overrides the sounding preset on its channel without changing
+the saved preset. **Output Gain** (0-4, default 0.7) scales synthesized audio
+without changing the dry input.
 
 The font filename and preset are saved with the effect and scenes. Missing or
 invalid fonts produce an error; scene recall leaves the previous setup intact.

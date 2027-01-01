@@ -535,6 +535,64 @@ end)
           <button id="btn-light-dim" class="flat" aria-pressed="false" disabled>Dim lights</button>
           <p class="small" style="margin:0;">Dim Lights turns LEDs off without affecting audio or saved colors. Restore here or reboot.</p>
         </section>
+
+        <section class="card stack" id="midi-tuning-card">
+          <h2>Tuning</h2>
+          <p class="small" style="margin:0 0 8px;">Global tuning applied to all synths and pitched sampler playback.</p>
+          <div class="cfg-row">
+            <label for="tuning_mode">Tuning System</label>
+            <select id="tuning_mode" data-unsaved-key="tuning-config">
+              <option value="edo">Equal Division (EDO)</option>
+              <option value="just">Just Intonation</option>
+              <option value="scala">Custom Scala (.scl)</option>
+            </select>
+          </div>
+          <div class="cfg-row" id="tuning-edo-row">
+            <label for="tuning_edo">Divisions per Octave (EDO, 1&ndash;999)</label>
+            <input id="tuning_edo" type="number" min="1" max="999" step="1" value="12" list="tuning-edo-presets" data-unsaved-key="tuning-config">
+            <datalist id="tuning-edo-presets">
+              <option value="12"></option>
+              <option value="19"></option>
+              <option value="24"></option>
+              <option value="31"></option>
+              <option value="53"></option>
+            </datalist>
+          </div>
+          <div class="cfg-row" id="tuning-just-row" hidden>
+            <label for="tuning_just_preset">Just Intonation Preset</label>
+            <select id="tuning_just_preset" data-unsaved-key="tuning-config">
+              <option value="5-limit">5-Limit (Ptolemaic)</option>
+              <option value="pythagorean">Pythagorean (3-Limit)</option>
+              <option value="7-limit">7-Limit (Septimal)</option>
+              <option value="meantone">Quarter-Comma Meantone</option>
+              <option value="harmonic">Harmonic Series (16&ndash;32)</option>
+            </select>
+          </div>
+          <div class="stack" id="tuning-scala-row" hidden>
+            <div class="cfg-row">
+              <label for="tuning-scala-file">Import Scala File (.scl)</label>
+              <input id="tuning-scala-file" type="file" accept=".scl,text/plain">
+            </div>
+            <span class="small" id="tuning-scala-summary" aria-live="polite">No Scala file imported.</span>
+            <div class="grid-2">
+              <button id="btn-tuning-scala-import" type="button">Import .scl</button>
+              <button id="btn-tuning-scala-clear" type="button" class="flat">Clear Scala</button>
+            </div>
+          </div>
+          <div class="cfg-row">
+            <label for="tuning_root_note">Root MIDI Note (0&ndash;127, 69 = A4, 60 = C4)</label>
+            <input id="tuning_root_note" type="number" min="0" max="127" step="1" value="69" data-unsaved-key="tuning-config">
+          </div>
+          <div class="cfg-row">
+            <label for="tuning_reference_hz">Reference Frequency (Hz)</label>
+            <input id="tuning_reference_hz" type="number" min="20" max="2000" step="0.1" value="440" data-unsaved-key="tuning-config">
+          </div>
+          <span class="small" id="tuning-status" aria-live="polite"></span>
+          <div class="grid-2">
+            <button id="btn-tuning-save" class="primary">Save Tuning</button>
+            <button id="btn-tuning-load" class="flat">Reload</button>
+          </div>
+        </section>
       </div>
     </section>
 
@@ -704,6 +762,14 @@ end)
             <div class="metric"><div class="label">Throttling</div><div class="small" id="sysinfo-throttling">Waiting for hardware.</div></div>
             <div class="metric"><div class="label">Soft temperature limit</div><div class="small" id="sysinfo-soft-temperature">Waiting for hardware.</div></div>
             <div class="metric"><div class="label">Pi 5 Header Fan</div><div class="small" id="sysinfo-fan">Waiting for hardware.</div></div>
+            <div class="metric">
+              <div class="label">AudioX HAT v1</div>
+              <div class="small" id="sysinfo-hat" role="status">Waiting for hardware.</div>
+              <div class="small" id="sysinfo-hat-fan" hidden></div>
+              <button id="btn-hat-recheck" class="flat" type="button" disabled>Recheck hardware</button>
+              <button id="btn-hat-fan-open" class="flat" type="button" aria-haspopup="dialog" aria-controls="pi5-fan-dialog" hidden>HAT fan curve</button>
+              <button id="btn-hat-forget" class="flat" type="button" hidden>Forget HAT confirmation</button>
+            </div>
           </div>
         </section>
         <section class="stack">
@@ -796,19 +862,20 @@ end)
   <dialog id="pi5-fan-dialog" class="fan-dialog" aria-labelledby="pi5-fan-title" aria-describedby="pi5-fan-description">
     <div class="fan-dialog-header">
       <div>
-        <div class="dialog-heading">System cooling</div>
+        <div class="dialog-heading" id="fan-dialog-device">System cooling</div>
         <h2 id="pi5-fan-title">Fan curve</h2>
       </div>
       <button id="btn-pi5-fan-close" class="flat" type="button" aria-label="Close fan curve editor">Close</button>
     </div>
     <p id="pi5-fan-description" class="fan-dialog-description">Drag points to adjust. Use arrow keys for fine control.</p>
-    <div id="pi5-fan-warning" class="fan-warning" role="alert" hidden>Preview only on this Raspberry Pi 4. Fan control requires a Raspberry Pi 5 header. Saving is disabled.</div>
+    <div id="pi5-fan-warning" class="fan-warning" role="alert" hidden>Preview only on this Raspberry Pi 4. The built-in fan header requires a Raspberry Pi 5. For a Pi 4 HAT fan, use the fan curve under AudioX HAT v1.</div>
     <div class="fan-dialog-body">
       <div class="fan-graph-card">
         <svg id="pi5-fan-graph" class="fan-graph" viewBox="0 0 760 410" role="group" aria-label="Interactive fan curve chart"></svg>
         <div class="fan-graph-legend"><span>Cooler / quieter</span><span>Hotter / faster</span></div>
       </div>
       <div class="fan-controls">
+        <label id="hat-fan-enable" class="fan-enable" hidden><input id="pi5-fan-enabled" type="checkbox"> Use a custom fan curve</label>
         <div class="fan-hysteresis-control">
           <label for="pi5-fan-hysteresis">Hysteresis <output id="pi5-fan-hysteresis-value" for="pi5-fan-hysteresis">5 °C</output></label>
           <input id="pi5-fan-hysteresis" type="range" min="1" max="15" step="1" value="5">
@@ -816,8 +883,11 @@ end)
         <div class="fan-curve-summary" id="pi5-fan-curve-summary" aria-live="polite"></div>
         <div class="small" id="pi5-fan-status" role="status" aria-live="polite">Open to load fan settings.</div>
         <div class="small" id="pi5-fan-live" role="status">Live fan readings unavailable.</div>
-        <div class="small"><strong>Active now:</strong> <span id="pi5-fan-active-curve">Unavailable</span></div>
-        <div class="small"><strong>Saved:</strong> <span id="pi5-fan-saved-curve">Unavailable</span></div>
+        <div id="pi5-fan-boot-curves">
+          <div class="small"><strong>Active now:</strong> <span id="pi5-fan-active-curve">Unavailable</span></div>
+          <div class="small"><strong>Saved:</strong> <span id="pi5-fan-saved-curve">Unavailable</span></div>
+        </div>
+        <div class="small" id="hat-fan-live" role="status" hidden></div>
       </div>
     </div>
     <div class="fan-dialog-actions">

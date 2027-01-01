@@ -623,17 +623,34 @@ void testVirtualControls() {
                 assert(waitForRing(ringBefore + 1));
                 const AudioMidiEvent &queued = audio->midiRing[ringBefore % AudioContext::kMidiQueueCap];
                 assert(queued.status == 0x90 && queued.data0 == 60 && !strcmp(queued.targetId, "synth_lane"));
+                const uint8_t programChanges[] = {0xC4, 1, 0};
+                assert(write(laneKeys[1], programChanges, sizeof(programChanges)) == sizeof(programChanges));
+                assert(waitForRing(ringBefore + 3));
+                for (uint32_t i = 0; i < 2; ++i) {
+                    const auto &program = audio->midiRing[(ringBefore + 1 + i) % AudioContext::kMidiQueueCap];
+                    assert(program.status == 0xC4 && program.channel == 4 && program.data0 == 1 - i &&
+                           program.data1 == 0 && !strcmp(program.targetId, "synth_lane"));
+                }
                 assert(midi->lastNoteSeq == seqBefore);
                 midi->serviceInputWhileIdle(10);
                 assert(midi->lastNoteSeq == seqBefore + 1 && midi->lastNote == 60);
-                assert(audio->midiRingWrite->load() == ringBefore + 1);
+                assert(audio->midiRingWrite->load() == ringBefore + 3);
                 assert(midi->inputs.back().toggleDown[0][60]);
+                const uint8_t controls[] = {0xB4, 7, 64, 1, 23};
+                assert(write(laneKeys[1], controls, sizeof(controls)) == sizeof(controls));
+                assert(waitForRing(ringBefore + 4));
+                assert(audio->instrumentVolume.load() == 64);
+                const auto &modulation = audio->midiRing[(ringBefore + 3) % AudioContext::kMidiQueueCap];
+                assert(modulation.status == 0xB4 && modulation.data0 == 1 && modulation.data1 == 23 &&
+                       !strcmp(modulation.targetId, "synth_lane"));
+                midi->serviceInputWhileIdle(10);
+                assert(audio->midiRingWrite->load() == ringBefore + 4);
                 // Unplugging releases the note the thread started.
                 close(laneKeys[1]);
                 for (int i = 0; i < 50 && midi->inputs.back().fd >= 0; ++i) midi->serviceInputWhileIdle(10);
                 assert(midi->inputs.back().fd == -1);
-                assert(audio->midiRingWrite->load() == ringBefore + 2);
-                const AudioMidiEvent &released = audio->midiRing[(ringBefore + 1) % AudioContext::kMidiQueueCap];
+                assert(audio->midiRingWrite->load() == ringBefore + 5);
+                const AudioMidiEvent &released = audio->midiRing[(ringBefore + 4) % AudioContext::kMidiQueueCap];
                 assert(released.status == 0x80 && released.data0 == 60);
                 midi->inputs.pop_back();
                 midi->stopInputThread();
@@ -2096,6 +2113,58 @@ static void testSoundboardConfiguration() {
         updateNoticeRequest("POST", "enabled=1", "{\"enabled\":true}");
         assert(!config.readConfigFile().updateNotificationsOff);
 
+        auto hatRequest = [&](const char *method, const char *body, const char *expected,
+                              const char *path = "/api/system/hat") {
+            int sockets[2];
+            assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+            int rc;
+            if (!strcmp(path, "/api/system/hat/recheck"))
+                rc = handleHatRecheck(&http, sockets[0], method);
+            else if (!strcmp(path, "/api/system/hat/fan"))
+                rc = handleHatFanConfig(&http, sockets[0], method, body, strlen(body));
+            else
+                rc = handleHatConfirmation(&http, sockets[0], method, body, strlen(body));
+            assert(rc == 0);
+            char reply[1024] = {};
+            assert(read(sockets[1], reply, sizeof(reply) - 1) > 0);
+            assert(strstr(reply, expected));
+            close(sockets[0]);
+            close(sockets[1]);
+        };
+        assert(!config.readConfigFile().hatV1Confirmed);
+        hatRequest("POST", "", "409 Conflict", "/api/system/hat/recheck");
+        app.hatDetection = HatDetection::Absent;
+        hatRequest("GET", "", "405 Method Not Allowed", "/api/system/hat/recheck");
+        hatRequest("POST", "", "202 Accepted", "/api/system/hat/recheck");
+        assert(app.hatRecheckRequested.exchange(false));
+        hatRequest("POST", "confirmed=1", "409 Conflict");
+        app.hatDetection = HatDetection::Detected;
+        hatRequest("POST", "confirmed=maybe", "400 Bad Request");
+        hatRequest("POST", "confirmed=1", "{\"confirmed\":true}");
+        assert(config.readConfigFile().hatV1Confirmed && app.hatConfirmed.load());
+        {
+            ConfigStore restartedConfig(&app);
+            assert(restartedConfig.readConfigFile().hatV1Confirmed);
+        }
+        app.config = &config;
+        hatRequest("POST", "confirmed=0", "{\"confirmed\":false}");
+        assert(!config.readConfigFile().hatV1Confirmed && !app.hatConfirmed.load());
+        app.hatDetection = HatDetection::Unsupported;
+        hatRequest("GET", "", "409 Conflict", "/api/system/hat/fan");
+
+        const char *fanForm = "enabled=1&temperature0=48&temperature1=57&temperature2=66&temperature3=75"
+                              "&speed0=75&speed1=125&speed2=175&speed3=255&hysteresis=5";
+        ConfigData fanConfig = config.readConfigFile();
+        assert(!readFanCurveForm(fanForm, strlen(fanForm), fanConfig.hatFanCurve));
+        assert(config.writeConfigFile(&fanConfig) == RET_OK);
+        {
+            ConfigStore restartedConfig(&app);
+            const auto savedFan = restartedConfig.readConfigFile().hatFanCurve;
+            assert(savedFan.enabled && savedFan.valid() && savedFan.temperatures[0] == 48 &&
+                   savedFan.speeds[3] == 255);
+        }
+        app.config = &config;
+
         auto updateChannelRequest = [&](const char *method, const char *body, const char *expected) {
             int sockets[2];
             assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
@@ -2647,6 +2716,29 @@ static void testSoundboardConfiguration() {
             audio.midiQueueRead.store(w, std::memory_order_release);
             assert(apiReq("POST", "/api/midi/action/delete", "note=53").find("200 OK") != std::string::npos);
 
+            const std::string fontId = extractId(apiReq("POST", "/api/effect/create", "type=soundfont"));
+            assert(apiReq("POST", "/api/midi/sampler_instrument", "id=" + fontId).find("200 OK") != std::string::npos);
+            while (read(usbMidi[1], forwarded, sizeof(forwarded)) > 0) {}
+            w = audio.midiQueueWrite.load();
+            audio.midiQueueRead.store(w);
+            const uint8_t programs[] = {0xC1, 1, 0xC2, 7};
+            assert(write(midiInput[1], programs, sizeof(programs)) == sizeof(programs));
+            midi.poll();
+            assert(audio.midiQueueWrite.load() == w + 1);
+            const auto &program = audio.midiQueue[w % AudioContext::kMidiQueueCap];
+            assert(program.status == 0xC1 && program.channel == 1 && program.data0 == 1 && program.data1 == 0 &&
+                   !strcmp(program.targetId, fontId.c_str()));
+            assert(read(usbMidi[1], forwarded, sizeof(forwarded)) == 2 && forwarded[0] == 0xC2 && forwarded[1] == 7);
+            audio.midiQueueRead.store(w + 1);
+            const uint8_t controls[] = {0xB1, 7, 42, 1, 85};
+            assert(write(midiInput[1], controls, sizeof(controls)) == sizeof(controls));
+            midi.poll();
+            assert(audio.instrumentVolume.load() == 42 && audio.midiQueueWrite.load() == w + 2);
+            const auto &modulation = audio.midiQueue[(w + 1) % AudioContext::kMidiQueueCap];
+            assert(modulation.status == 0xB1 && modulation.data0 == 1 && modulation.data1 == 85 &&
+                   !strcmp(modulation.targetId, fontId.c_str()));
+            audio.midiQueueRead.store(w + 2);
+            assert(apiReq("POST", "/api/effect/delete", "id=" + fontId).find("200 OK") != std::string::npos);
             assert(apiReq("POST", "/api/effect/delete", "id=" + pianoId).find("200 OK") != std::string::npos);
             assert(apiReq("POST", "/api/effect/delete", "id=" + harpId).find("200 OK") != std::string::npos);
             assert(apiReq("POST", "/api/effect/delete", "id=" + delayId).find("200 OK") != std::string::npos);
@@ -3770,6 +3862,10 @@ static void testSoundboardConfiguration() {
             assert(socketpair(AF_UNIX, SOCK_STREAM, 0, socks) == 0);
             if (strcmp(method, "PUT") == 0 && strncmp(path, "/api/rootfs/", 12) == 0) {
                 assert(handleApiPutRootfs(&sbHttp, socks[0], path, static_cast<const char *>(body), len) == 0);
+            } else if (strcmp(path, HTTP_MIDI_TUNING_PATH) == 0) {
+                assert(handleMidiTuning(&sbHttp, socks[0], method, static_cast<const char *>(body), len) == 0);
+            } else if (strcmp(path, HTTP_MIDI_TUNING_SCALA_PATH) == 0) {
+                assert(handleMidiTuningScala(&sbHttp, socks[0], method, static_cast<const char *>(body), len) == 0);
             } else if (strcmp(method, "DELETE") == 0) {
                 assert(handleApiDeleteRootfs(&sbHttp, socks[0], path) == 0);
             } else if (strcmp(path, HTTP_SOUNDBOARD_SYNTHS_PATH) == 0) {
@@ -3904,6 +4000,54 @@ static void testSoundboardConfiguration() {
         const MidiMapData afterDel = sbConfig.readMidiMapFile();
         assert(afterDel.soundSynthCount == 0);
         assert(afterDel.soundEdoCount == 0);
+
+        // Global tuning HTTP API: defaults, EDO, Just Intonation, Scala import/clear, validation, persistence.
+        const std::string tuningDefault = sendReq("GET", "/api/midi/tuning");
+        assert(tuningDefault.find("\"mode\":\"edo\"") != std::string::npos);
+        assert(tuningDefault.find("\"edo\":12") != std::string::npos);
+        assert(tuningDefault.find("\"root_note\":69") != std::string::npos);
+
+        const std::string badMode = "mode=unknown";
+        assert(sendReq("POST", "/api/midi/tuning", badMode.data(), badMode.size()).find("400 Bad Request") != std::string::npos);
+        const std::string badScalaMode = "mode=scala";
+        assert(sendReq("POST", "/api/midi/tuning", badScalaMode.data(), badScalaMode.size()).find("400 Bad Request") != std::string::npos);
+
+        const std::string setJi = "mode=just&just_preset=5-limit&root_note=60&reference_hz=261.6256";
+        assert(sendReq("POST", "/api/midi/tuning", setJi.data(), setJi.size()).find("200 OK") != std::string::npos);
+        const MidiMapData jiSaved = sbConfig.readMidiMapFile();
+        assert(jiSaved.tuning.mode == audiox::tuning::TUNING_JUST);
+        assert(jiSaved.tuning.justPreset == audiox::tuning::JI_5_LIMIT);
+        assert(jiSaved.tuning.rootNote == 60U);
+        assert(std::fabs(jiSaved.tuning.referenceHz - 261.6256f) < 0.01f);
+        assert(std::fabs(sbAudio.getTuningTable().freqHz(64) - (261.6256f * 5.0f / 4.0f)) < 0.05f);
+
+        const std::string badScl = "Broken\n2\n1/0\n2/1\n";
+        assert(sendReq("POST", "/api/midi/tuning/scala", badScl.data(), badScl.size()).find("400 Bad Request") != std::string::npos);
+        const std::string badHexScl = "name_hex=746573742e73636c&scl_hex=ZZZZ";
+        const std::string badHexResp = sendReq("POST", "/api/midi/tuning/scala", badHexScl.data(), badHexScl.size());
+        assert(badHexResp.find("400 Bad Request") != std::string::npos);
+        assert(badHexResp.find("invalid hex-encoded Scala payload") != std::string::npos);
+        const std::string badNameHex = "name_hex=ZZ&scl_hex=61";
+        const std::string badNameResp = sendReq("POST", "/api/midi/tuning/scala", badNameHex.data(), badNameHex.size());
+        assert(badNameResp.find("400 Bad Request") != std::string::npos);
+        assert(badNameResp.find("invalid hex-encoded Scala filename") != std::string::npos);
+        const std::string goodScl =
+            "! test.scl\n"
+            "Custom 3-note\n"
+            "3\n"
+            "400.0\n"
+            "3/2\n"
+            "2/1\n";
+        assert(sendReq("POST", "/api/midi/tuning/scala", goodScl.data(), goodScl.size()).find("200 OK") != std::string::npos);
+        const MidiMapData sclSaved = sbConfig.readMidiMapFile();
+        assert(sclSaved.tuning.mode == audiox::tuning::TUNING_SCALA);
+        assert(sclSaved.tuning.scalaDegreeCount == 3U);
+        assert(std::fabs(sbAudio.getTuningTable().freqHz(62) - (261.6256f * 1.5f)) < 0.05f);
+
+        assert(sendReq("DELETE", "/api/midi/tuning/scala").find("200 OK") != std::string::npos);
+        const MidiMapData sclCleared = sbConfig.readMidiMapFile();
+        assert(sclCleared.tuning.mode == audiox::tuning::TUNING_EDO);
+        assert(sclCleared.tuning.scalaDegreeCount == 0U);
     }
 
     {

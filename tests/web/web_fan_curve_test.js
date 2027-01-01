@@ -5,7 +5,7 @@ const vm = require('node:vm');
 
 const source = require('./support/app-source.js').appSource();
 
-function fixture({ pi5 = true, loaded = true } = {}) {
+function fixture({ pi5 = true, loaded = true, fetch } = {}) {
   const classes = new Set();
   const elements = new Map();
   const makeElement = (id) => {
@@ -33,6 +33,8 @@ function fixture({ pi5 = true, loaded = true } = {}) {
     'btn-pi5-fan-save', 'btn-pi5-fan-reset', 'pi5-fan-hysteresis',
     'pi5-fan-hysteresis-value', 'pi5-fan-curve-summary', 'pi5-fan-status',
     'pi5-fan-warning', 'pi5-fan-dialog',
+    'fan-dialog-device', 'pi5-fan-boot-curves', 'pi5-fan-live', 'hat-fan-live',
+    'sysinfo-hat-fan', 'btn-hat-fan-open', 'hat-fan-enable', 'pi5-fan-enabled',
   ]) makeElement(id);
   const focusedPoint = makeElement('focused-point');
   const dirtyStates = [];
@@ -43,6 +45,7 @@ function fixture({ pi5 = true, loaded = true } = {}) {
       querySelector: () => focusedPoint,
     },
     AudioxUI: { setUnsaved: (...args) => dirtyStates.push(args) },
+    fetch,
     state: {
       pi5FanIsPi5: pi5,
       pi5FanSettingsLoaded: loaded,
@@ -103,4 +106,27 @@ test('Pi 4 opens the interactive preview with a warning and cannot save fan sett
   context.updatePi5FanPointFromPointer(pointer, 3);
   assert.equal(context.state.pi5FanEditor.temperatures[3], 74);
   assert.equal(context.state.pi5FanEditor.speeds[3], 255);
+});
+
+test('confirmed Pi 5 HAT uses the HAT curve instead of the header fan curve', async () => {
+  const requests = [];
+  const { context, elements, dirtyStates } = fixture({ pi5: true, fetch: async (path) => {
+    requests.push(path);
+    return { ok: true, text: async () => JSON.stringify({
+      enabled: true, temperatures: [50, 60, 68, 76], speeds: [75, 125, 175, 250], hysteresis: 5,
+    }) };
+  } });
+  context.updateHatFan({ confirmed: false, fan: { pwm: 125, rpm: 1200 } }, 'pi5');
+  assert.equal(elements.get('btn-hat-fan-open').hidden, true);
+  context.updateHatFan({ confirmed: true, fan: { pwm: 125, rpm: 1200 } }, 'pi5');
+  assert.equal(elements.get('btn-hat-fan-open').disabled, false);
+  context.openPi5FanDialog(true);
+  await new Promise(setImmediate);
+  assert.deepEqual(requests, ['/api/system/hat/fan']);
+  assert.match(elements.get('hat-fan-live').textContent, /125\/255.*1200 RPM/);
+  assert.equal(elements.get('pi5-fan-boot-curves').hidden, true);
+  assert.equal(elements.get('btn-pi5-fan-save').disabled, false);
+  context.editPi5FanPoint(3, 0, 5);
+  assert.deepEqual(dirtyStates.at(-1), ['hat-fan', true]);
+  assert.equal(context.state.pi5FanEditor.speeds[3], 250);
 });

@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <string>
@@ -24,6 +25,7 @@ struct Curve {
 
 inline constexpr char kBootFailsafeBegin[] = "# AudioX fan failsafe: begin";
 inline constexpr char kBootFailsafeEnd[] = "# AudioX fan failsafe: end";
+inline constexpr char kHeaderFanNode[] = "/sys/firmware/devicetree/base/cooling_fan";
 // Must match the Pi 5 lines in BOOT_CONFIG_LINES (Makefile); [all] keeps earlier
 // conditional sections from filtering it out.
 inline constexpr char kBootFailsafeBlock[] =
@@ -52,7 +54,8 @@ class Controller {
 public:
 	explicit Controller(std::string settingsPath,
 						std::string thermalRoot = "/sys/class/thermal",
-						std::string hwmonRoot = "/sys/class/hwmon");
+						std::string hwmonRoot = "/sys/class/hwmon",
+						std::string headerFanNode = kHeaderFanNode);
 	~Controller();
 	Controller(const Controller &) = delete;
 	Controller &operator=(const Controller &) = delete;
@@ -75,6 +78,7 @@ private:
 	std::string settingsPath_;
 	std::string thermalRoot_;
 	std::string hwmonRoot_;
+	std::string headerFanNode_;
 	std::string zonePath_;
 	std::string pwmPath_;
 	std::string coolingPath_;
@@ -114,7 +118,9 @@ inline bool writeSysfsText(const char *path, const char *text) {
 // Finds "<root>/<prefix>N" whose "type"/"name" file equals one of the names.
 inline bool findSysfsEntry(const char *root, const char *prefix, const char *attribute,
 						   const char *const *names, size_t nameCount,
-						   char *out, size_t size) {
+						   char *out, size_t size, const char *deviceNode = nullptr) {
+	struct stat expected{};
+	if (deviceNode && stat(deviceNode, &expected) != 0) return false;
 	DIR *dir = opendir(root);
 	if (!dir) return false;
 	bool found = false;
@@ -125,6 +131,12 @@ inline bool findSysfsEntry(const char *root, const char *prefix, const char *att
 		if (strncmp(entry->d_name, prefix, prefixLength) != 0) continue;
 		char path[512];
 		char value[64];
+		if (deviceNode) {
+			struct stat actual{};
+			snprintf(path, sizeof(path), "%s/%s/device/of_node", root, entry->d_name);
+			if (stat(path, &actual) != 0 || actual.st_dev != expected.st_dev || actual.st_ino != expected.st_ino)
+				continue;
+		}
 		snprintf(path, sizeof(path), "%s/%s/%s", root, entry->d_name, attribute);
 		if (!readSysfsText(path, value, sizeof(value))) continue;
 		for (size_t i = 0; i < nameCount && !found; ++i) {

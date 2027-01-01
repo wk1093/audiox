@@ -96,6 +96,7 @@ struct RuntimeGraph {
         uint64_t startedAtBlock;
         char targetId[64];
         uint8_t pluginNoteMap[128];
+        float pitchHzMap[128];
     };
 
     struct CompiledRoute {
@@ -111,6 +112,8 @@ struct RuntimeGraph {
         uint16_t nodeIndex;
         uint8_t channels;
         uint8_t isGadget;
+        uint8_t hatChannels;
+        bool hatWasEnabled;
         uint32_t card;
         uint32_t device;
         uint32_t sampleRate;
@@ -131,6 +134,7 @@ struct RuntimeGraph {
         snd_pcm_format_t format;
         int mmapAccess;
         uint64_t xruns;
+        uint64_t lastTransferMs;
         char path[64];
         int16_t pendingBlock[BUFFER_FRAMES * kMaxChannelsPerThing];
         int32_t pendingBlock32[BUFFER_FRAMES * kMaxChannelsPerThing];
@@ -177,9 +181,23 @@ struct RuntimeGraph {
     uint64_t lastActivityMs;
     uint32_t idleEffectSeq;
     uint32_t idleActiveInstrumentSeq;
+    uint32_t idleTuningSeq;
     char activeInstrumentId[64];
+    float instrumentGain{1.0f};
     int16_t samplerSlotIndex;
     uint8_t samplerRootNote;
+    struct LiveMidiNote {
+        uint64_t nodeHash;
+        float pitchHz;
+        uint8_t channel;
+        uint8_t note;
+        uint8_t mappedNote;
+        uint8_t active;
+    };
+    static constexpr uint32_t kMaxLiveMidiNotes = 256;
+    audiox::tuning::TuningTable tuningTable{};
+    LiveMidiNote liveMidiNotes[kMaxLiveMidiNotes]{};
+    uint32_t liveMidiCursor{};
     float idleNodeGains[AUDIO_GRAPH_MAX_THINGS];
     float idleCaptureGain;
     float idlePlaybackGain;
@@ -200,6 +218,7 @@ struct AlsaCaptureBackend {
         uint16_t nodeIndex;
         uint8_t channels;
         uint8_t isGadget;
+        uint8_t hatChannels;
         uint32_t card;
         uint32_t device;
         uint32_t sampleRate;
@@ -210,6 +229,7 @@ struct AlsaCaptureBackend {
         snd_pcm_format_t format;
         int mmapAccess;
         uint64_t xruns;
+        uint64_t lastTransferMs;
         AdaptiveSrcController src;
         char path[64];
         int16_t ioBlock[BUFFER_FRAMES * kMaxChannelsPerThing];
@@ -537,6 +557,16 @@ static bool isGadgetDevice(AudioContext *ctx, uint32_t card, uint32_t device) {
     return false;
 }
 
+static uint8_t hatDeviceChannels(AudioContext *ctx, uint32_t card, uint32_t device) {
+    if (!ctx) return 0;
+    std::lock_guard<std::mutex> lock(ctx->devicesMutex);
+    for (const auto &entry : ctx->devices) {
+        const AudioDeviceInfo &info = entry.second;
+        if (info.cardIndex == card && info.deviceIndex == device) return info.hatChannels;
+    }
+    return 0;
+}
+
 static void captureRingReset(AlsaCaptureStream *s) {
     if (!s) {
         return;
@@ -568,6 +598,7 @@ static void closeCaptureStream(AlsaCaptureStream *s) {
     }
     s->periodFrames = 0;
     s->bufferFrames = 0;
+    s->lastTransferMs = 0;
 }
 
 static void closePlaybackStream(RuntimeGraph::AlsaPlaybackStream *s) {
@@ -580,6 +611,8 @@ static void closePlaybackStream(RuntimeGraph::AlsaPlaybackStream *s) {
     }
     s->periodFrames = 0;
     s->bufferFrames = 0;
+    s->lastTransferMs = 0;
+    s->hatWasEnabled = false;
     resetPlaybackSrc(*s);
 }
 
@@ -589,6 +622,11 @@ static audiox::PcmRetryRegistry gPcmRetry;
 // Runs on the PCM opener thread (or inline when no opener is running).
 static void performPcmOpen(const audiox::PcmOpenRequest &request, audiox::PcmOpenResult *out) {
     const snd_pcm_stream_t direction = request.capture ? SND_PCM_STREAM_CAPTURE : SND_PCM_STREAM_PLAYBACK;
+
+    if (request.hatChannels && request.hatChannels != 2 && request.hatChannels != 8) {
+        out->err = -EINVAL;
+        return;
+    }
 
     // A device that refuses to open at all (e.g. HDMI without a sink) fails the
     // same way for every format/rate, so skip the negotiation sweep.
@@ -604,16 +642,18 @@ static void performPcmOpen(const audiox::PcmOpenRequest &request, audiox::PcmOpe
     const size_t profileCount = buildPcmTimingProfiles(request.targetPeriod, profiles,
                                                         sizeof(profiles) / sizeof(profiles[0]));
 
-    const unsigned rates[] = {SAMPLE_RATE, AUDIO_INPUT_FALLBACK_RATE};
+    const unsigned rates[] = {request.hatChannels ? 48000U : SAMPLE_RATE, AUDIO_INPUT_FALLBACK_RATE};
     uint8_t chAttempts[3] = {};
     size_t chCount = 0;
-    if (request.channels > 0 && request.channels <= kMaxChannelsPerThing) {
+    if (request.hatChannels == 2 || request.hatChannels == 8) {
+        chAttempts[chCount++] = request.hatChannels;
+    } else if (request.channels > 0 && request.channels <= kMaxChannelsPerThing) {
         chAttempts[chCount++] = request.channels;
     }
-    if (chCount == 0 || chAttempts[0] != 2) {
+    if (!request.hatChannels && (chCount == 0 || chAttempts[0] != 2)) {
         chAttempts[chCount++] = 2;
     }
-    if (chAttempts[0] != 1 && (chCount < 2 || chAttempts[1] != 1)) {
+    if (!request.hatChannels && chAttempts[0] != 1 && (chCount < 2 || chAttempts[1] != 1)) {
         chAttempts[chCount++] = 1;
     }
 
@@ -623,12 +663,15 @@ static void performPcmOpen(const audiox::PcmOpenRequest &request, audiox::PcmOpe
 
     int lastErr = 0;
     for (size_t r = 0; r < (sizeof(rates) / sizeof(rates[0])); ++r) {
+        if (request.hatChannels && r != 0) break;
         for (size_t c = 0; c < chCount; ++c) {
             const uint8_t ch = chAttempts[c];
             if (ch == 0 || ch > kMaxChannelsPerThing) {
                 continue;
             }
             for (size_t f = 0; f < 2; ++f) {
+                if (request.hatChannels && f != 0) break;
+                const snd_pcm_format_t format = request.hatChannels ? SND_PCM_FORMAT_S32_LE : formats[f];
                 for (size_t p = 0; p < profileCount; ++p) {
                     snd_pcm_t *pcm = nullptr;
                     snd_pcm_uframes_t period = 0;
@@ -641,7 +684,7 @@ static void performPcmOpen(const audiox::PcmOpenRequest &request, audiox::PcmOpe
                                                            direction,
                                                            rates[r],
                                                            ch,
-                                                           formats[f],
+                                                           format,
                                                            &access,
                                                            profiles[p].periodFrames,
                                                            profiles[p].periods,
@@ -653,12 +696,17 @@ static void performPcmOpen(const audiox::PcmOpenRequest &request, audiox::PcmOpe
                                                            &negotiatedRate);
                     if (openRc != 0 || !pcm) {
                         lastErr = openRc;
-                        out->format = formats[f];
+                        out->format = format;
+                        continue;
+                    }
+                    if (request.hatChannels && negotiatedRate != 48000U) {
+                        audio_pcm_close(pcm, request.path, "HAT rate mismatch");
+                        lastErr = -EINVAL;
                         continue;
                     }
                     out->err = 0;
                     out->pcm = pcm;
-                    out->format = formats[f];
+                    out->format = format;
                     out->channels = ch;
                     out->sampleRate = negotiatedRate;
                     out->periodFrames = static_cast<uint32_t>(period);
@@ -753,6 +801,7 @@ static void maybeReopenStream(Stream *s, bool capture) {
     audiox::PcmOpenRequest request{};
     request.capture = capture;
     request.channels = s->channels;
+    request.hatChannels = s->hatChannels;
     request.bufferLevel = audiox::adaptiveAudioBuffer.level();
     request.targetPeriod = audiox::adaptiveAudioBuffer.targetPeriodFrames(BUFFER_FRAMES);
     snprintf(request.path, sizeof(request.path), "%s", s->path);
@@ -769,14 +818,23 @@ static void maybeReopenStream(Stream *s, bool capture) {
 
 template <typename Stream>
 static Stream *findOpenOwner(Stream *streams, uint16_t count, const audiox::PcmOpenResult &r) {
+    const auto compatible = [&](const Stream &stream) {
+        return !r.pcm || !stream.hatChannels ||
+            (r.channels == stream.hatChannels && r.sampleRate == 48000U &&
+             r.format == SND_PCM_FORMAT_S32_LE);
+    };
     for (uint16_t i = 0; i < count; ++i) {
-        if (streams[i].active && streams[i].openTicket == r.ticket) return &streams[i];
+        if (streams[i].active && streams[i].openTicket == r.ticket) {
+            if (compatible(streams[i])) return &streams[i];
+            streams[i].openTicket = 0;
+        }
     }
     // The stream was rebuilt while the open was in flight: let an offline stream
     // for the same device adopt the handle instead of failing on EBUSY.
     if (!r.pcm) return nullptr;
     for (uint16_t i = 0; i < count; ++i) {
-        if (streams[i].active && !streams[i].pcm && strcmp(streams[i].path, r.path) == 0) return &streams[i];
+        if (streams[i].active && !streams[i].pcm && strcmp(streams[i].path, r.path) == 0 &&
+            compatible(streams[i])) return &streams[i];
     }
     return nullptr;
 }
@@ -839,9 +897,11 @@ bool AlsaCaptureBackend::attachSource(AudioContext *ctx,
     stream.card = card;
     stream.device = device;
     stream.isGadget = isGadgetDevice(ctx, card, device) ? 1U : 0U;
+    stream.hatChannels = hatDeviceChannels(ctx, card, device);
     stream.sampleRate = SAMPLE_RATE;
     stream.channels = static_cast<uint8_t>(thing.outputs == 0
         ? 1U : (thing.outputs > kMaxChannelsPerThing ? kMaxChannelsPerThing : thing.outputs));
+    if (stream.hatChannels) stream.channels = stream.hatChannels;
     snprintf(stream.path, sizeof(stream.path), "hw:%u,%u", static_cast<unsigned>(card), static_cast<unsigned>(device));
     initAdaptiveSrc(&stream.src, 0.50f, 1.0f);
     captureRingReset(&stream);
@@ -1034,6 +1094,7 @@ static void serviceCaptureIo(AlsaCaptureBackend *backend) {
             }
 
             if (framesRead > 0) {
+                if (s.hatChannels) s.lastTransferMs = monotonicMs();
                 if (!s.mmapAccess) {
                     if (s.format == SND_PCM_FORMAT_S32_LE) {
                         int16_t converted[BUFFER_FRAMES * kMaxChannelsPerThing];
@@ -1064,6 +1125,7 @@ static void serviceCaptureIo(AlsaCaptureBackend *backend) {
             }
 
             int err = (framesRead < 0) ? (int)(-framesRead) : EIO;
+            if (s.hatChannels) s.lastTransferMs = 0;
             if (err == EPIPE) ++s.xruns;
             if (err == EPIPE || err == ESTRPIPE || err == EIO) {
                 if (audio_pcm_recover_capture(s.pcm, -err, s.path) < 0) {
@@ -1221,6 +1283,20 @@ static void servicePlaybackIo(AudioContext *ctx, RuntimeGraph *rt) {
             continue;
         }
 
+        const bool hatEnabled = ctx->hatAudioEnabled.load(std::memory_order_acquire);
+        if (s.hatChannels && s.hatWasEnabled && !hatEnabled) {
+            int rc = snd_pcm_drop(s.pcm);
+            if (rc >= 0) rc = snd_pcm_prepare(s.pcm);
+            resetPlaybackSrc(s);
+            s.lastTransferMs = 0;
+            if (rc < 0) {
+                printf("[AUDIO] [ERR] cannot silence HAT playback: %s\n", snd_strerror(rc));
+                closePlaybackStream(&s);
+                s.hatWasEnabled = false;
+                continue;
+            }
+        }
+        s.hatWasEnabled = s.hatChannels && hatEnabled;
         snd_pcm_sframes_t available = snd_pcm_avail_update(s.pcm);
         if (available == -EAGAIN || available == -EINTR) available = 0;
         if (available >= 0) {
@@ -1234,7 +1310,13 @@ static void servicePlaybackIo(AudioContext *ctx, RuntimeGraph *rt) {
             if (s.sourceStep == 0.0) resetPlaybackSrc(s);
             const float gain = s.isGadget
                 ? ctx->gadgetVolume.playbackGain.load(std::memory_order_relaxed) : 1.0f;
-            preparePlaybackBlock(s, rt->inputs[s.nodeIndex], inChannels, gain);
+            float *silent[kMaxChannelsPerThing];
+            for (float *&channel : silent) channel = rt->silence;
+            preparePlaybackBlock(s, s.hatChannels && !hatEnabled ? silent : rt->inputs[s.nodeIndex],
+                                 inChannels, gain);
+            if (s.hatChannels && !hatEnabled)
+                ctx->hatSilenceAck.store(ctx->hatSilenceRequest.load(std::memory_order_acquire),
+                                         std::memory_order_release);
             updatePlaybackClock(s, available);
         }
 
@@ -1253,6 +1335,7 @@ static void servicePlaybackIo(AudioContext *ctx, RuntimeGraph *rt) {
                                       : snd_pcm_writei(s.pcm, buffer, request);
             }
             if (written > 0) {
+                if (s.hatChannels) s.lastTransferMs = monotonicMs();
                 s.pendingOffsetFrames += static_cast<uint32_t>(written);
                 if (s.pendingOffsetFrames == s.pendingFrames)
                     s.pendingFrames = s.pendingOffsetFrames = 0;
@@ -1263,6 +1346,7 @@ static void servicePlaybackIo(AudioContext *ctx, RuntimeGraph *rt) {
             }
             if (written == 0 || written == -EAGAIN || written == -EINTR) break;
             const int err = static_cast<int>(-written);
+            if (s.hatChannels) s.lastTransferMs = 0;
             if (err == EPIPE) ++s.xruns;
             if (err == EPIPE || err == ESTRPIPE || err == EIO) {
                 if (audio_pcm_recover_playback(s.pcm, -err, s.path) < 0) {
@@ -1310,6 +1394,108 @@ static void releaseSfxSlotRef(AudioContext *ctx, uint8_t slotIndex) {
     }
 }
 
+static float resolveMidiPitchHz(const RuntimeGraph *rt, uint8_t note, uint16_t edoOverride) {
+    if (edoOverride >= MIDI_EDO_MIN && edoOverride <= MIDI_EDO_MAX && edoOverride != MIDI_EDO_DEFAULT) {
+        return audiox::tuning::edoFreqHz(edoOverride, note);
+    }
+    if (rt && rt->tuningTable.noteHz[note & 0x7FU] > 0.0f) {
+        return rt->tuningTable.freqHz(note);
+    }
+    return audiox::tuning::edoFreqHz(MIDI_EDO_DEFAULT, note);
+}
+
+static audiox::tuning::SynthEvent midiToSynthEvent(uint8_t status,
+                                                   uint8_t data0,
+                                                   uint8_t data1,
+                                                   float pitchHz) {
+    audiox::tuning::SynthEvent ev{};
+    ev.channel = status & 0x0Fu;
+    const uint8_t kind = status & 0xF0u;
+    if (kind == 0x90u && data1 > 0u) {
+        ev.kind = audiox::tuning::SynthEventKind::NoteOn;
+        ev.pitchHz = pitchHz;
+        ev.velocity = data1 & 0x7Fu;
+    } else if (kind == 0x80u || (kind == 0x90u && data1 == 0u)) {
+        ev.kind = audiox::tuning::SynthEventKind::NoteOff;
+        ev.pitchHz = pitchHz;
+    } else if (kind == 0xB0u) {
+        if (data0 == 64u) {
+            ev.kind = audiox::tuning::SynthEventKind::Sustain;
+            ev.value = data1 & 0x7Fu;
+        } else if (data0 == 120u) {
+            ev.kind = audiox::tuning::SynthEventKind::AllSoundOff;
+        } else if (data0 == 123u) {
+            ev.kind = audiox::tuning::SynthEventKind::AllNotesOff;
+        } else {
+            ev.kind = audiox::tuning::SynthEventKind::ControlChange;
+            ev.control = data0 & 0x7Fu;
+            ev.value = data1 & 0x7Fu;
+        }
+    } else if (kind == 0xC0u) {
+        ev.kind = audiox::tuning::SynthEventKind::ProgramChange;
+        ev.control = data0 & 0x7Fu;
+    } else if (kind == 0xE0u) {
+        ev.kind = audiox::tuning::SynthEventKind::PitchBend;
+        const int bend = (static_cast<int>(data1) << 7) | static_cast<int>(data0);
+        ev.pitchBendSemis = (static_cast<float>(bend - 8192) / 8192.0f) * 2.0f;
+    } else {
+        ev.kind = audiox::tuning::SynthEventKind::ControlChange;
+        ev.control = data0 & 0x7Fu;
+        ev.value = data1 & 0x7Fu;
+    }
+    return ev;
+}
+
+static uint64_t hashNodeId(const char *id) {
+    uint64_t hash = 14695981039346656037ULL;
+    if (!id) return hash;
+    for (const unsigned char *p = reinterpret_cast<const unsigned char *>(id); *p; ++p) {
+        hash ^= static_cast<uint64_t>(*p);
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+static RuntimeGraph::LiveMidiNote *findLiveMidiNote(RuntimeGraph *rt,
+                                                    uint64_t nodeHash,
+                                                    uint8_t channel,
+                                                    uint8_t note) {
+    for (auto &entry : rt->liveMidiNotes) {
+        if (entry.active && entry.nodeHash == nodeHash &&
+            entry.channel == channel && entry.note == note) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+static void recordLiveMidiNote(RuntimeGraph *rt,
+                               uint64_t nodeHash,
+                               uint8_t channel,
+                               uint8_t note,
+                               float pitchHz,
+                               uint8_t mappedNote) {
+    RuntimeGraph::LiveMidiNote *slot = findLiveMidiNote(rt, nodeHash, channel, note);
+    if (!slot) {
+        for (auto &entry : rt->liveMidiNotes) {
+            if (!entry.active) {
+                slot = &entry;
+                break;
+            }
+        }
+    }
+    if (!slot) {
+        slot = &rt->liveMidiNotes[rt->liveMidiCursor % RuntimeGraph::kMaxLiveMidiNotes];
+        ++rt->liveMidiCursor;
+    }
+    slot->nodeHash = nodeHash;
+    slot->channel = channel;
+    slot->note = note;
+    slot->pitchHz = pitchHz;
+    slot->mappedNote = mappedNote;
+    slot->active = 1U;
+}
+
 static bool dispatchMidiToGraph(RuntimeGraph *rt,
                                 uint8_t status,
                                 uint8_t data0,
@@ -1317,12 +1503,34 @@ static bool dispatchMidiToGraph(RuntimeGraph *rt,
                                 const char *targetId,
                                 bool respectMidiHook,
                                 uint16_t edo = MIDI_EDO_DEFAULT,
-                                uint8_t *pluginNoteMap = nullptr) {
+                                uint8_t *pluginNoteMap = nullptr,
+                                float *pitchHzMap = nullptr) {
     if (!rt) return false;
     bool delivered = false;
     const uint16_t effectiveEdo = (edo >= MIDI_EDO_MIN && edo <= MIDI_EDO_MAX) ? edo : MIDI_EDO_DEFAULT;
-    const bool isAllNotesOff = (status & 0xF0u) == 0xB0u && (data0 == 120u || data0 == 123u);
+    const uint8_t kind = status & 0xF0u;
+    const uint8_t ch = status & 0x0Fu;
+    const uint8_t note = data0 & 0x7Fu;
+    const bool isNoteOn = kind == 0x90u && data1 > 0u;
+    const bool isNoteOff = kind == 0x80u || (kind == 0x90u && data1 == 0u);
+    const bool isAllNotesOff = kind == 0xB0u && (data0 == 120u || data0 == 123u);
     const char *explicitTarget = (targetId && targetId[0]) ? targetId : nullptr;
+
+    float clipPitchHz = 0.0f;
+    if (pitchHzMap) {
+        if (isNoteOn) {
+            clipPitchHz = resolveMidiPitchHz(rt, note, effectiveEdo);
+            pitchHzMap[note] = clipPitchHz;
+        } else if (isNoteOff) {
+            clipPitchHz = pitchHzMap[note] > 0.0f
+                ? pitchHzMap[note]
+                : resolveMidiPitchHz(rt, note, effectiveEdo);
+            pitchHzMap[note] = 0.0f;
+        } else if (isAllNotesOff) {
+            for (uint32_t ni = 0; ni < 128U; ++ni) pitchHzMap[ni] = 0.0f;
+        }
+    }
+
     for (uint16_t node = 0; node < rt->snapshot.thingCount; ++node) {
         if (rt->nodeKind[node] != NODE_EFFECT) {
             continue;
@@ -1339,33 +1547,70 @@ static bool dispatchMidiToGraph(RuntimeGraph *rt,
             continue;
         }
         if (params.enabled) {
-            for (uint8_t ch = 0; ch < 2 && ch < rt->snapshot.things[node].outputs; ++ch) {
-                audiox::effects::prepareSlotAudio(id, ch, params);
+            for (uint8_t c = 0; c < 2 && c < rt->snapshot.things[node].outputs; ++c) {
+                audiox::effects::prepareSlotAudio(id, c, params);
             }
         }
+
+        const bool isDrumKey = params.type == audiox::effects::EFFECT_SOUNDFONT &&
+            ch == 9u && (isNoteOn || isNoteOff);
+        const uint64_t nodeHash = hashNodeId(id);
+        float pitchHz = 0.0f;
+        uint8_t trackedMappedNote = note;
+        if (isDrumKey) {
+            // Preserve GM percussion key numbers on SoundFont channel 9 under non-12 tunings.
+            pitchHz = audiox::tuning::midiToFreq12(static_cast<float>(note));
+        } else if (pitchHzMap) {
+            pitchHz = clipPitchHz;
+        } else if (isNoteOn) {
+            pitchHz = resolveMidiPitchHz(rt, note, effectiveEdo);
+        } else if (isNoteOff) {
+            if (auto *entry = findLiveMidiNote(rt, nodeHash, ch, note)) {
+                pitchHz = entry->pitchHz;
+                trackedMappedNote = entry->mappedNote;
+                entry->active = 0U;
+            } else {
+                pitchHz = resolveMidiPitchHz(rt, note, effectiveEdo);
+            }
+        } else if (isAllNotesOff) {
+            for (auto &entry : rt->liveMidiNotes) {
+                if (entry.active && entry.nodeHash == nodeHash && entry.channel == ch) {
+                    entry.active = 0U;
+                }
+            }
+        }
+        const audiox::tuning::SynthEvent synthEv = midiToSynthEvent(status, data0, data1, pitchHz);
+
         if (audiox::plugin::isPluginType(params.type)) {
             if (params.pluginHost && params.pluginHost->supportsMidi()) {
-                const uint8_t kind = status & 0xF0u;
-                const uint8_t ch = status & 0x0Fu;
-                if (effectiveEdo != MIDI_EDO_DEFAULT && kind == 0x90u && data1 > 0u) {
-                    const double eff12 = 69.0 + (static_cast<double>(data0) - 69.0) *
-                        (12.0 / static_cast<double>(effectiveEdo));
+                if (isNoteOn) {
+                    const float eff12 = audiox::tuning::freqToMidi(pitchHz);
                     const int mapped = std::clamp(static_cast<int>(std::llround(eff12)), 0, 127);
-                    const double fracSemis = std::clamp(eff12 - static_cast<double>(mapped), -2.0, 2.0);
-                    const int bendVal = std::clamp(
-                        static_cast<int>(std::llround(8192.0 + (fracSemis / 2.0) * 8192.0)),
-                        0, 16383);
-                    params.pluginHost->enqueueMidi(
-                        static_cast<uint8_t>(0xE0u | ch),
-                        static_cast<uint8_t>(bendVal & 0x7Fu),
-                        static_cast<uint8_t>((bendVal >> 7) & 0x7Fu));
-                    params.pluginHost->enqueueMidi(status, static_cast<uint8_t>(mapped), data1);
-                    if (pluginNoteMap) {
-                        pluginNoteMap[data0 & 0x7Fu] = static_cast<uint8_t>(mapped);
+                    const float fracSemis = std::clamp(eff12 - static_cast<float>(mapped), -2.0f, 2.0f);
+                    if (std::fabs(fracSemis) > 1.0e-3f || mapped != static_cast<int>(note)) {
+                        const int bendVal = std::clamp(
+                            static_cast<int>(std::llround(8192.0f + (fracSemis / 2.0f) * 8192.0f)),
+                            0, 16383);
+                        params.pluginHost->enqueueMidi(
+                            static_cast<uint8_t>(0xE0u | ch),
+                            static_cast<uint8_t>(bendVal & 0x7Fu),
+                            static_cast<uint8_t>((bendVal >> 7) & 0x7Fu));
+                        params.pluginHost->enqueueMidi(status, static_cast<uint8_t>(mapped), data1);
+                        if (pluginNoteMap) {
+                            pluginNoteMap[note] = static_cast<uint8_t>(mapped);
+                        } else {
+                            recordLiveMidiNote(rt, nodeHash, ch, note, pitchHz, static_cast<uint8_t>(mapped));
+                        }
+                    } else {
+                        params.pluginHost->enqueueMidi(status, data0, data1);
+                        if (pluginNoteMap) {
+                            pluginNoteMap[note] = note;
+                        } else {
+                            recordLiveMidiNote(rt, nodeHash, ch, note, pitchHz, note);
+                        }
                     }
-                } else if (effectiveEdo != MIDI_EDO_DEFAULT &&
-                           (kind == 0x80u || (kind == 0x90u && data1 == 0u))) {
-                    const uint8_t mapped = pluginNoteMap ? pluginNoteMap[data0 & 0x7Fu] : data0;
+                } else if (isNoteOff) {
+                    const uint8_t mapped = pluginNoteMap ? pluginNoteMap[note] : trackedMappedNote;
                     params.pluginHost->enqueueMidi(status, mapped, data1);
                 } else {
                     params.pluginHost->enqueueMidi(status, data0, data1);
@@ -1378,36 +1623,36 @@ static bool dispatchMidiToGraph(RuntimeGraph *rt,
             rt->silentEffectChannels[node] = 0;
             delivered = params.looperState != nullptr;
         } else if (params.type == audiox::effects::EFFECT_HARP) {
+            if (!pitchHzMap && isNoteOn) recordLiveMidiNote(rt, nodeHash, ch, note, pitchHz, note);
             auto *state = static_cast<audiox::effects::HarpState *>(
                 audiox::effects::compiledStateFor(id, 0, params.type, true));
-            audiox::effects::harpSetEdo(state, effectiveEdo);
-            audiox::effects::harpMidiEvent(state, status, data0, data1);
+            audiox::effects::harpEvent(state, synthEv);
             rt->silentEffectChannels[node] = 0;
             delivered = true;
         } else if (params.type == audiox::effects::EFFECT_PIANO) {
+            if (!pitchHzMap && isNoteOn) recordLiveMidiNote(rt, nodeHash, ch, note, pitchHz, note);
             auto *state = static_cast<audiox::effects::PianoState *>(
                 audiox::effects::compiledStateFor(id, 0, params.type, true));
-            audiox::effects::pianoSetEdo(state, effectiveEdo);
-            audiox::effects::pianoMidiEvent(state, status, data0, data1);
+            audiox::effects::pianoEvent(state, synthEv);
             rt->silentEffectChannels[node] = 0;
             delivered = true;
         } else if (params.type == audiox::effects::EFFECT_PRIMITIVE_SYNTH) {
+            if (!pitchHzMap && isNoteOn) recordLiveMidiNote(rt, nodeHash, ch, note, pitchHz, note);
             auto *state = static_cast<audiox::effects::PrimitiveSynthState *>(
                 audiox::effects::compiledStateFor(id, 0, params.type, true));
-            audiox::effects::primitiveSynthSetEdo(state, effectiveEdo);
-            audiox::effects::primitiveSynthMidiEvent(state, status, data0, data1);
+            audiox::effects::primitiveSynthEvent(state, synthEv);
             rt->silentEffectChannels[node] = 0;
             delivered = true;
         } else if (params.type == audiox::effects::EFFECT_FM_SYNTH) {
+            if (!pitchHzMap && isNoteOn) recordLiveMidiNote(rt, nodeHash, ch, note, pitchHz, note);
             auto *state = static_cast<audiox::effects::FmSynthState *>(
                 audiox::effects::compiledStateFor(id, 0, params.type, true));
-            audiox::effects::fmSynthSetEdo(state, effectiveEdo);
-            audiox::effects::fmSynthMidiEvent(state, status, data0, data1);
+            audiox::effects::fmSynthEvent(state, synthEv);
             rt->silentEffectChannels[node] = 0;
             delivered = true;
         } else if (params.type == audiox::effects::EFFECT_SOUNDFONT) {
-            audiox::effects::soundFontMidiEvent(params.soundfontState, params.values, effectiveEdo,
-                                              status, data0, data1);
+            if (!pitchHzMap && isNoteOn && !isDrumKey) recordLiveMidiNote(rt, nodeHash, ch, note, pitchHz, note);
+            audiox::effects::soundFontEvent(params.soundfontState, params.values, synthEv);
             rt->silentEffectChannels[node] = 0;
             delivered = params.soundfontState != nullptr;
         }
@@ -1676,6 +1921,7 @@ static void consumeSoundboardTriggers(AudioContext *ctx, RuntimeGraph *rt) {
         voice.edo = (ev.edo >= MIDI_EDO_MIN && ev.edo <= MIDI_EDO_MAX) ? ev.edo : MIDI_EDO_DEFAULT;
         for (uint32_t ni = 0; ni < 128U; ++ni) {
             voice.pluginNoteMap[ni] = static_cast<uint8_t>(ni);
+            voice.pitchHzMap[ni] = 0.0f;
         }
         voice.frac = 0.0f;
         voice.pitchRatio = audiox::processing::clampPitchRatio(ev.pitchRatio);
@@ -1740,15 +1986,19 @@ static bool advanceMidiSoundboardVoices(AudioContext *ctx, RuntimeGraph *rt) {
                 ? voice.edo : MIDI_EDO_DEFAULT;
             if (voice.useSampler) {
                 if ((ev.status & 0xF0U) == 0x90U && ev.data1 > 0U) {
-                    const float pitchRatio = std::pow(
-                        2.0f,
-                        static_cast<float>(static_cast<int>(ev.data0) - static_cast<int>(rt->samplerRootNote)) /
-                            static_cast<float>(edo));
+                    const float pitchRatio = (edo != MIDI_EDO_DEFAULT)
+                        ? std::pow(
+                              2.0f,
+                              static_cast<float>(static_cast<int>(ev.data0) -
+                                                 static_cast<int>(rt->samplerRootNote)) /
+                                  static_cast<float>(edo))
+                        : rt->tuningTable.pitchRatio(ev.data0, rt->samplerRootNote);
                     startSamplerNoteVoice(ctx, rt, rt->samplerSlotIndex, pitchRatio, voiceIndex);
                 }
             } else {
                 voice.channelMask |= static_cast<uint16_t>(1U << (ev.status & 0x0FU));
-                (void)dispatchMidiToGraph(rt, ev.status, ev.data0, ev.data1, voice.targetId, false, edo, voice.pluginNoteMap);
+                (void)dispatchMidiToGraph(rt, ev.status, ev.data0, ev.data1, voice.targetId, false, edo,
+                                          voice.pluginNoteMap, voice.pitchHzMap);
             }
         }
         voice.pos = blockEnd;
@@ -2105,6 +2355,14 @@ static bool channelIsSilent(const RuntimeGraph *rt, uint16_t node, uint8_t chann
     return true;
 }
 
+static float activeInstrumentGain(const RuntimeGraph &rt, const char *id,
+                                  const audiox::effects::SlotParams &params) {
+    if (rt.instrumentGain == 1.0f || !params.enabled || strcmp(rt.activeInstrumentId, id) != 0)
+        return 1.0f;
+    return audiox::effects::isBuiltinMidiInstrument(params.type) ||
+           (params.pluginHost && params.pluginHost->supportsMidi()) ? rt.instrumentGain : 1.0f;
+}
+
 static void processNode(AudioContext *ctx, RuntimeGraph *rt, uint16_t nodeIndex) {
     if (!ctx || !rt || nodeIndex >= rt->snapshot.thingCount) {
         return;
@@ -2142,6 +2400,7 @@ static void processNode(AudioContext *ctx, RuntimeGraph *rt, uint16_t nodeIndex)
                 rt->outputs[nodeIndex][channel] = rt->silence;
             return;
         }
+        const float instrumentGain = activeInstrumentGain(*rt, thing.id, params);
         if (audiox::plugin::isPluginType(params.type)) {
             if (params.pluginHost) {
                 const float *inputs[kMaxChannelsPerThing]{};
@@ -2150,6 +2409,9 @@ static void processNode(AudioContext *ctx, RuntimeGraph *rt, uint16_t nodeIndex)
                     rt->outputs[nodeIndex][channel] = rt->outputStorage[nodeIndex][channel];
                 }
                 params.pluginHost->process(inputs, rt->outputs[nodeIndex], BUFFER_FRAMES, params.values);
+                for (uint8_t channel = 0; channel < channels; ++channel)
+                    audiox::graph::scaleInstrumentOutput(rt->outputs[nodeIndex][channel], nullptr,
+                                                        BUFFER_FRAMES, instrumentGain);
                 rt->effectChannelsProcessed += channels;
             } else {
                 for (uint8_t channel = 0; channel < channels; ++channel)
@@ -2172,6 +2434,8 @@ static void processNode(AudioContext *ctx, RuntimeGraph *rt, uint16_t nodeIndex)
                 rt->outputs[nodeIndex][0] = out[0];
                 rt->outputs[nodeIndex][1] = out[1];
                 audiox::effects::processStereoSlot(thing.id, params, in, out, BUFFER_FRAMES);
+                for (uint8_t channel = 0; channel < 2; ++channel)
+                    audiox::graph::scaleInstrumentOutput(out[channel], in[channel], BUFFER_FRAMES, instrumentGain);
                 rt->effectChannelsProcessed += 2;
             }
             for (uint8_t channel = 2; channel < channels; ++channel)
@@ -2195,6 +2459,8 @@ static void processNode(AudioContext *ctx, RuntimeGraph *rt, uint16_t nodeIndex)
             audiox::effects::processSlot(thing.id, channel, params,
                                          rt->inputs[nodeIndex][channel],
                                          rt->outputs[nodeIndex][channel], BUFFER_FRAMES);
+            audiox::graph::scaleInstrumentOutput(rt->outputs[nodeIndex][channel], rt->inputs[nodeIndex][channel],
+                                                BUFFER_FRAMES, instrumentGain);
             ++rt->effectChannelsProcessed;
         }
     } else {
@@ -2538,8 +2804,10 @@ static void rebuildRuntimeGraph(AudioContext *ctx,
                     s.card = card;
                     s.device = device;
                     s.isGadget = isGadgetDevice(ctx, card, device) ? 1U : 0U;
+                    s.hatChannels = hatDeviceChannels(ctx, card, device);
                     s.sampleRate = SAMPLE_RATE;
                     s.channels = (thing.inputs == 0) ? 1U : ((thing.inputs > kMaxChannelsPerThing) ? kMaxChannelsPerThing : thing.inputs);
+                    if (s.hatChannels) s.channels = s.hatChannels;
                     snprintf(s.path, sizeof(s.path), "hw:%u,%u", (unsigned)card, (unsigned)device);
                     maybeReopenStream(&s, false);
                     rt->nodeToPlaybackStream[i] = (int16_t)rt->playbackCount;
@@ -2709,6 +2977,7 @@ static void prepareNativeBlock(AudioContext *ctx, RuntimeGraph *rt, audiox::grap
         const auto &params = rt->effectParamsCache[index];
         node.params = params;
         node.plugin = audiox::plugin::isPluginType(params.type);
+        node.instrumentGain = activeInstrumentGain(*rt, thing.id, params);
         const bool changed = rt->processedEffectType[index] != params.type ||
             rt->processedEffectEnabled[index] != bool(params.enabled);
         if (changed) {
@@ -2795,11 +3064,20 @@ static void wakeAudio(RuntimeGraph *rt, uint64_t nowMs) {
 static bool updateIdleControls(AudioContext *ctx, RuntimeGraph *rt) {
     const uint32_t effectSeq = ctx->effectStatesSeq.load(std::memory_order_acquire);
     const uint32_t activeInstrumentSeq = ctx->activeInstrumentSeq.load(std::memory_order_acquire);
+    const uint32_t tuningSeq = ctx->tuningSeq.load(std::memory_order_acquire);
     const float captureGain = ctx->gadgetVolume.captureGain.load(std::memory_order_relaxed);
     const float playbackGain = ctx->gadgetVolume.playbackGain.load(std::memory_order_relaxed);
+    const float instrumentGain = ctx->instrumentVolume.load(std::memory_order_relaxed) / 127.0f;
     bool changed = !rt->idleControlsKnown || effectSeq != rt->idleEffectSeq ||
         activeInstrumentSeq != rt->idleActiveInstrumentSeq ||
-        captureGain != rt->idleCaptureGain || playbackGain != rt->idlePlaybackGain;
+        tuningSeq != rt->idleTuningSeq ||
+        captureGain != rt->idleCaptureGain || playbackGain != rt->idlePlaybackGain ||
+        instrumentGain != rt->instrumentGain;
+    rt->instrumentGain = instrumentGain;
+    if (!rt->idleControlsKnown || tuningSeq != rt->idleTuningSeq) {
+        rt->tuningTable = ctx->getTuningTable();
+        rt->idleTuningSeq = tuningSeq;
+    }
     if (!rt->idleControlsKnown || activeInstrumentSeq != rt->idleActiveInstrumentSeq) {
         {
             std::lock_guard<std::mutex> lock(ctx->soundSynthsMutex);
@@ -2999,6 +3277,23 @@ static void processGraphBlock(AudioContext *ctx, RuntimeGraph *rt, AlsaCaptureBa
     }
     audiox::adaptiveAudioBuffer.publishObserved(activeStreams, largestPeriodFrames,
                                                  largestBufferFrames);
+    uint64_t captureProgress = 0, playbackProgress = 0;
+    for (uint16_t i = 0; i < captureBackend->count; ++i) {
+        const auto &s = captureBackend->streams[i];
+        if (s.hatChannels && s.channels == s.hatChannels && s.pcm && s.sampleRate == 48000 &&
+            s.format == SND_PCM_FORMAT_S32_LE && snd_pcm_state(s.pcm) == SND_PCM_STATE_RUNNING)
+            captureProgress = s.lastTransferMs;
+    }
+    for (uint16_t i = 0; i < rt->playbackCount; ++i) {
+        const auto &s = rt->playback[i];
+        if (s.hatChannels && s.channels == s.hatChannels && s.pcm && s.sampleRate == 48000 &&
+            s.format == SND_PCM_FORMAT_S32_LE && snd_pcm_state(s.pcm) == SND_PCM_STATE_RUNNING)
+            playbackProgress = s.lastTransferMs;
+    }
+    const uint64_t oldCapture = ctx->hatCaptureProgressAtMs.exchange(captureProgress, std::memory_order_acq_rel);
+    const uint64_t oldPlayback = ctx->hatPlaybackProgressAtMs.exchange(playbackProgress, std::memory_order_acq_rel);
+    if ((oldCapture && !captureProgress) || (oldPlayback && !playbackProgress))
+        ctx->hatStreamFaultSequence.fetch_add(1, std::memory_order_release);
 #if AUDIOX_ENABLE_STRESS_TEST
     audiox::audioStressTest.processAudioBlock();
 #endif
@@ -3152,6 +3447,8 @@ static void *audioProcessingThreadMain(void *arg) {
     }
 
     closeAllStreams(&runtime, &captureBackend);
+    ctx->hatCaptureProgressAtMs.store(0, std::memory_order_release);
+    ctx->hatPlaybackProgressAtMs.store(0, std::memory_order_release);
     gPcmOpener = nullptr;
     publishDeviceHealth(ctx, runtime, captureBackend, monotonicMs());
 

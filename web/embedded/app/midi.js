@@ -693,3 +693,216 @@ document.getElementById('btn-light-refresh').addEventListener('click', async () 
     setStatus(`LED refresh error: ${err}`, 'warn');
   }
 });
+
+let currentTuningState = {
+  mode: 'edo',
+  edo: 12,
+  just_preset: '5-limit',
+  root_note: 69,
+  reference_hz: 440,
+  scala_name: '',
+  scala_description: '',
+  scala_degree_count: 0,
+  just_presets: [
+    { id: '5-limit', label: '5-Limit (Ptolemaic)' },
+    { id: 'pythagorean', label: 'Pythagorean (3-Limit)' },
+    { id: '7-limit', label: '7-Limit (Septimal)' },
+    { id: 'meantone', label: 'Quarter-Comma Meantone' },
+    { id: 'harmonic', label: 'Harmonic Series (16–32)' },
+  ],
+};
+
+function tuningNoteLabel(note) {
+  const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  const n = Math.max(0, Math.min(127, Math.trunc(Number(note) || 0)));
+  const octave = Math.floor(n / 12) - 1;
+  return `${names[n % 12]}${octave} (${n})`;
+}
+
+function updateTuningModeVisibility() {
+  const mode = document.getElementById('tuning_mode')?.value || 'edo';
+  const edoRow = document.getElementById('tuning-edo-row');
+  const justRow = document.getElementById('tuning-just-row');
+  const scalaRow = document.getElementById('tuning-scala-row');
+  if (edoRow) edoRow.hidden = mode !== 'edo';
+  if (justRow) justRow.hidden = mode !== 'just';
+  if (scalaRow) scalaRow.hidden = mode !== 'scala';
+}
+
+function renderTuningState(data) {
+  currentTuningState = { ...currentTuningState, ...data };
+  const modeEl = document.getElementById('tuning_mode');
+  const edoEl = document.getElementById('tuning_edo');
+  const justEl = document.getElementById('tuning_just_preset');
+  const rootEl = document.getElementById('tuning_root_note');
+  const refEl = document.getElementById('tuning_reference_hz');
+  const scalaSummaryEl = document.getElementById('tuning-scala-summary');
+  const statusEl = document.getElementById('tuning-status');
+  const clearBtn = document.getElementById('btn-tuning-scala-clear');
+
+  if (justEl && Array.isArray(data.just_presets) && data.just_presets.length) {
+    justEl.replaceChildren();
+    for (const preset of data.just_presets) {
+      const option = document.createElement('option');
+      option.value = String(preset.id);
+      option.textContent = String(preset.label || preset.id);
+      justEl.append(option);
+    }
+  }
+  if (modeEl) modeEl.value = currentTuningState.mode || 'edo';
+  if (edoEl) edoEl.value = String(currentTuningState.edo ?? 12);
+  if (justEl) justEl.value = String(currentTuningState.just_preset || '5-limit');
+  if (rootEl) rootEl.value = String(currentTuningState.root_note ?? 69);
+  if (refEl) {
+    const ref = Number(currentTuningState.reference_hz ?? 440);
+    refEl.value = Number.isFinite(ref) ? String(Math.round(ref * 10000) / 10000) : '440';
+  }
+
+  const degCount = Number(currentTuningState.scala_degree_count || 0);
+  if (scalaSummaryEl) {
+    if (degCount > 0) {
+      const name = currentTuningState.scala_name || 'custom.scl';
+      const desc = currentTuningState.scala_description ? ` — ${currentTuningState.scala_description}` : '';
+      scalaSummaryEl.textContent = `Loaded: ${name} (${degCount} degrees)${desc}`;
+    } else {
+      scalaSummaryEl.textContent = 'No Scala file imported.';
+    }
+  }
+  if (clearBtn) clearBtn.disabled = degCount <= 0;
+
+  if (statusEl) {
+    const refNum = Number(currentTuningState.reference_hz ?? 440);
+    const refText = Number.isFinite(refNum) ? `${Math.round(refNum * 100) / 100} Hz` : '440 Hz';
+    const rootText = tuningNoteLabel(currentTuningState.root_note ?? 69);
+    let label = `${currentTuningState.edo || 12}-EDO`;
+    if (currentTuningState.mode === 'just') {
+      const found = (currentTuningState.just_presets || []).find((p) => p.id === currentTuningState.just_preset);
+      label = found?.label || currentTuningState.just_preset || 'Just Intonation';
+    } else if (currentTuningState.mode === 'scala') {
+      label = degCount > 0
+        ? `${currentTuningState.scala_name || 'custom.scl'} (${degCount} deg)`
+        : 'Scala (not loaded)';
+    }
+    statusEl.textContent = `Active: ${label} · root ${rootText} @ ${refText}`;
+  }
+
+  updateTuningModeVisibility();
+}
+
+async function loadTuningConfig() {
+  try {
+    const res = await apiFetch('/api/midi/tuning', { method: 'GET' });
+    const txt = await res.text();
+    if (!res.ok) throw new Error(`${res.status} ${txt.trim()}`);
+    const data = JSON.parse(txt);
+    renderTuningState(data);
+    AudioxUI.setUnsaved('tuning-config', false);
+    AudioxUI.resolve('midi-tuning-load');
+  } catch (err) {
+    setStatus(`Tuning config load failed: ${midiLoadErrorDetail(err)}`, 'warn', 'midi-tuning-load');
+  }
+}
+
+async function saveTuningConfig() {
+  const mode = document.getElementById('tuning_mode')?.value || 'edo';
+  const edo = Number(document.getElementById('tuning_edo')?.value ?? 12);
+  const justPreset = document.getElementById('tuning_just_preset')?.value || '5-limit';
+  const rootNote = Number(document.getElementById('tuning_root_note')?.value ?? 69);
+  const referenceHz = Number(document.getElementById('tuning_reference_hz')?.value ?? 440);
+
+  if (!Number.isInteger(edo) || edo < 1 || edo > 999) {
+    setStatus('invalid EDO, expected integer 1-999', 'warn');
+    return;
+  }
+  if (!Number.isInteger(rootNote) || rootNote < 0 || rootNote > 127) {
+    setStatus('invalid root note, expected integer 0-127', 'warn');
+    return;
+  }
+  if (!Number.isFinite(referenceHz) || referenceHz < 20 || referenceHz > 2000) {
+    setStatus('invalid reference frequency, expected 20-2000 Hz', 'warn');
+    return;
+  }
+  if (mode === 'scala' && !(Number(currentTuningState.scala_degree_count || 0) > 0)) {
+    setStatus('Import a Scala (.scl) file before activating Scala mode.', 'warn');
+    return;
+  }
+
+  try {
+    const body = `mode=${mode}&edo=${edo}&just_preset=${justPreset}&root_note=${rootNote}&reference_hz=${referenceHz}`;
+    const res = await apiFetch('/api/midi/tuning', {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body,
+    });
+    const txt = (await res.text()).trim();
+    if (!res.ok) {
+      setStatus(`tuning save failed: ${res.status} ${txt}`, 'warn');
+      return;
+    }
+    const data = JSON.parse(txt);
+    renderTuningState(data);
+    AudioxUI.setUnsaved('tuning-config', false);
+    setStatus('tuning saved', 'ok');
+  } catch (err) {
+    setStatus(`tuning save error: ${midiLoadErrorDetail(err)}`, 'warn');
+  }
+}
+
+async function importScalaFile() {
+  const input = document.getElementById('tuning-scala-file');
+  const file = input?.files?.[0];
+  if (!file) {
+    setStatus('Select a .scl Scala file first.', 'warn');
+    return;
+  }
+  try {
+    const content = await file.text();
+    const encodedName = chordHexEncode(file.name || 'custom.scl');
+    const encodedContent = chordHexEncode(content);
+    const body = `name_hex=${encodedName}&scl_hex=${encodedContent}`;
+    if (body.length > 49152) {
+      setStatus('Scala file is too large for WebUI upload (max ~24 KiB).', 'warn');
+      return;
+    }
+    const res = await apiFetch('/api/midi/tuning/scala', {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body,
+    });
+    const txt = (await res.text()).trim();
+    if (!res.ok) {
+      setStatus(`Scala import failed: ${res.status} ${txt}`, 'warn');
+      return;
+    }
+    const data = JSON.parse(txt);
+    renderTuningState(data);
+    AudioxUI.setUnsaved('tuning-config', false);
+    if (input) input.value = '';
+    setStatus(`Imported Scala scale ${data.scala_name || file.name}`, 'ok');
+  } catch (err) {
+    setStatus(`Scala import error: ${midiLoadErrorDetail(err)}`, 'warn');
+  }
+}
+
+async function clearScalaScale() {
+  try {
+    const res = await apiFetch('/api/midi/tuning/scala', { method: 'DELETE' });
+    const txt = (await res.text()).trim();
+    if (!res.ok) {
+      setStatus(`Scala clear failed: ${res.status} ${txt}`, 'warn');
+      return;
+    }
+    const data = JSON.parse(txt);
+    renderTuningState(data);
+    AudioxUI.setUnsaved('tuning-config', false);
+    setStatus('Scala scale cleared', 'ok');
+  } catch (err) {
+    setStatus(`Scala clear error: ${midiLoadErrorDetail(err)}`, 'warn');
+  }
+}
+
+document.getElementById('tuning_mode')?.addEventListener('change', updateTuningModeVisibility);
+document.getElementById('btn-tuning-save')?.addEventListener('click', saveTuningConfig);
+document.getElementById('btn-tuning-load')?.addEventListener('click', loadTuningConfig);
+document.getElementById('btn-tuning-scala-import')?.addEventListener('click', importScalaFile);
+document.getElementById('btn-tuning-scala-clear')?.addEventListener('click', clearScalaScale);

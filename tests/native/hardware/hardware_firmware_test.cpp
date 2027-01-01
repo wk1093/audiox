@@ -4,6 +4,8 @@
 #include <fcntl.h>
 #include <cstring>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
@@ -84,4 +86,30 @@ int main() {
     failIoctl = false;
     malformed = true;
     assert(!readFirmwareThrottleFlags(&flags));
+
+    namespace fs = std::filesystem;
+    char tmp[] = "/tmp/audiox-fan-hwmon-XXXXXX";
+    assert(mkdtemp(tmp));
+    const fs::path tree(tmp);
+    const auto hwmon = tree / "hwmon";
+    const auto header = tree / "cooling_fan";
+    const auto hat = tree / "audiox-fan";
+    fs::create_directory(header);
+    fs::create_directory(hat);
+    auto addFan = [&](const char *entry, const fs::path &node, int pwm, int rpm) {
+        const auto device = hwmon / entry;
+        fs::create_directories(device / "device");
+        fs::create_directory_symlink(node, device / "device/of_node");
+        std::ofstream(device / "name") << "pwmfan\n";
+        std::ofstream(device / "pwm1") << pwm << '\n';
+        std::ofstream(device / "fan1_input") << rpm << '\n';
+    };
+    addFan("hwmon0", hat, 120, 900);
+    bool scanned = false;
+    FanTelemetry fan;
+    assert(!readFanHwmon(&fan, &scanned, hwmon.c_str(), header.c_str()) && scanned);
+    addFan("hwmon1", header, 200, 3200);
+    assert(readFanHwmon(&fan, &scanned, hwmon.c_str(), header.c_str()));
+    assert(fan.pwm == 200 && fan.rpm == 3200);
+    fs::remove_all(tree);
 }

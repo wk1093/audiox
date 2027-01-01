@@ -3241,8 +3241,10 @@ void HttpServer::poll() {
     const uint64_t now = httpMonotonicMs();
     if (transport->rebootAt && now >= transport->rebootAt) {
         transport->rebootAt = 0;
-        if (reboot(transport->rebootCommand) < 0)
+        if (reboot(transport->rebootCommand) < 0) {
             printf("[HTTP] [ERR] reboot/shutdown failed: %s\n", strerror(errno));
+            if (app) app->hatShutdownRequested.store(false, std::memory_order_release);
+        }
     }
     pollSoundImport(this, now);
     // Drain a burst of page-load requests in one tick instead of one per main-loop iteration,
@@ -3275,13 +3277,27 @@ void HttpServer::poll() {
 }
 
 void HttpServer::rebootAfterResponse(int command) {
+    if (app) {
+        std::lock_guard<std::mutex> lock(app->hatControlMutex);
+        app->hatShutdownRequested.store(true, std::memory_order_release);
+        const bool muted = !app->hatController || app->hatController->setUnmuted(false);
+        if (app->audio) {
+            app->audio->hatAudioEnabled.store(false, std::memory_order_release);
+            app->audio->hatSilenceRequest.fetch_add(1, std::memory_order_acq_rel);
+        }
+        app->hatActivation.store(muted ? HatActivationState::Inactive : HatActivationState::Error,
+                                 std::memory_order_release);
+    }
     sync();
     if (exchange && transport) {
         transport->rebootCommand = command;
         transport->rebootAt = httpMonotonicMs() + 1000;
     } else {
         sleep(1);
-        if (reboot(command) < 0) printf("[HTTP] [ERR] reboot/shutdown failed: %s\n", strerror(errno));
+        if (reboot(command) < 0) {
+            printf("[HTTP] [ERR] reboot/shutdown failed: %s\n", strerror(errno));
+            if (app) app->hatShutdownRequested.store(false, std::memory_order_release);
+        }
     }
 }
 

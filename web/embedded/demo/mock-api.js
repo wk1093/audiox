@@ -344,6 +344,8 @@
       kernel: '6.12.34-v8-16k+ #1 SMP PREEMPT',
       board: 'pi5',
       model: 'Raspberry Pi 5 Model B Rev 1.0',
+      hat: { detection: 'absent', confirmed: false, activation: 'inactive', checking: false,
+        overlay_applied: false, fan: { pwm: null, rpm: null } },
       cpu_freq_mhz: stressed ? 2400 : Math.round(pick([1500, 1800, 2400])),
       cpu_count: 4,
       cpu_times: { total_ticks: cpuTicks.total, idle_ticks: cpuTicks.idle,
@@ -482,6 +484,18 @@
   on('POST', '/api/telemetry', () => reply({ error: 'Telemetry is disabled in the demo.' }, 403));
   on('POST', '/api/telemetry/ack', () => reply({ error: 'Telemetry is disabled in the demo.' }, 403));
   on('GET', '/api/system/info', () => reply(systemInfo()));
+  on('GET', '/api/system/hat', () => fail('method not allowed', 405));
+  const setHat = ({ body }) => {
+    const confirmed = form(body).confirmed;
+    if (confirmed !== '0' && confirmed !== '1') return fail('expected confirmed=0|1', 400);
+    if (confirmed === '1') return fail('HAT signature was not detected. Recheck hardware first.', 409);
+    return reply({ confirmed: false });
+  };
+  on('POST', '/api/system/hat', setHat);
+  on('PUT', '/api/system/hat', setHat);
+  on('POST', '/api/system/hat/recheck', () => reply({ checking: true }, 202));
+  on('GET', '/api/system/hat/fan', () => fail('HAT fan control requires a confirmed HAT and a bound fan driver.', 409));
+  on('PUT', '/api/system/hat/fan', () => fail('HAT fan control requires a confirmed HAT and a bound fan driver.', 409));
   on('GET', '/api/system/audio-worker', () => reply(systemInfo().audio_worker));
   on('POST', '/api/system/audio-worker', () => {
     voices.length = 0;
@@ -977,6 +991,70 @@
     if (f.keyboard_channel !== undefined) S.sampler.keyboard_channel = clamp(Number(f.keyboard_channel) || 0, 0, 15);
     if (f.root_note !== undefined) S.sampler.root_note = clamp(Number(f.root_note) || 60, 0, 127);
     return ok(S.sampler);
+  });
+  const demoJustPresets = [
+    { id: '5-limit', label: '5-Limit (Ptolemaic)' },
+    { id: 'pythagorean', label: 'Pythagorean (3-Limit)' },
+    { id: '7-limit', label: '7-Limit (Septimal)' },
+    { id: 'meantone', label: 'Quarter-Comma Meantone' },
+    { id: 'harmonic', label: 'Harmonic Series (16–32)' },
+  ];
+  const demoTuning = () => (S.tuning ||= {
+    mode: 'edo', edo: 12, just_preset: '5-limit', root_note: 69, reference_hz: 440,
+    scala_name: '', scala_description: '', scala_degree_count: 0, scala_cents: [],
+    just_presets: demoJustPresets,
+  });
+  on('GET', '/api/midi/tuning', () => reply(demoTuning()));
+  on('POST', '/api/midi/tuning', ({ body }) => {
+    const t = demoTuning();
+    const f = form(body);
+    if (f.mode && ['edo', 'just', 'scala'].includes(f.mode)) t.mode = f.mode;
+    if (f.edo !== undefined) t.edo = clamp(Math.trunc(Number(f.edo) || 12), 1, 999);
+    if (f.just_preset && demoJustPresets.some((p) => p.id === f.just_preset)) t.just_preset = f.just_preset;
+    if (f.root_note !== undefined) t.root_note = clamp(Math.trunc(Number(f.root_note) || 69), 0, 127);
+    if (f.reference_hz !== undefined) t.reference_hz = clamp(Number(f.reference_hz) || 440, 20, 2000);
+    if (t.mode === 'scala' && !t.scala_degree_count) return fail('no custom Scala scale imported');
+    return ok(t);
+  });
+  on('POST', '/api/midi/tuning/scala', ({ body }) => {
+    const t = demoTuning();
+    const f = form(body);
+    const name = f.name_hex ? unhex(f.name_hex) : 'custom.scl';
+    const text = f.scl_hex ? unhex(f.scl_hex) : body;
+    const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('!'));
+    if (lines.length < 3) return fail('Invalid Scala file');
+    const count = Number(lines[1]);
+    if (!Number.isInteger(count) || count < 1 || count > 128 || lines.length < 2 + count) return fail('Invalid Scala note count');
+    const cents = [];
+    for (let i = 0; i < count; i += 1) {
+      const tok = lines[2 + i].split(/\s+/)[0];
+      if (tok.includes('.')) cents.push(Number(tok));
+      else if (tok.includes('/')) {
+        const [a, b] = tok.split('/').map(Number);
+        if (!(a > 0 && b > 0)) return fail('Invalid Scala pitch ratio');
+        cents.push(1200 * Math.log2(a / b));
+      } else {
+        const a = Number(tok);
+        if (!(a > 0)) return fail('Invalid Scala pitch value');
+        cents.push(1200 * Math.log2(a));
+      }
+    }
+    if (!(cents[cents.length - 1] > 0)) return fail('Scala period must be positive');
+    t.mode = 'scala';
+    t.scala_name = name;
+    t.scala_description = lines[0];
+    t.scala_degree_count = cents.length;
+    t.scala_cents = cents;
+    return ok(t);
+  });
+  on('DELETE', '/api/midi/tuning/scala', () => {
+    const t = demoTuning();
+    t.scala_name = '';
+    t.scala_description = '';
+    t.scala_degree_count = 0;
+    t.scala_cents = [];
+    if (t.mode === 'scala') t.mode = 'edo';
+    return ok(t);
   });
   on('GET', '/api/midi/sampler_mode', () => reply({ active: S.samplerActive, active_instrument: S.activeInstrument || '' }));
   on('GET', '/api/midi/passthrough_only', () => reply({ active: !!S.passthroughOnly }));

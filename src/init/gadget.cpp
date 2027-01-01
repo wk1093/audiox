@@ -289,7 +289,7 @@ static int readCurrentAudioConfig(ConfigData *cfg) {
         return RET_ERR;
     }
 
-    memset(cfg, 0, sizeof(*cfg));
+    *cfg = ConfigData{};
     cfg->sampleRate = SAMPLE_RATE;
     cfg->playbackChannels = 2;
     cfg->captureChannels = 2;
@@ -429,6 +429,8 @@ int reloadAudioGadget(void *_context) {
         // The staged file only carries USB settings; keep the live WebUI preferences.
         nextCfg.updateNotificationsOff = saved.updateNotificationsOff;
         nextCfg.updateChannel = saved.updateChannel;
+        nextCfg.hatV1Confirmed = saved.hatV1Confirmed;
+        nextCfg.hatFanCurve = saved.hatFanCurve;
         if (context->config->writeConfigFile(&nextCfg) < 0) {
             printf("[INIT] [WARN] gadget reload succeeded but failed to commit staged config\n");
             restore();

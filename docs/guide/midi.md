@@ -12,8 +12,8 @@ assign each device:
   configured sampler keyboard channel.
 - **Synth / Keyboard**: all channels play the selected sampler sound or active
   instrument, regardless of Keyboard Enabled. Soundboard/actions/scripts and
-  volume/effect CC mappings are not triggered by this device. CC and pitch bend
-  go to the instrument; sample playback remains one-shot.
+  volume/effect CC mappings are not triggered by this device. CC, pitch bend
+  and Program Change go to the instrument; sample playback remains one-shot.
 
 Assignments persist in the MIDI map and backups. Device identity uses its
 hardware connection path and raw-MIDI port, not the changing ALSA card number.
@@ -138,13 +138,25 @@ input generally. **Reload** reads the saved sampler configuration.
 ## MIDI instruments and synthesizers
 
 AudioX reads MIDI devices on a dedicated real-time input thread. Notes,
-sustain, controllers and pitch bend from devices in **Keyboard** mode go from
+sustain, controllers, pitch bend and Program Change from devices in **Keyboard** mode go from
 that thread straight to the active instrument's audio thread through shared
 memory, so they do not wait for screen drawing, web requests or other control
 work. Mappings, lights, scripts and passthrough are still handled by the
 control loop, which wakes as soon as input arrives. Audio buffer settings are
 unchanged. If the input thread cannot start, AudioX logs a warning and reads
 MIDI on the control loop instead.
+
+**Modulation (CC1)** is sent to synths as a regular MIDI controller message.
+Each synth can use it or ignore it. **Channel Volume (CC7)** on the keyboard
+path sets the active instrument's level from mute (0) to full (127), even
+for notes already sounding. The level is shared across instrument switches
+for the current AudioX session and does not change saved effect gains. It
+scales only the generated sound for built-in synths, or the output of an
+active third-party instrument plugin. It does not change sampler volume.
+In Normal mode, use the enabled **Keyboard Channel**; in **Synth / Keyboard**
+mode, any channel can set the level. Note that CC7 is captured locally on the
+keyboard channel even while the sampler is active (so it does not pass through
+to the USB host in `unmapped` mode), while leaving sampler volume unchanged.
 
 Built-in synthesizers (**Harp Synth** and **Piano Synth (WIP)**) and MIDI-capable
 `.axm` plugins (`midi=1`) can hook into the same configured **Keyboard Channel**
@@ -154,10 +166,23 @@ as the sampler:
 - In **Instrument (Toggle)** mode (the default for synths), mapping a pad under **Instrument Toggle** lets you switch the keyboard channel to that synth with one button press, disabling any previously active synth. Pressing that synth's pad again or pressing **Sampler Toggle** disables all synths and switches the keyboard back to the soundboard sampler.
 - In **Always Follow** mode, an effect receives keyboard-channel MIDI alongside
   the active instrument/sampler, preserving Normal mode's existing behavior.
-- In **Controller (All Channels)** mode, an effect receives MIDI notes, CCs, and pitch bend
+- In **Controller (All Channels)** mode, an effect receives MIDI notes, CCs, pitch bend, and Program Change
   from all Normal controller channels and Synth / Keyboard devices, alongside
   whichever instrument or sampler is active. Passthrough Only suppresses Normal
   devices' local MIDI hooks.
+
+## Global tuning
+
+Use the **Tuning** card on the **MIDI** page to set the global pitch system for all built-in synthesizers, external MIDI plugins (translated via nearest key and pitch bend), and pitched sampler playback. Built-in synths receive resolved frequencies (Hz) rather than raw MIDI note numbers.
+
+- **Equal Division (EDO)**: 1–999 equal divisions per octave (default `12`), with quick preset suggestions (`12`, `19`, `24`, `31`, `53`).
+- **Just Intonation**: built-in 12-note presets — **5-Limit (Ptolemaic)**, **Pythagorean (3-Limit)**, **7-Limit (Septimal)**, **Quarter-Comma Meantone**, and **Harmonic Series (16–32)**.
+- **Custom Scala (`.scl`)**: upload a `.scl` file supporting comments (`!`), description, 1–128 degrees, cents, rational ratios (`num/den`), integer ratios (`num/1`), and non-octave equaves (such as tritave scales). WebUI uploads are hex-encoded and limited to ~24 KiB; raw API uploads accept up to 48 KiB.
+- **Root MIDI Note & Reference Frequency**: anchor degree `0` (`1/1`) to any MIDI note (`0`–`127`, default `69` / A4) and frequency (`20`–`2000` Hz, default `440`).
+- **SoundFont percussion**: MIDI channel 9 preserves standard GM percussion key mapping instead of applying microtonal retuning.
+- **Mid-note tuning changes**: active notes are tracked per node so changing tuning while holding keys still releases cleanly without stuck notes.
+
+Tuning settings persist in `config/midi_map.txt` and are included in backups.
 
 ## Looper pedal effect
 

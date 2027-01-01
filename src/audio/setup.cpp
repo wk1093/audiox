@@ -439,6 +439,8 @@ AudioContext::AudioContext(Audiox *context, bool initializeState) : app(context)
         nodeGainAtomics[i].store(1.0f, std::memory_order_relaxed);
     }
     nextEffectId = 1;
+    tuningConfig = audiox::tuning::defaultTuningConfig();
+    audiox::tuning::buildTuningTable(tuningConfig, tuningTable);
     if (!initializeState) return;
     std::string pluginError;
     if (!audiox::plugin::loadCatalog(pluginError))
@@ -635,25 +637,60 @@ void AudioContext::stopAllSfx() {
 }
 
 void AudioContext::syncSoundSynths(const MidiMapData &map) {
-    std::lock_guard<std::mutex> lock(soundSynthsMutex);
-    soundSynthLinks.clear();
-    uint32_t count = map.soundSynthCount;
-    if (count > MIDI_SOUND_SYNTHS_MAX) count = MIDI_SOUND_SYNTHS_MAX;
-    for (uint32_t i = 0; i < count; ++i) {
-        if (map.soundSynths[i].sfxPath[0] && map.soundSynths[i].effectId[0]) {
-            soundSynthLinks[map.soundSynths[i].sfxPath] = map.soundSynths[i].effectId;
+    {
+        std::lock_guard<std::mutex> lock(soundSynthsMutex);
+        soundSynthLinks.clear();
+        uint32_t count = map.soundSynthCount;
+        if (count > MIDI_SOUND_SYNTHS_MAX) count = MIDI_SOUND_SYNTHS_MAX;
+        for (uint32_t i = 0; i < count; ++i) {
+            if (map.soundSynths[i].sfxPath[0] && map.soundSynths[i].effectId[0]) {
+                soundSynthLinks[map.soundSynths[i].sfxPath] = map.soundSynths[i].effectId;
+            }
+        }
+        soundEdoLinks.clear();
+        uint32_t edoCount = map.soundEdoCount;
+        if (edoCount > MIDI_SOUND_EDOS_MAX) edoCount = MIDI_SOUND_EDOS_MAX;
+        for (uint32_t i = 0; i < edoCount; ++i) {
+            if (map.soundEdos[i].sfxPath[0] &&
+                map.soundEdos[i].edo >= MIDI_EDO_MIN &&
+                map.soundEdos[i].edo <= MIDI_EDO_MAX) {
+                soundEdoLinks[map.soundEdos[i].sfxPath] = map.soundEdos[i].edo;
+            }
         }
     }
-    soundEdoLinks.clear();
-    uint32_t edoCount = map.soundEdoCount;
-    if (edoCount > MIDI_SOUND_EDOS_MAX) edoCount = MIDI_SOUND_EDOS_MAX;
-    for (uint32_t i = 0; i < edoCount; ++i) {
-        if (map.soundEdos[i].sfxPath[0] &&
-            map.soundEdos[i].edo >= MIDI_EDO_MIN &&
-            map.soundEdos[i].edo <= MIDI_EDO_MAX) {
-            soundEdoLinks[map.soundEdos[i].sfxPath] = map.soundEdos[i].edo;
-        }
+    setTuningConfig(map.tuning);
+}
+
+void AudioContext::setTuningConfig(const audiox::tuning::TuningConfig &cfg, uint32_t explicitSeq) {
+    audiox::tuning::TuningConfig normalized = cfg;
+    audiox::tuning::normalizeTuningConfig(normalized);
+    audiox::tuning::TuningTable table{};
+    audiox::tuning::buildTuningTable(normalized, table);
+    {
+        std::lock_guard<std::mutex> lock(tuningMutex);
+        tuningConfig = normalized;
+        tuningTable = table;
     }
+    if (explicitSeq != 0U) {
+        tuningSeq.store(explicitSeq, std::memory_order_release);
+    } else {
+        tuningSeq.fetch_add(1U, std::memory_order_release);
+    }
+}
+
+audiox::tuning::TuningConfig AudioContext::getTuningConfig() const {
+    std::lock_guard<std::mutex> lock(tuningMutex);
+    return tuningConfig;
+}
+
+audiox::tuning::TuningTable AudioContext::getTuningTable() const {
+    std::lock_guard<std::mutex> lock(tuningMutex);
+    return tuningTable;
+}
+
+float AudioContext::notePitchRatio(uint8_t note, uint8_t rootNote) const {
+    std::lock_guard<std::mutex> lock(tuningMutex);
+    return tuningTable.pitchRatio(note, rootNote);
 }
 
 void AudioContext::setActiveInstrumentTarget(const char *effectId) {

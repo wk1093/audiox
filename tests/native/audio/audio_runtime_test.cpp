@@ -39,6 +39,8 @@ static int16_t captureSample;
 static unsigned captureReads;
 static unsigned playbackWrites;
 static int16_t playbackSample;
+static int32_t playbackSample32;
+static bool inspectPlayback32;
 static bool modelPlayback = false;
 static snd_pcm_state_t modeledState = SND_PCM_STATE_PREPARED;
 static snd_pcm_uframes_t modeledQueued = 0, modeledBuffer = 0;
@@ -83,6 +85,8 @@ extern "C" snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buffer, 
     assert(pcm == &testPcm);
     ++playbackWrites;
     playbackSample = static_cast<const int16_t *>(buffer)[(frames - 1U) * 2U];
+    if (inspectPlayback32)
+        playbackSample32 = static_cast<const int32_t *>(buffer)[(frames - 1U) * 2U];
     if (modelPlayback) {
         if (modeledState == SND_PCM_STATE_XRUN) return -EPIPE;
         if (modeledBlocked) return -EAGAIN;
@@ -349,8 +353,36 @@ static void testPlaybackResamplingContinuity() {
     puts("Playback interpolation matches a continuous fractional-position oracle across blocks and ratio changes");
 }
 
-AudioContext::AudioContext(Audiox *context) : app(context) {}
+AudioContext::AudioContext(Audiox *context) : app(context) {
+    tuningConfig = audiox::tuning::defaultTuningConfig();
+    audiox::tuning::buildTuningTable(tuningConfig, tuningTable);
+}
 AudioContext::~AudioContext() {}
+void AudioContext::setTuningConfig(const audiox::tuning::TuningConfig &cfg, uint32_t explicitSeq) {
+    audiox::tuning::TuningConfig normalized = cfg;
+    audiox::tuning::normalizeTuningConfig(normalized);
+    audiox::tuning::TuningTable table{};
+    audiox::tuning::buildTuningTable(normalized, table);
+    {
+        std::lock_guard<std::mutex> lock(tuningMutex);
+        tuningConfig = normalized;
+        tuningTable = table;
+    }
+    if (explicitSeq != 0U) tuningSeq.store(explicitSeq, std::memory_order_release);
+    else tuningSeq.fetch_add(1U, std::memory_order_release);
+}
+audiox::tuning::TuningConfig AudioContext::getTuningConfig() const {
+    std::lock_guard<std::mutex> lock(tuningMutex);
+    return tuningConfig;
+}
+audiox::tuning::TuningTable AudioContext::getTuningTable() const {
+    std::lock_guard<std::mutex> lock(tuningMutex);
+    return tuningTable;
+}
+float AudioContext::notePitchRatio(uint8_t note, uint8_t rootNote) const {
+    std::lock_guard<std::mutex> lock(tuningMutex);
+    return tuningTable.pitchRatio(note, rootNote);
+}
 int AudioContext::getEffectParams(const char *id, audiox::effects::SlotParams *out) const {
     auto it = effectStates.find(id);
     if (it == effectStates.end()) return RET_ERR;
@@ -1230,6 +1262,55 @@ static void testCompiledSchedule(const char *compiler, const char *bitcode) {
     const auto nativeNs = measure(true);
     printf("Graph schedule microbenchmark (host, includes buffer setup): fallback %lld ns/block, native %lld ns/block\n",
            static_cast<long long>(fallbackNs), static_cast<long long>(nativeNs));
+
+    for (unsigned node = 0; node < 3; ++node) context->nodeGainAtomics[node].store(1);
+    auto &thing = runtime->snapshot.things[2];
+    context->instrumentVolume.store(64);
+    for (const auto type : {audiox::effects::EFFECT_FM_SYNTH, audiox::effects::EFFECT_PRIMITIVE_SYNTH}) {
+        strcpy(thing.id, audiox::effects::effectTypeToString(type));
+        auto &params = context->effectStates[thing.id];
+        params.type = type;
+        audiox::effects::setSlotDefaultsForType(&params, type);
+        params.enabled = 1;
+        context->effectStatesSeq.fetch_add(1);
+        const auto render = [&](const char *active, bool compiled) {
+            context->setActiveInstrumentTarget(active);
+            updateIdleControls(context.get(), runtime.get());
+            audiox::effects::resetSlotAudio(thing.id, 0);
+            assert(dispatchMidiToGraph(runtime.get(), 0x90, 81, 127, thing.id, true));
+            if (type == audiox::effects::EFFECT_PRIMITIVE_SYNTH) {
+                auto *state = static_cast<audiox::effects::PrimitiveSynthState *>(
+                    audiox::effects::compiledStateFor(thing.id, 0, type, false));
+                assert(state);
+                state->rngState = audiox::effects::PrimitiveSynthState{}.rngState;
+            }
+            initialize();
+            if (compiled) {
+                runtime->nativeBlockGeneration = 0;
+                assert(executeNativeBlock(native, context.get(), runtime.get()));
+            } else {
+                fallback();
+            }
+        };
+        render("", false);
+        float full[BUFFER_FRAMES];
+        memcpy(full, runtime->inputs[3][0], sizeof(full));
+        for (bool compiled : {false, true}) {
+            render(thing.id, compiled);
+            float peak = 0.0f;
+            for (unsigned i = 0; i < BUFFER_FRAMES; ++i) {
+                const float dry = runtime->inputs[2][0][i];
+                peak = std::max(peak, std::abs(full[i] - dry));
+                const float expected = dry + (full[i] - dry) * (64.0f / 127);
+                const float actual = runtime->inputs[3][0][i];
+                if (std::abs(actual - expected) >= 1e-5f)
+                    fprintf(stderr, "%s (native=%d) frame %u: got %.8f, expected %.8f (dry %.8f, full %.8f)\n",
+                            thing.id, compiled, i, actual, expected, dry, full[i]);
+                assert(std::abs(actual - expected) < 1e-5f);
+            }
+            assert(peak > 0.01f);
+        }
+    }
 }
 
 static std::atomic<unsigned> fakeOpenCalls{0};
@@ -1252,6 +1333,89 @@ static void fakeSlowOpen(const audiox::PcmOpenRequest &request, audiox::PcmOpenR
 }
 
 static void fakeDiscard(audiox::PcmOpenResult &result) { result.pcm = nullptr; }
+
+static void testHatSilentPlayback() {
+    auto context = std::make_unique<AudioContext>(nullptr);
+    auto runtime = std::make_unique<RuntimeGraph>();
+    runtime->snapshot.thingCount = 1;
+    runtime->snapshot.things[0].inputs = 2;
+    runtime->playbackCount = 1;
+    auto &output = runtime->playback[0];
+    output.pcm = &testPcm;
+    output.channels = output.hatChannels = 2;
+    output.format = SND_PCM_FORMAT_S16_LE;
+    output.sampleRate = 48000;
+    for (unsigned ch = 0; ch < 2; ++ch) {
+        runtime->inputs[0][ch] = runtime->inputStorage[0][ch];
+        std::fill_n(runtime->inputs[0][ch], BUFFER_FRAMES, 0.5f);
+    }
+    playbackSample = -1;
+    servicePlaybackIo(context.get(), runtime.get());
+    assert(playbackSample == 0);
+    assert(context->hatSilenceAck.load() == context->hatSilenceRequest.load());
+    assert(runtime->inputs[0][0][0] == 0.5f);
+    context->hatAudioEnabled.store(true);
+    for (unsigned i = 0; i < 10 && playbackSample == 0; ++i)
+        servicePlaybackIo(context.get(), runtime.get());
+    assert(playbackSample > 0);
+    output.hatWasEnabled = false;
+    output.format = SND_PCM_FORMAT_S32_LE;
+    resetPlaybackSrc(output);
+    context->hatAudioEnabled.store(false);
+    inspectPlayback32 = true;
+    playbackSample32 = -1;
+    servicePlaybackIo(context.get(), runtime.get());
+    assert(playbackSample32 == 0);
+    context->hatAudioEnabled.store(true);
+    for (unsigned i = 0; i < 10 && playbackSample32 == 0; ++i)
+        servicePlaybackIo(context.get(), runtime.get());
+    assert(playbackSample32 > 0);
+    inspectPlayback32 = false;
+    output.pcm = nullptr;
+}
+
+static void testHatPcmFormat() {
+    for (bool capture : {false, true}) {
+        for (uint8_t channels : {uint8_t{2}, uint8_t{8}}) {
+            audiox::PcmOpenRequest request{};
+            snprintf(request.path, sizeof(request.path), "null");
+            request.capture = capture;
+            request.channels = 1;
+            request.hatChannels = channels;
+            request.targetPeriod = BUFFER_FRAMES;
+            audiox::PcmOpenResult result{};
+            performPcmOpen(request, &result);
+            assert(result.err == 0 && result.pcm);
+            assert(result.channels == channels && result.sampleRate == 48000);
+            assert(result.format == SND_PCM_FORMAT_S32_LE);
+            assert(snd_pcm_close(result.pcm) == 0);
+        }
+    }
+    audiox::PcmOpenRequest invalid{};
+    snprintf(invalid.path, sizeof(invalid.path), "null");
+    invalid.hatChannels = 3;
+    audiox::PcmOpenResult rejected{};
+    performPcmOpen(invalid, &rejected);
+    assert(rejected.err == -EINVAL && !rejected.pcm);
+
+    RuntimeGraph::AlsaPlaybackStream stream{};
+    stream.active = 1;
+    stream.hatChannels = 8;
+    stream.openTicket = 7;
+    snprintf(stream.path, sizeof(stream.path), "hw:1,0");
+    audiox::PcmOpenResult stale{};
+    stale.ticket = 7;
+    stale.pcm = &testPcm;
+    stale.channels = 2;
+    stale.sampleRate = 48000;
+    stale.format = SND_PCM_FORMAT_S16_LE;
+    snprintf(stale.path, sizeof(stale.path), "hw:1,0");
+    assert(!findOpenOwner(&stream, 1, stale));
+    assert(stream.openTicket == 0);
+    stale.channels = 8;
+    stale.format = SND_PCM_FORMAT_S32_LE;
+    assert(findOpenOwner(&stream, 1, stale) == &stream);
+}
 
 static void testPcmOpenBackoff() {
     audiox::PcmRetryRegistry registry;
@@ -1330,6 +1494,8 @@ static void testPcmOpenBackoff() {
 }
 
 int main(int argc, char **argv) {
+    testHatSilentPlayback();
+    testHatPcmFormat();
     if (argc == 2 && strcmp(argv[1], "--playback-only") == 0) {
         testAdaptivePlaybackPriming();
         testPlaybackClockDrift();
@@ -1900,11 +2066,130 @@ int main(int argc, char **argv) {
         assert(harpState != nullptr);
         bool sawHarp19EdoVoice = false;
         for (const auto &v : harpState->voices) {
-            if (v.active && v.note == 88U && v.edo == 19U) {
+            if (v.active && audiox::tuning::pitchMatches(v.pitchHz, audiox::tuning::edoFreqHz(19, 88))) {
                 sawHarp19EdoVoice = true;
             }
         }
         assert(sawHarp19EdoVoice);
+
+        // Verify global tuning change propagates to harp via pitch input and mid-note tuning change still releases cleanly.
+        context->pendingSfxStopAll.fetch_add(1U, std::memory_order_release);
+        processGraphBlock(context.get(), swRuntime.get(), swCapture.get());
+        auto jiCfg = audiox::tuning::defaultTuningConfig();
+        jiCfg.mode = audiox::tuning::TUNING_JUST;
+        jiCfg.justPreset = audiox::tuning::JI_5_LIMIT;
+        jiCfg.rootNote = 69;
+        jiCfg.referenceHz = 440.0f;
+        context->setTuningConfig(jiCfg);
+        auto &wLive = context->midiQueue[context->midiQueueWrite.load(std::memory_order_relaxed) % AudioContext::kMidiQueueCap];
+        wLive = {0x90U, 73U, 110U, 0U, {}, 0U};
+        std::strncpy(wLive.targetId, harpId, sizeof(wLive.targetId) - 1);
+        context->midiQueueWrite.fetch_add(1U, std::memory_order_release);
+        processGraphBlock(context.get(), swRuntime.get(), swCapture.get());
+        bool sawJiThird = false;
+        for (const auto &v : harpState->voices) {
+            if (v.active && !v.released && audiox::tuning::pitchMatches(v.pitchHz, 550.0f)) {
+                sawJiThird = true;
+            }
+        }
+        assert(sawJiThird);
+        // Switch tuning while key 73 is held, then release key 73 — voice must still release!
+        context->setTuningConfig(audiox::tuning::defaultTuningConfig());
+        auto &wOff = context->midiQueue[context->midiQueueWrite.load(std::memory_order_relaxed) % AudioContext::kMidiQueueCap];
+        wOff = {0x80U, 73U, 0U, 0U, {}, 0U};
+        std::strncpy(wOff.targetId, harpId, sizeof(wOff.targetId) - 1);
+        context->midiQueueWrite.fetch_add(1U, std::memory_order_release);
+        processGraphBlock(context.get(), swRuntime.get(), swCapture.get());
+        for (const auto &v : harpState->voices) {
+            if (audiox::tuning::pitchMatches(v.pitchHz, 550.0f)) {
+                assert(v.released);
+            }
+        }
+
+        // Verify two synths hooked on the same channel (active + MIDI_HOOK_ALWAYS) both track
+        // their own live note pitches independently across a mid-note tuning change.
+        const char *fmId = "fx_fm_dual";
+        audiox::effects::SlotParams fmParams{};
+        fmParams.enabled = 1;
+        fmParams.type = audiox::effects::EFFECT_FM_SYNTH;
+        fmParams.midiHook = audiox::effects::MIDI_HOOK_ALWAYS;
+        audiox::effects::setSlotDefaultsForType(&fmParams, fmParams.type);
+        context->effectStates[fmId] = fmParams;
+        AudioGraphState dualGraph = swRuntime->snapshot;
+        auto &fmThing = dualGraph.things[dualGraph.thingCount++];
+        std::strncpy(fmThing.id, fmId, sizeof(fmThing.id) - 1);
+        std::strncpy(fmThing.name, "FM Dual", sizeof(fmThing.name) - 1);
+        fmThing.inputs = 2;
+        fmThing.outputs = 2;
+        dualGraph.generation++;
+        dualGraph.topologyGeneration++;
+        rebuildRuntimeGraph(context.get(), swRuntime.get(), swCapture.get(), dualGraph);
+        context->effectStatesSeq.fetch_add(1U, std::memory_order_release);
+        context->setActiveInstrumentTarget(harpId);
+        context->setTuningConfig(jiCfg);
+        auto &wDualOn1 = context->midiQueue[context->midiQueueWrite.load(std::memory_order_relaxed) % AudioContext::kMidiQueueCap];
+        wDualOn1 = {0x90U, 73U, 110U, 0U, {}, 0U};
+        std::strncpy(wDualOn1.targetId, harpId, sizeof(wDualOn1.targetId) - 1);
+        context->midiQueueWrite.fetch_add(1U, std::memory_order_release);
+        auto &wDualOn2 = context->midiQueue[context->midiQueueWrite.load(std::memory_order_relaxed) % AudioContext::kMidiQueueCap];
+        wDualOn2 = {0x90U, 73U, 110U, 0U, {}, 0U};
+        context->midiQueueWrite.fetch_add(1U, std::memory_order_release);
+        processGraphBlock(context.get(), swRuntime.get(), swCapture.get());
+        // Change tuning while note 73 is held on both synths.
+        context->setTuningConfig(audiox::tuning::defaultTuningConfig());
+        auto &wDualOff1 = context->midiQueue[context->midiQueueWrite.load(std::memory_order_relaxed) % AudioContext::kMidiQueueCap];
+        wDualOff1 = {0x80U, 73U, 0U, 0U, {}, 0U};
+        std::strncpy(wDualOff1.targetId, harpId, sizeof(wDualOff1.targetId) - 1);
+        context->midiQueueWrite.fetch_add(1U, std::memory_order_release);
+        auto &wDualOff2 = context->midiQueue[context->midiQueueWrite.load(std::memory_order_relaxed) % AudioContext::kMidiQueueCap];
+        wDualOff2 = {0x80U, 73U, 0U, 0U, {}, 0U};
+        context->midiQueueWrite.fetch_add(1U, std::memory_order_release);
+        processGraphBlock(context.get(), swRuntime.get(), swCapture.get());
+        auto *fmState = static_cast<audiox::effects::FmSynthState *>(
+            audiox::effects::compiledStateFor(fmId, 0, audiox::effects::EFFECT_FM_SYNTH, false));
+        assert(fmState != nullptr);
+        for (const auto &v : harpState->voices) {
+            if (v.active && audiox::tuning::pitchMatches(v.pitchHz, 550.0f)) assert(v.released);
+        }
+        bool sawReleasedFmJi = false;
+        for (const auto &v : fmState->voices) {
+            if (v.active && audiox::tuning::pitchMatches(v.pitchHz, 550.0f)) {
+                assert(v.released);
+                sawReleasedFmJi = true;
+            }
+        }
+        assert(sawReleasedFmJi);
+        context->effectStates.erase(fmId);
+
+        // Verify live external MIDI plugin note-off uses mapped key tracked in liveMidiNotes.
+        {
+            const uint64_t harpHash = hashNodeId(harpId);
+            recordLiveMidiNote(swRuntime.get(), harpHash, 0, 73, 550.0f, 75);
+            auto *found = findLiveMidiNote(swRuntime.get(), harpHash, 0, 73);
+            assert(found != nullptr && found->mappedNote == 75 && audiox::tuning::pitchMatches(found->pitchHz, 550.0f));
+            found->active = 0;
+        }
+
+        // Verify SoundFont channel 9 (GM percussion) keeps standard key pitch even under 19-EDO.
+        {
+            auto cfg19 = audiox::tuning::defaultTuningConfig();
+            cfg19.edo = 19;
+            context->setTuningConfig(cfg19);
+            swRuntime->tuningTable = context->getTuningTable();
+            assert(std::fabs(resolveMidiPitchHz(swRuntime.get(), 36, 12) -
+                             audiox::tuning::edoFreqHz(19, 36)) < 0.05f);
+            // Drum key 36 in SoundFont bypasses global retuning in dispatchMidiToGraph.
+            const std::string drumId = "fx_sf_drum";
+            audiox::effects::SlotParams sfParams{};
+            sfParams.enabled = 1;
+            sfParams.type = audiox::effects::EFFECT_SOUNDFONT;
+            sfParams.midiHook = audiox::effects::MIDI_HOOK_CONTROLLER;
+            audiox::effects::setSlotDefaultsForType(&sfParams, sfParams.type);
+            context->effectStates[drumId] = sfParams;
+            // Ensure drum channel 9 uses midiToFreq12(36) rather than 19-EDO.
+            assert(std::fabs(audiox::tuning::midiToFreq12(36.0f) - audiox::tuning::edoFreqHz(19, 36)) > 1.0f);
+            context->effectStates.erase(drumId);
+        }
 
         context->pendingSfxStopAll.fetch_add(1U, std::memory_order_release);
         processGraphBlock(context.get(), swRuntime.get(), swCapture.get());

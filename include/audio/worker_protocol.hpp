@@ -11,7 +11,7 @@ static_assert(std::atomic<uint32_t>::is_always_lock_free);
 static_assert(std::atomic<bool>::is_always_lock_free);
 
 constexpr uint32_t kMagic = 0x41585731;
-constexpr uint32_t kVersion = 12;
+constexpr uint32_t kVersion = 15;
 
 template <typename T> struct Mailbox {
     static_assert(std::is_trivially_copyable_v<T>);
@@ -51,17 +51,22 @@ struct Control {
     float gains[AUDIO_GRAPH_MAX_THINGS]{};
     float captureGain{1}, playbackGain{1};
     bool muted{}, pluginsDisabled{};
+    bool hatAudioEnabled{};
+    uint64_t hatSilenceRequest{};
     uint64_t sceneEpoch{};
     uint32_t releaseGeneration{};
     uint64_t stressExpiryNs{}, stressWorkNs{};
     int32_t spectrumNode{-1};
     char activeInstrumentId[64]{};
+    uint8_t instrumentVolume{127};
     int16_t samplerSlot{-1};
     uint64_t samplerRevision{};
     char samplerName[MIDI_SFX_PATH_MAX]{};
     uint32_t samplerFrames{}, samplerSampleRate{}, samplerSampleCount{};
     uint8_t samplerChannels{};
     uint8_t samplerRootNote{60};
+    audiox::tuning::TuningConfig tuning{};
+    uint32_t tuningSequence{1};
 };
 
 struct Telemetry {
@@ -77,6 +82,9 @@ struct Telemetry {
     uint32_t compileRequested{}, compileReady{}, compileFailed{};
     int32_t compileError{};
     uint64_t xruns{};
+    uint64_t hatCaptureProgressAtMs{}, hatPlaybackProgressAtMs{};
+    uint64_t hatStreamFaultSequence{};
+    uint64_t hatSilenceAck{};
     uint64_t midiTimedNoteOns{}, midiPeakQueueMs{};
     uint32_t bufferLevel{}, activeStreams{}, largestPeriod{}, largestBuffer{};
     uint32_t downshiftDelay{}, downshiftFailures{};

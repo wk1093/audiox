@@ -57,7 +57,12 @@ int main() {
 	makeDir("thermal/thermal_zone1");
 	makeDir("thermal/cooling_device0");
 	makeDir("hwmon");
+	makeDir("hwmon/hwmon1");
+	makeDir("hwmon/hwmon1/device");
 	makeDir("hwmon/hwmon2");
+	makeDir("hwmon/hwmon2/device");
+	makeDir("audiox-fan");
+	makeDir("cooling_fan");
 	put("thermal/thermal_zone0/type", "rp1_adc\n");
 	put("thermal/thermal_zone1/type", "cpu-thermal\n");
 	put("thermal/thermal_zone1/mode", "enabled\n");
@@ -68,18 +73,27 @@ int main() {
 	put("thermal/cooling_device0/type", "pwm-fan\n");
 	put("thermal/cooling_device0/cur_state", "2\n");
 	put("thermal/cooling_device0/max_state", "4\n");
+	put("hwmon/hwmon1/name", "pwmfan\n");
+	put("hwmon/hwmon1/pwm1", "255\n");
+	assert(symlink((root + "/audiox-fan").c_str(), (root + "/hwmon/hwmon1/device/of_node").c_str()) == 0);
 	put("hwmon/hwmon2/name", "pwmfan\n");
 	put("hwmon/hwmon2/pwm1", "125\n");
 
 	const std::string settings = root + "/fan.txt";
+	const std::string headerNode = root + "/cooling_fan";
 	{
-		Controller fan(settings, root + "/thermal", root + "/hwmon");
+		Controller missingHeader(settings, root + "/thermal", root + "/hwmon", headerNode);
+		missingHeader.tick(1000);
+		assert(!missingHeader.controlling() && get("thermal/thermal_zone1/mode") == "enabled");
+	}
+	assert(symlink(headerNode.c_str(), (root + "/hwmon/hwmon2/device/of_node").c_str()) == 0);
+	{
+		Controller fan(settings, root + "/thermal", root + "/hwmon", headerNode);
 		// With nothing saved, AudioX still drives the fan with its default curve.
 		assert(fan.load() && !fan.hasSavedSettings());
 		fan.tick(1000);
 		assert(fan.controlling() && get("thermal/thermal_zone1/mode") == "disabled");
 		assert(get("hwmon/hwmon2/pwm1") == "125");
-
 		assert(fan.save(curve));
 		fan.tick(1000);
 		assert(fan.controlling() && get("hwmon/hwmon2/pwm1") == "125");
@@ -89,6 +103,7 @@ int main() {
 		assert(get("hwmon/hwmon2/pwm1") == "125");
 		fan.tick(2000);
 		assert(get("hwmon/hwmon2/pwm1") == "175");
+		assert(get("hwmon/hwmon1/pwm1") == "255");
 
 		// Near the critical trip the kernel takes over at full speed, and only gets it back once well below.
 		put("thermal/thermal_zone1/temp", "100000\n");
@@ -116,10 +131,10 @@ int main() {
 	}
 	assert(get("thermal/thermal_zone1/mode") == "enabled");
 
-	Controller reloaded(settings, root + "/thermal", root + "/hwmon");
+	Controller reloaded(settings, root + "/thermal", root + "/hwmon", headerNode);
 	assert(reloaded.load() && reloaded.hasSavedSettings());
 	put("fan.txt", "enabled=1\n");
-	Controller invalid(settings, root + "/thermal", root + "/hwmon");
+	Controller invalid(settings, root + "/thermal", root + "/hwmon", headerNode);
 	assert(!invalid.load() && invalid.curve().speedsPwm[0] == Curve{}.speedsPwm[0]);
 
 	assert(!restoreKernelFanControl((root + "/thermal").c_str()));

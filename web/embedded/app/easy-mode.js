@@ -36,21 +36,38 @@ function isEasyBluetoothThing(thing) {
   return /^(bt_[0-9A-Fa-f]{12}_(in|out)|bluetooth_(in|out))$/.test(id) || id.startsWith('bt_');
 }
 
+function easyThings() {
+  return Array.isArray(state.nodes) ? state.nodes : [];
+}
+
+function easyThingName(thing) {
+  if (!thing) return '';
+  return String(thing.name || thing.label || thing.id || '');
+}
+
+function easyEffectName(fxId, byId) {
+  if (typeof effectsManager?.displayName === 'function' && effectsManager.effectsById?.has?.(fxId)) {
+    return effectsManager.displayName(fxId);
+  }
+  const thing = byId.get(fxId);
+  return easyThingName(thing) || fxId;
+}
+
 function isEasyGadgetThing(thing) {
   const id = String(thing?.id || '').toLowerCase();
-  const name = String(thing?.name || '').toLowerCase();
+  const name = easyThingName(thing).toLowerCase();
   return Boolean(thing?.is_gadget || id.includes('gadget') || name.includes('usb host') || name.includes('computer'));
 }
 
-function easyInputDevices(things = state.things || []) {
+function easyInputDevices(things = easyThings()) {
   return things.filter((t) => t && Number(t.outputs) > 0 && !isEasyEffectThing(t) && !isEasyHelperThing(t));
 }
 
-function easyOutputDevices(things = state.things || []) {
+function easyOutputDevices(things = easyThings()) {
   return things.filter((t) => t && Number(t.inputs) > 0 && !isEasyEffectThing(t) && !isEasyHelperThing(t));
 }
 
-function buildDefaultEasyTracks(things = state.things || []) {
+function buildDefaultEasyTracks(things = easyThings()) {
   const inputs = easyInputDevices(things);
   const outputs = easyOutputDevices(things);
 
@@ -79,28 +96,59 @@ function buildDefaultEasyTracks(things = state.things || []) {
   ];
 }
 
-function connectPairEdges(srcId, dstId, byId) {
+function allChannels(count) {
+  const n = Math.max(0, Number(count) || 0);
+  return Array.from({ length: n }, (_, i) => i);
+}
+
+function resolveEndpointChannels(id, maxCount, channelMap) {
+  const n = Math.max(0, Number(maxCount) || 0);
+  if (!n) return [];
+  const chosen = channelMap && Array.isArray(channelMap[id]) ? channelMap[id] : null;
+  if (!chosen || !chosen.length) return allChannels(n);
+  const valid = [...new Set(chosen.map(Number).filter((ch) => Number.isInteger(ch) && ch >= 0 && ch < n))];
+  return valid.length ? valid : allChannels(n);
+}
+
+function connectPairEdges(srcId, dstId, byId, srcChannelsOverride = null, dstChannelsOverride = null) {
   const src = byId.get(srcId);
   const dst = byId.get(dstId);
   if (!src || !dst) return [];
-  const outCount = Math.max(0, Number(src.outputs) || 0);
-  const inCount = Math.max(0, Number(dst.inputs) || 0);
-  if (!outCount || !inCount) return [];
-  if (outCount === 1 && inCount >= 2) {
-    return [
-      { src: srcId, dst: dstId, srcChannel: 0, dstChannel: 0 },
-      { src: srcId, dst: dstId, srcChannel: 0, dstChannel: 1 },
-    ];
+  const srcChs = Array.isArray(srcChannelsOverride) && srcChannelsOverride.length
+    ? srcChannelsOverride
+    : allChannels(src.outputs);
+  const dstChs = Array.isArray(dstChannelsOverride) && dstChannelsOverride.length
+    ? dstChannelsOverride
+    : allChannels(dst.inputs);
+  if (!srcChs.length || !dstChs.length) return [];
+
+  // Mono source -> stereo (or multi-channel) destination: feed mono into both stereo channels.
+  if (srcChs.length === 1 && dstChs.length >= 2) {
+    return dstChs.map((dstCh) => ({
+      src: srcId,
+      dst: dstId,
+      srcChannel: srcChs[0],
+      dstChannel: dstCh,
+    }));
   }
-  const pairs = Math.min(outCount, inCount);
+  // Stereo (or multi-channel) source -> mono destination: sum all source channels into mono.
+  if (srcChs.length >= 2 && dstChs.length === 1) {
+    return srcChs.map((srcCh) => ({
+      src: srcId,
+      dst: dstId,
+      srcChannel: srcCh,
+      dstChannel: dstChs[0],
+    }));
+  }
+  const pairs = Math.min(srcChs.length, dstChs.length);
   const out = [];
-  for (let ch = 0; ch < pairs; ch += 1) {
-    out.push({ src: srcId, dst: dstId, srcChannel: ch, dstChannel: ch });
+  for (let i = 0; i < pairs; i += 1) {
+    out.push({ src: srcId, dst: dstId, srcChannel: srcChs[i], dstChannel: dstChs[i] });
   }
   return out;
 }
 
-function compileEasyTracksToEdges(tracks, things = state.things || []) {
+function compileEasyTracksToEdges(tracks, things = easyThings()) {
   const byId = new Map(things.map((t) => [t.id, t]));
   const seen = new Set();
   const edges = [];
@@ -117,30 +165,34 @@ function compileEasyTracksToEdges(tracks, things = state.things || []) {
     const fxs = (track.effects || []).filter((id) => byId.has(id));
     if (!ins.length || !outs.length) continue;
 
+    const inChFor = (id) => resolveEndpointChannels(id, byId.get(id)?.outputs, track.inputChannels);
+    const outChFor = (id) => resolveEndpointChannels(id, byId.get(id)?.inputs, track.outputChannels);
+
     if (!fxs.length) {
       for (const src of ins) {
+        const sCh = inChFor(src);
         for (const dst of outs) {
-          connectPairEdges(src, dst, byId).forEach(pushEdge);
+          connectPairEdges(src, dst, byId, sCh, outChFor(dst)).forEach(pushEdge);
         }
       }
       continue;
     }
 
     for (const src of ins) {
-      connectPairEdges(src, fxs[0], byId).forEach(pushEdge);
+      connectPairEdges(src, fxs[0], byId, inChFor(src), null).forEach(pushEdge);
     }
     for (let i = 0; i + 1 < fxs.length; i += 1) {
-      connectPairEdges(fxs[i], fxs[i + 1], byId).forEach(pushEdge);
+      connectPairEdges(fxs[i], fxs[i + 1], byId, null, null).forEach(pushEdge);
     }
     const lastFx = fxs[fxs.length - 1];
     for (const dst of outs) {
-      connectPairEdges(lastFx, dst, byId).forEach(pushEdge);
+      connectPairEdges(lastFx, dst, byId, null, outChFor(dst)).forEach(pushEdge);
     }
   }
   return edges;
 }
 
-function inferEasyTracksFromEdges(edges = state.edges || [], things = state.things || []) {
+function inferEasyTracksFromEdges(edges = state.edges || [], things = easyThings()) {
   const byId = new Map(things.map((t) => [t.id, t]));
   const pairs = new Map();
   for (const e of edges) {
@@ -189,7 +241,7 @@ function inferEasyTracksFromEdges(edges = state.edges || [], things = state.thin
           } else {
             const srcThing = byId.get(src);
             const dstThing = byId.get(next);
-            let name = `${srcThing?.name || src} → ${dstThing?.name || next}`;
+            let name = `${easyThingName(srcThing) || src} → ${easyThingName(dstThing) || next}`;
             if (isEasyGadgetThing(dstThing) && !isEasyBluetoothThing(srcThing) && String(src) !== 'soundboard') {
               name = 'Input (Mic → Computer)';
             } else if (isEasyGadgetThing(srcThing) && !isEasyBluetoothThing(dstThing)) {
@@ -227,6 +279,33 @@ function inferEasyTracksFromEdges(edges = state.edges || [], things = state.thin
       merged.push(t);
     }
   }
+
+  // Infer per-device mono/stereo channel selections from actual edges.
+  for (const t of merged) {
+    const inputChannels = {};
+    const outputChannels = {};
+    for (const src of t.inputs) {
+      const maxCh = Math.max(0, Number(byId.get(src)?.outputs) || 0);
+      const firstDst = t.effects.length ? t.effects[0] : null;
+      const used = [...new Set(edges
+        .filter((e) => e.src === src && (firstDst ? e.dst === firstDst : t.outputs.includes(e.dst)))
+        .map((e) => Number(e.srcChannel))
+        .filter((ch) => Number.isInteger(ch) && ch >= 0 && ch < maxCh))].sort((a, b) => a - b);
+      if (used.length && used.length < maxCh) inputChannels[src] = used;
+    }
+    for (const dst of t.outputs) {
+      const maxCh = Math.max(0, Number(byId.get(dst)?.inputs) || 0);
+      const lastSrc = t.effects.length ? t.effects[t.effects.length - 1] : null;
+      const used = [...new Set(edges
+        .filter((e) => e.dst === dst && (lastSrc ? e.src === lastSrc : t.inputs.includes(e.src)))
+        .map((e) => Number(e.dstChannel))
+        .filter((ch) => Number.isInteger(ch) && ch >= 0 && ch < maxCh))].sort((a, b) => a - b);
+      if (used.length && used.length < maxCh) outputChannels[dst] = used;
+    }
+    if (Object.keys(inputChannels).length) t.inputChannels = inputChannels;
+    if (Object.keys(outputChannels).length) t.outputChannels = outputChannels;
+  }
+
   return merged.length ? merged : buildDefaultEasyTracks(things);
 }
 
@@ -257,9 +336,7 @@ function applyEasyModeVisibility(forceGraphRefresh = false) {
   if (easyModeEnabled) {
     renderEasyTracks();
   } else if (forceGraphRefresh) {
-    if (typeof buildNodesFromThings === 'function' && Array.isArray(state.things)) {
-      buildNodesFromThings(state.things);
-    }
+    if (typeof rebuildRoutingGraph === 'function') rebuildRoutingGraph();
     if (typeof arrangeRoutingGraph === 'function') arrangeRoutingGraph();
     if (typeof resizeRoutingCanvas === 'function') resizeRoutingCanvas();
     state.graphCanvas?.setDirty?.(true, true);
@@ -275,7 +352,7 @@ function easyDeviceOptions(list, selectedId, placeholder) {
   for (const item of list) {
     const opt = document.createElement('option');
     opt.value = item.id;
-    opt.textContent = item.name || item.id;
+    opt.textContent = easyThingName(item);
     if (item.id === selectedId) opt.selected = true;
     opts.push(opt);
   }
@@ -289,6 +366,34 @@ function easyDeviceOptions(list, selectedId, placeholder) {
   return opts;
 }
 
+function easyChannelOptions(count, selectedChannels) {
+  const n = Math.max(0, Number(count) || 0);
+  const currentKey = Array.isArray(selectedChannels) && selectedChannels.length && selectedChannels.length < n
+    ? selectedChannels.join(',')
+    : 'all';
+  const defs = [];
+  if (n === 2) {
+    defs.push(['all', 'Stereo (L+R)']);
+    defs.push(['0', 'Mono 1 (L)']);
+    defs.push(['1', 'Mono 2 (R)']);
+  } else {
+    defs.push(['all', `All (${n} ch)`]);
+    for (let i = 0; i + 1 < n; i += 2) {
+      defs.push([`${i},${i + 1}`, `Stereo ${i + 1}–${i + 2}`]);
+    }
+    for (let i = 0; i < n; i += 1) {
+      defs.push([`${i}`, `Mono ${i + 1}`]);
+    }
+  }
+  return defs.map(([value, label]) => {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = label;
+    if (value === currentKey) opt.selected = true;
+    return opt;
+  });
+}
+
 function renderEasyDeviceGroup(track, kind, deviceList, placeholder) {
   const section = document.createElement('div');
   section.className = 'easy-track-section';
@@ -298,6 +403,7 @@ function renderEasyDeviceGroup(track, kind, deviceList, placeholder) {
   section.append(heading);
 
   const list = track[kind];
+  const channelMapKey = kind === 'inputs' ? 'inputChannels' : 'outputChannels';
   if (!list.length) list.push('');
 
   list.forEach((selectedId, idx) => {
@@ -307,17 +413,45 @@ function renderEasyDeviceGroup(track, kind, deviceList, placeholder) {
     select.setAttribute('aria-label', `${track.name} ${kind === 'inputs' ? 'input' : 'output'} ${idx + 1}`);
     select.append(...easyDeviceOptions(deviceList, selectedId, placeholder));
     select.addEventListener('change', () => {
+      const prevId = track[kind][idx];
+      if (prevId && track[channelMapKey]) delete track[channelMapKey][prevId];
       track[kind][idx] = select.value;
       setEasyTracksDirty(true);
+      renderEasyTracks();
     });
     row.append(select);
+
+    const device = deviceList.find((t) => t.id === selectedId);
+    const chCount = device ? Number(kind === 'inputs' ? device.outputs : device.inputs) || 0 : 0;
+    if (chCount >= 2) {
+      const chSelect = document.createElement('select');
+      chSelect.className = 'easy-channel-select';
+      chSelect.setAttribute('aria-label', `${track.name} ${kind === 'inputs' ? 'input' : 'output'} ${idx + 1} channels`);
+      const currentCh = track[channelMapKey]?.[selectedId] || null;
+      chSelect.append(...easyChannelOptions(chCount, currentCh));
+      chSelect.addEventListener('change', () => {
+        if (!track[channelMapKey]) track[channelMapKey] = {};
+        if (chSelect.value === 'all') {
+          delete track[channelMapKey][selectedId];
+        } else {
+          track[channelMapKey][selectedId] = chSelect.value.split(',').map(Number);
+        }
+        setEasyTracksDirty(true);
+      });
+      row.append(chSelect);
+    }
+
     if (list.length > 1) {
       const removeBtn = document.createElement('button');
       removeBtn.type = 'button';
       removeBtn.className = 'flat';
       removeBtn.textContent = 'Remove';
       removeBtn.addEventListener('click', () => {
+        const removedId = track[kind][idx];
         track[kind].splice(idx, 1);
+        if (removedId && track[channelMapKey] && !track[kind].includes(removedId)) {
+          delete track[channelMapKey][removedId];
+        }
         setEasyTracksDirty(true);
         renderEasyTracks();
       });
@@ -370,7 +504,7 @@ function renderEasyEffectsChain(track) {
   heading.textContent = 'Effects (in order)';
   section.append(heading);
 
-  const byId = new Map((state.things || []).map((t) => [t.id, t]));
+  const byId = new Map(easyThings().map((t) => [t.id, t]));
   const chainList = document.createElement('div');
   chainList.className = 'easy-effects-chain';
   if (!track.effects.length) {
@@ -384,7 +518,7 @@ function renderEasyEffectsChain(track) {
       row.className = 'easy-effect-row';
       const label = document.createElement('span');
       label.className = 'easy-effect-name';
-      label.textContent = `${idx + 1}. ${byId.get(fxId)?.name || fxId}`;
+      label.textContent = `${idx + 1}. ${easyEffectName(fxId, byId)}`;
 
       const btns = document.createElement('div');
       btns.className = 'easy-effect-actions';
@@ -525,13 +659,14 @@ function renderEasyEffectsChain(track) {
 function renderEasyTracks() {
   const container = document.getElementById('easy-tracks-list');
   if (!container) return;
+  const things = easyThings();
   if (!easyTracksInitialized) {
-    easyTracks = inferEasyTracksFromEdges(state.edges || [], state.things || []);
+    easyTracks = inferEasyTracksFromEdges(state.edges || [], things);
     easyTracksInitialized = true;
   }
   container.replaceChildren();
-  const inputs = easyInputDevices(state.things || []);
-  const outputs = easyOutputDevices(state.things || []);
+  const inputs = easyInputDevices(things);
+  const outputs = easyOutputDevices(things);
 
   easyTracks.forEach((track, idx) => {
     const card = document.createElement('section');
@@ -574,7 +709,7 @@ function renderEasyTracks() {
 
 async function saveEasyTracks() {
   const prevEdges = Array.isArray(state.edges) ? state.edges.map((e) => ({ ...e })) : [];
-  const edges = compileEasyTracksToEdges(easyTracks, state.things || []);
+  const edges = compileEasyTracksToEdges(easyTracks, easyThings());
   state.edges = edges;
   try {
     const ok = await saveRouting();
@@ -657,7 +792,7 @@ document.getElementById('btn-easy-track-add')?.addEventListener('click', () => {
   renderEasyTracks();
 });
 document.getElementById('btn-easy-tracks-reset')?.addEventListener('click', () => {
-  easyTracks = buildDefaultEasyTracks(state.things || []);
+  easyTracks = buildDefaultEasyTracks(easyThings());
   easyTracksInitialized = true;
   setEasyTracksDirty(true);
   renderEasyTracks();

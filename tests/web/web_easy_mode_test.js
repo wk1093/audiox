@@ -36,14 +36,14 @@ function makeFixture() {
   ];
   const unsaved = [];
   const context = apiContext({
-    state: { things: [], edges: [], dormantEdges: [] },
+    state: { nodes: [], edges: [], dormantEdges: [] },
     setStatus() {},
     renderFeatureToggles() {},
     applyFeatureVisibility() {},
     setFeaturesData(list) { serverFeatures = list; },
     arrangeRoutingGraph() {},
     resizeRoutingCanvas() {},
-    buildNodesFromThings() {},
+    rebuildRoutingGraph() {},
     AudioxUI: { setUnsaved(key, dirty) { unsaved.push({ key, dirty }); } },
     saveRouting: async () => true,
     loadRoutingFile: async () => {},
@@ -141,9 +141,9 @@ test('Easy Mode builds default Input/Output tracks, groups inputs, compiles srcC
 test('saveEasyTracks restores previous state.edges when saveRouting fails and updates unsaved state', async () => {
   const { context, unsaved } = makeFixture();
   const originalEdges = [{ src: 'mic_1', dst: 'usb_gadget_out', srcChannel: 0, dstChannel: 0 }];
-  context.state.things = [
-    { id: 'mic_1', name: 'USB Mic', inputs: 0, outputs: 1 },
-    { id: 'usb_gadget_out', name: 'To computer (USB)', inputs: 2, outputs: 0 },
+  context.state.nodes = [
+    { id: 'mic_1', label: 'USB Mic', inputs: 0, outputs: 1 },
+    { id: 'usb_gadget_out', label: 'To computer (USB)', inputs: 2, outputs: 0 },
   ];
   context.state.edges = originalEdges.map((e) => ({ ...e }));
   context.saveRouting = async () => false;
@@ -155,6 +155,80 @@ test('saveEasyTracks restores previous state.edges when saveRouting fails and up
   const ok = await context.saveEasyTracks();
   assert.equal(ok, false);
   assert.deepEqual(JSON.parse(JSON.stringify(context.state.edges)), originalEdges);
+});
+
+test('Easy Mode populates dropdowns from state.nodes labels and shows real effect names instead of fx_#', async () => {
+  const { context, elements } = makeFixture();
+  context.state.nodes = [
+    { id: 'usb_gadget_in', label: 'From computer (USB)', inputs: 0, outputs: 2 },
+    { id: 'usb_gadget_out', label: 'To computer (USB)', inputs: 2, outputs: 0 },
+    { id: 'mic_1', label: 'USB Mic', inputs: 0, outputs: 1 },
+    { id: 'hp_1', label: 'Headphones', inputs: 2, outputs: 0 },
+    { id: 'fx_4', label: 'Noise Gate (fx_4)', inputs: 2, outputs: 2 },
+  ];
+  context.state.edges = [
+    { src: 'mic_1', dst: 'fx_4', srcChannel: 0, dstChannel: 0 },
+    { src: 'fx_4', dst: 'usb_gadget_out', srcChannel: 0, dstChannel: 0 },
+  ];
+  context.effectsManager = {
+    effectsById: new Map([['fx_4', { id: 'fx_4', type: 'gate', name: 'Studio Gate' }]]),
+    displayName: (id) => (id === 'fx_4' ? 'Studio Gate' : id),
+  };
+
+  await context.setEasyMode(true, true);
+  const trackCards = elements.get('easy-tracks-list').children;
+  assert.equal(trackCards.length, 1);
+
+  const flow = trackCards[0].children[1].children;
+  const inputSelect = flow[0].children[1].children[0];
+  const effectLabel = flow[1].children[1].children[0].children[0];
+  const outputSelect = flow[2].children[1].children[0];
+
+  assert.deepEqual(inputSelect.children.map((o) => o.textContent), ['Select input device…', 'From computer (USB)', 'USB Mic']);
+  assert.deepEqual(outputSelect.children.map((o) => o.textContent), ['Select output device…', 'To computer (USB)', 'Headphones']);
+  assert.equal(effectLabel.textContent, '1. Studio Gate');
+});
+
+test('Easy Mode channel selection duplicates mono to stereo and sums stereo to mono', () => {
+  const { context } = makeFixture();
+  const things = [
+    { id: 'stereo_in', label: 'Stereo Interface', inputs: 0, outputs: 2 },
+    { id: 'fx_stereo', label: 'EQ', inputs: 2, outputs: 2 },
+    { id: 'hp_stereo', label: 'Headphones', inputs: 2, outputs: 0 },
+    { id: 'mono_out', label: 'Mono Feed', inputs: 1, outputs: 0 },
+    { id: 'usb_4ch', label: '4ch USB', inputs: 0, outputs: 4 },
+  ];
+
+  // Mono channel 1 selected from a stereo input -> stereo FX -> stereo output duplicates ch 0 to L+R.
+  const monoToStereo = JSON.parse(JSON.stringify(context.compileEasyTracksToEdges([
+    { id: 1, name: 'Voice', inputs: ['stereo_in'], inputChannels: { stereo_in: [0] }, effects: ['fx_stereo'], outputs: ['hp_stereo'] },
+  ], things)));
+  assert.deepEqual(monoToStereo, [
+    { src: 'stereo_in', dst: 'fx_stereo', srcChannel: 0, dstChannel: 0 },
+    { src: 'stereo_in', dst: 'fx_stereo', srcChannel: 0, dstChannel: 1 },
+    { src: 'fx_stereo', dst: 'hp_stereo', srcChannel: 0, dstChannel: 0 },
+    { src: 'fx_stereo', dst: 'hp_stereo', srcChannel: 1, dstChannel: 1 },
+  ]);
+
+  // Stereo input -> mono output sums both L and R into channel 0.
+  const stereoToMono = JSON.parse(JSON.stringify(context.compileEasyTracksToEdges([
+    { id: 2, name: 'Sum', inputs: ['stereo_in'], effects: [], outputs: ['mono_out'] },
+  ], things)));
+  assert.deepEqual(stereoToMono, [
+    { src: 'stereo_in', dst: 'mono_out', srcChannel: 0, dstChannel: 0 },
+    { src: 'stereo_in', dst: 'mono_out', srcChannel: 1, dstChannel: 0 },
+  ]);
+
+  // Specific stereo pair (3-4) from a 4ch device -> inferred back accurately.
+  const pairEdges = JSON.parse(JSON.stringify(context.compileEasyTracksToEdges([
+    { id: 3, name: 'Pair 3-4', inputs: ['usb_4ch'], inputChannels: { usb_4ch: [2, 3] }, effects: [], outputs: ['hp_stereo'] },
+  ], things)));
+  assert.deepEqual(pairEdges, [
+    { src: 'usb_4ch', dst: 'hp_stereo', srcChannel: 2, dstChannel: 0 },
+    { src: 'usb_4ch', dst: 'hp_stereo', srcChannel: 3, dstChannel: 1 },
+  ]);
+  const inferred = JSON.parse(JSON.stringify(context.inferEasyTracksFromEdges(pairEdges, things)));
+  assert.deepEqual(inferred[0].inputChannels.usb_4ch, [2, 3]);
 });
 
 test('Easy Mode toggle switches panel visibility and posts apply_preset to /api/easy_mode', async () => {

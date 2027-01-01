@@ -369,6 +369,9 @@ async function loadRoutingThingsWithOptions(options = {}) {
     state.thingsSignature = nextSig;
     buildNodesFromThings(nextThings);
     rebuildRoutingGraph();
+    if (typeof easyModeEnabled !== 'undefined' && easyModeEnabled && typeof renderEasyTracks === 'function') {
+      renderEasyTracks();
+    }
     return true;
   } catch (err) {
     if (!silent) {

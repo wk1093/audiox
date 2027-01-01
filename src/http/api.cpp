@@ -108,6 +108,7 @@
 #define HTTP_MIDI_TUNING_PATH HTTP_API_PREFIX "midi/tuning"
 #define HTTP_MIDI_TUNING_SCALA_PATH HTTP_API_PREFIX "midi/tuning/scala"
 #define HTTP_FEATURES_PATH HTTP_API_PREFIX "features"
+#define HTTP_EASY_MODE_PATH HTTP_API_PREFIX "easy_mode"
 #define HTTP_MIDI_SAMPLER_MODE_PATH HTTP_API_PREFIX "midi/sampler_mode"
 #define HTTP_MIDI_PASSTHROUGH_ONLY_PATH HTTP_API_PREFIX "midi/passthrough_only"
 #define HTTP_MIDI_SUSTAIN_PATH HTTP_API_PREFIX "midi/sustain"
@@ -2929,6 +2930,63 @@ static int handleMidiTuning(HttpServer *server,
 
 	const std::string out = buildMidiTuningJson(data.tuning, true);
 	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out.c_str(), out.size());
+}
+
+static int handleEasyMode(HttpServer *server,
+						  int cfd,
+						  const char *method,
+						  const char *body,
+						  size_t body_len) {
+	if (!server || !server->app || !server->app->config || !method) {
+		return -1;
+	}
+	auto replyState = [&](const ConfigData &cfg, bool includeOk) {
+		const std::string featuresJson = audiox::features::buildJson(cfg.features, false);
+		// Inject easy_mode field into the top-level object cleanly.
+		std::string out = includeOk ? "{\"ok\":true,\"easy_mode\":" : "{\"easy_mode\":";
+		out += cfg.easyMode ? "true," : "false,";
+		out += featuresJson.substr(1);
+		return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out.c_str(), out.size());
+	};
+	if (strcmp(method, "GET") == 0) {
+		ConfigData cfg = server->app->config->readConfigFile();
+		cfg.features.normalize();
+		return replyState(cfg, false);
+	}
+	if (strcmp(method, "POST") != 0 && strcmp(method, "PUT") != 0) {
+		return sendMethodNotAllowed(server, cfd);
+	}
+	if (!body) {
+		static const char bad[] = "missing body\n";
+		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+	}
+
+	char enabledBuf[16];
+	if (!body_get_value(body, body_len, "enabled", enabledBuf, sizeof(enabledBuf)) ||
+		(strcmp(enabledBuf, "1") != 0 && strcmp(enabledBuf, "0") != 0 &&
+		 strcmp(enabledBuf, "true") != 0 && strcmp(enabledBuf, "false") != 0)) {
+		static const char bad[] = "expected enabled=0|1\n";
+		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+	}
+	const bool enableEasy = strcmp(enabledBuf, "1") == 0 || strcmp(enabledBuf, "true") == 0;
+	bool applyPreset = false;
+	char presetBuf[16];
+	if (body_get_value(body, body_len, "apply_preset", presetBuf, sizeof(presetBuf))) {
+		applyPreset = strcmp(presetBuf, "1") == 0 || strcmp(presetBuf, "true") == 0;
+	}
+
+	ConfigData cfg = server->app->config->readConfigFile();
+	cfg.easyMode = enableEasy ? 1 : 0;
+	if (applyPreset) {
+		cfg.features.disabledBits = enableEasy ? audiox::features::kEasyModeDisabledMask : 0U;
+	}
+	cfg.features.normalize();
+	if (server->app->config->writeConfigFile(&cfg) != RET_OK) {
+		static const char err[] = "failed to write config\n";
+		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8", err, sizeof(err) - 1);
+	}
+	server->app->featuresDisabledBits.store(cfg.features.disabledBits, std::memory_order_release);
+	return replyState(cfg, true);
 }
 
 static int handleFeatures(HttpServer *server,
@@ -7932,6 +7990,9 @@ int handleApiRequest(HttpServer *server,
 	}
 	if (strcmp(path, HTTP_FEATURES_PATH) == 0) {
 		return handleFeatures(server, cfd, method, body, body_len);
+	}
+	if (strcmp(path, HTTP_EASY_MODE_PATH) == 0) {
+		return handleEasyMode(server, cfd, method, body, body_len);
 	}
 	if (strcmp(path, HTTP_MIDI_TUNING_PATH) == 0) {
 		return handleMidiTuning(server, cfd, method, body, body_len);

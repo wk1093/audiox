@@ -397,6 +397,7 @@ async function initializeGraphFromConfig() {
   }
   await loadRoutingFile();
   arrangeRoutingGraph();
+  await loadEasyMode();
   state.edgeDeleteEnabled = true;
   updateZoomLabel();
   startRoutingThingsPolling();

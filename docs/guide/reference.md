@@ -221,6 +221,7 @@ See [Routing](./routing) for connection syntax and graph limitations, and
 | `GET /api/midi/mappings`, `POST /api/midi/mapping/set`, `/delete` | Sound note bindings |
 | `GET /api/midi/actions`, `POST /api/midi/action/set`, `/delete` | `stop_all`, `sampler_toggle`, and `passthrough_toggle` note mappings |
 | `GET` / `POST` / `PUT /api/features` | Read or toggle hierarchical feature flags (`id` + `enabled=0|1`, `disabled=<csv>`, or `reset=1`) |
+| `GET` / `POST` / `PUT /api/easy_mode` | Read or switch Easy Mode (`enabled=0|1`, optional `apply_preset=0|1` to apply beginner/full feature preset) |
 | `GET` / `POST /api/midi/sampler_config` | Sampler keyboard enable, channel, and root note |
 | `GET` / `POST` / `PUT /api/midi/tuning` | Global tuning mode (`edo`, `just`, `scala`), EDO (`1`–`999`), Just Intonation preset, root note, and reference Hz |
 | `POST` / `PUT` / `DELETE /api/midi/tuning/scala` | Import (raw `.scl` up to 48 KiB or `name_hex`/`scl_hex`) or clear the custom Scala scale |

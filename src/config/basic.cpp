@@ -58,6 +58,7 @@ static inline void normalizeConfig(ConfigData *cfg) {
     cfg->keyboardMacros = cfg->keyboardMacros ? 1 : 0;
     cfg->updateNotificationsOff = cfg->updateNotificationsOff ? 1 : 0;
     cfg->hatV1Confirmed = cfg->hatV1Confirmed ? 1 : 0;
+    cfg->easyMode = cfg->easyMode ? 1 : 0;
     cfg->features.normalize();
     if (cfg->updateChannel != UPDATE_CHANNEL_STABLE && cfg->updateChannel != UPDATE_CHANNEL_NIGHTLY) {
         cfg->updateChannel = UPDATE_CHANNEL_STABLE;
@@ -174,6 +175,8 @@ static int readConfigPath(const char *path, ConfigData *out, int warnIfMissing) 
             else printf("[CONFIG] [WARN] invalid update_channel: %s\n", value);
         } else if (strcmp(key, "features_disabled") == 0) {
             audiox::features::parseDisabledList(value, cfg.features);
+        } else if (strcmp(key, "easy_mode") == 0) {
+            cfg.easyMode = strcmp(value, "1") == 0;
         } else if (strcmp(key, "config_version") == 0) {
             if (sawVersion || !*value || *value == '-') {
                 invalidVersion = true;
@@ -370,7 +373,14 @@ ConfigData ConfigStore::readConfigFile() const {
     timespec now{};
     clock_gettime(CLOCK_REALTIME, &now);
     ConfigData cfg = {};
-    (void)readConfigPath(CONFIG_REAL_FILE_PATH, &cfg, 0);
+    const int rc = readConfigPath(CONFIG_REAL_FILE_PATH, &cfg, 0);
+    if (rc == RET_WARN) {
+        // Fresh setup with no existing config.txt defaults to Easy Mode and the beginner preset.
+        cfg.schemaVersion = CONFIG_SCHEMA_VERSION;
+        cfg.easyMode = 1;
+        cfg.features.disabledBits = audiox::features::kEasyModeDisabledMask;
+        normalizeConfig(&cfg);
+    }
     ConfigFileStamp after{};
     if (stamped && configFileStamp(CONFIG_REAL_FILE_PATH, &after) &&
         configFileStampEqual(before, after) && configFileStampSettled(before, now)) {
@@ -476,6 +486,7 @@ int ConfigStore::writeConfigFile(ConfigData *cfg) {
                    "usb_sample_size=%u\nsoundboard_mode=%s\nframebuffer_view=%s\n"
                    "midi_passthrough=%s\nkeyboard_macros=%u\nupdate_notifications=%u\nupdate_channel=%s\nhat_v1_confirmed=%u\n"
                    "hat_v1_fan=%d %d %d %d %d %d %d %d %d %d\n"
+                   "easy_mode=%u\n"
                    "%s%s%s",
                    cfg->schemaVersion, cfg->sampleRate, cfg->playbackChannels, cfg->captureChannels, cfg->sampleSize,
                    soundboardModeToString(cfg->soundboardMode), cfg->framebufferSoundboard ? "soundboard" : "meters",
@@ -485,6 +496,7 @@ int ConfigStore::writeConfigFile(ConfigData *cfg) {
                    cfg->hatV1Confirmed, fan.enabled, fan.temperatures[0], fan.temperatures[1],
                    fan.temperatures[2], fan.temperatures[3], fan.speeds[0], fan.speeds[1],
                    fan.speeds[2], fan.speeds[3], fan.hysteresis,
+                   cfg->easyMode ? 1u : 0u,
                    disabledFeatures.empty() ? "" : "features_disabled=",
                    disabledFeatures.c_str(),
                    disabledFeatures.empty() ? "" : "\n");

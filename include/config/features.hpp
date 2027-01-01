@@ -99,6 +99,33 @@ inline constexpr FeatureMeta kFeatures[kFeatureCount] = {
 
 constexpr uint32_t kAllEnabledMask = (kFeatureCount == 32) ? 0xFFFFFFFFU : ((1U << kFeatureCount) - 1U);
 
+// Minimal beginner-friendly preset applied on fresh installs entering Easy Mode.
+// Keeps Routing (with meters), Effects (basic built-in effects), Volume, Bluetooth,
+// and System recovery/logs/fan/updates enabled.
+inline constexpr uint32_t kEasyModeDisabledMask =
+    (1U << static_cast<size_t>(Feature::RoutingScenes)) |
+    (1U << static_cast<size_t>(Feature::RoutingHelpers)) |
+    (1U << static_cast<size_t>(Feature::EffectsPlugins)) |
+    (1U << static_cast<size_t>(Feature::EffectsSynths)) |
+    (1U << static_cast<size_t>(Feature::EffectsLooper)) |
+    (1U << static_cast<size_t>(Feature::Soundboard)) |
+    (1U << static_cast<size_t>(Feature::SoundboardMidiClips)) |
+    (1U << static_cast<size_t>(Feature::SoundboardGrid)) |
+    (1U << static_cast<size_t>(Feature::Controls)) |
+    (1U << static_cast<size_t>(Feature::ControlsFramebuffer)) |
+    (1U << static_cast<size_t>(Feature::Midi)) |
+    (1U << static_cast<size_t>(Feature::MidiDevices)) |
+    (1U << static_cast<size_t>(Feature::MidiActions)) |
+    (1U << static_cast<size_t>(Feature::MidiSampler)) |
+    (1U << static_cast<size_t>(Feature::MidiLighting)) |
+    (1U << static_cast<size_t>(Feature::MidiTuning)) |
+    (1U << static_cast<size_t>(Feature::MidiForwarding)) |
+    (1U << static_cast<size_t>(Feature::BluetoothMedia)) |
+    (1U << static_cast<size_t>(Feature::Scripts)) |
+    (1U << static_cast<size_t>(Feature::ScriptsUsbKeyboard)) |
+    (1U << static_cast<size_t>(Feature::Desktop)) |
+    (1U << static_cast<size_t>(Feature::SystemTelemetry));
+
 inline uint32_t featureBit(Feature feature) {
     const size_t idx = static_cast<size_t>(feature);
     return idx < kFeatureCount ? (1U << idx) : 0U;

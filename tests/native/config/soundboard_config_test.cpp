@@ -3868,6 +3868,8 @@ static void testSoundboardConfiguration() {
                 assert(handleMidiTuningScala(&sbHttp, socks[0], method, static_cast<const char *>(body), len) == 0);
             } else if (strcmp(path, HTTP_FEATURES_PATH) == 0) {
                 assert(handleFeatures(&sbHttp, socks[0], method, static_cast<const char *>(body), len) == 0);
+            } else if (strcmp(path, HTTP_EASY_MODE_PATH) == 0) {
+                assert(handleEasyMode(&sbHttp, socks[0], method, static_cast<const char *>(body), len) == 0);
             } else if (strcmp(method, "DELETE") == 0) {
                 assert(handleApiDeleteRootfs(&sbHttp, socks[0], path) == 0);
             } else if (strcmp(path, HTTP_SOUNDBOARD_SYNTHS_PATH) == 0) {
@@ -4087,6 +4089,33 @@ static void testSoundboardConfiguration() {
         const std::string featReset = "reset=1";
         assert(sendReq("POST", "/api/features", featReset.data(), featReset.size()).find("200 OK") != std::string::npos);
         assert(sbApp.featuresDisabledBits.load() == 0U);
+
+        // Easy Mode API & fresh-install default (missing config.txt -> easyMode=1 + beginner preset).
+        const std::string easyGet0 = sendReq("GET", "/api/easy_mode");
+        assert(easyGet0.find("\"easy_mode\":false") != std::string::npos);
+        const std::string easyOn = "enabled=1&apply_preset=1";
+        const std::string easyOnResp = sendReq("POST", "/api/easy_mode", easyOn.data(), easyOn.size());
+        assert(easyOnResp.find("200 OK") != std::string::npos);
+        assert(easyOnResp.find("\"easy_mode\":true") != std::string::npos);
+        assert(sbConfig.readConfigFile().easyMode == 1U);
+        assert(!sbApp.featureEnabled(audiox::features::Feature::Scripts));
+        assert(!sbApp.featureEnabled(audiox::features::Feature::Midi));
+        assert(sbApp.featureEnabled(audiox::features::Feature::Routing));
+        assert(sbApp.featureEnabled(audiox::features::Feature::Effects));
+        assert(sbApp.featureEnabled(audiox::features::Feature::Bluetooth));
+        assert(sbApp.featureEnabled(audiox::features::Feature::Volume));
+
+        // Switching back to Full Mode with apply_preset=1 restores all features.
+        const std::string easyOff = "enabled=0&apply_preset=1";
+        assert(sendReq("POST", "/api/easy_mode", easyOff.data(), easyOff.size()).find("200 OK") != std::string::npos);
+        assert(sbConfig.readConfigFile().easyMode == 0U);
+        assert(sbApp.featuresDisabledBits.load() == 0U);
+
+        // Fresh install (no config.txt) defaults to Easy Mode + beginner feature preset.
+        assert(unlink("config/config.txt") == 0);
+        const ConfigData freshCfg = sbConfig.readConfigFile();
+        assert(freshCfg.easyMode == 1U);
+        assert(freshCfg.features.disabledBits == audiox::features::kEasyModeDisabledMask);
     }
 
     {

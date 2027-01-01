@@ -70,6 +70,21 @@
 
     <section class="page active" data-page="routing">
       <div class="routing-grid">
+        <section class="easy-mode-panel stack" id="easy-mode-panel" hidden>
+          <div class="easy-mode-header">
+            <div>
+              <h2>Easy Routing</h2>
+              <p class="small" style="margin:0;">Pick your devices and stack effects in order. AudioX builds the audio graph automatically.</p>
+            </div>
+            <div class="easy-mode-toolbar-actions">
+              <span id="easy-routing-dirty" class="small" role="status">Tracks saved</span>
+              <button id="btn-easy-track-add" type="button" class="flat">+ Add Track</button>
+              <button id="btn-easy-tracks-reset" type="button" class="flat">Reset Defaults</button>
+              <button id="btn-easy-tracks-save" type="button" class="primary">Save Tracks</button>
+            </div>
+          </div>
+          <div id="easy-tracks-list" class="stack"></div>
+        </section>
         <section class="graph-shell">
           <div class="graph-toolbar">
             <div class="graph-actions">
@@ -654,7 +669,11 @@ end)
           <button id="btn-config-restore" class="warn">Restore Configuration</button>
         </section>
         <section class="card stack" id="features-card">
-          <h2>Features</h2>
+          <h2>Mode &amp; Features</h2>
+          <div class="easy-mode-config-box">
+            <p id="easy-mode-config-status" class="small" style="margin:0;">Loading mode…</p>
+            <button id="btn-config-easy-mode" type="button" class="flat">Switch Mode</button>
+          </div>
           <p class="small" style="margin:0 0 8px;">Enable or disable pages and sub-features. Disabling a feature hides its UI and stops its background work. Config and System stay accessible for recovery.</p>
           <div id="features-list" class="feature-tree" aria-live="polite"></div>
           <div class="grid-2">
@@ -1019,6 +1038,7 @@ end)
   <script src="/desktop.js"></script>
   <script src="/app/state.js"></script>
   <script src="/app/features.js"></script>
+  <script src="/app/easy-mode.js"></script>
   <script src="/app/bluetooth.js"></script>
   <script src="/app/config.js"></script>
   <script src="/app/routing-model.js"></script>

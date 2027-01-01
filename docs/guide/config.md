@@ -161,6 +161,22 @@ Incomplete or rejected archives should leave the current setup unchanged.
 After a lost connection, the restore may already have been staged: check the
 device before retrying instead of repeatedly submitting it.
 
+## Easy Mode and Feature Toggles
+
+Fresh setups without an existing `config/config.txt` start in **Easy Mode**
+(`easy_mode=1`), which replaces the routing node graph with simplified Input
+(`mic -> computer`) and Output (`computer -> headphones`) tracks, linear effect
+chains, device grouping (for example adding **All Bluetooth Inputs** under
+headphones), and a beginner-friendly feature preset. Existing installations
+without `easy_mode=` remain in **Full Mode** with all features enabled.
+
+Use the mode toggle under **Config > Mode & Features** to switch between
+Easy Mode and Full Mode at any time. Easy Mode fully replaces the Routing page
+graph and saves tracks directly into `config/routing.txt`, so switching back to
+Full Mode leaves your signal connections intact. Individual pages and sub-features can also be enabled or disabled
+under **Config > Features**; **Config** and **System** remain accessible so you
+can always re-enable features.
+
 ## Do not confuse backup and firmware files
 
 | File | Purpose | Where to use it |

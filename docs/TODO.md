@@ -38,15 +38,15 @@ Maybe replace this with using github issues eventually, this works for now since
     - [x] **Desktop**: companion integration & auto-routing
     - [x] **System extras**: telemetry, diagnostics/logs, fan curve controls, update checks
   - [x] Make disabling a feature clean up active state gracefully (e.g., stop soundboard playback, release held MIDI notes, disconnect/silence streams) and handle dependencies clearly (e.g., MIDI-dependent sub-features).
-- [ ] Easy Mode (simplified first-launch experience built on top of feature toggles and auto-routing).
-  - [ ] Default new setups (fresh install / no existing config) to Easy Mode, with a clear toggle to switch between Easy Mode and full/advanced mode without losing saved settings.
-  - [ ] Automatically enable a minimal beginner-friendly feature set via feature toggles (hiding advanced features like Scripts, MIDI, Controls, etc. until enabled).
-  - [ ] Auto-configure two default routing tracks on first launch:
-    - [ ] **Input track**: Microphone -> Computer (USB capture)
-    - [ ] **Output track**: Computer (USB playback) -> Headphones
-  - [ ] Replace the node graph in Easy Mode with a simple role-based device picker (choose which device is mic, headphones, etc.) and ordered linear effect-chain lists for each track.
-  - [ ] Allow users to add new simple input -> output chains and group inputs/outputs (e.g., routing all Bluetooth inputs together into Headphones).
-  - [ ] Compile Easy Mode tracks and groups into the existing routing graph under the hood so the audio engine stays unified and switching to the full routing graph remains seamless.
+- [x] Easy Mode (simplified first-launch experience built on top of feature toggles and auto-routing).
+  - [x] Default new setups (fresh install / no existing config) to Easy Mode, with a clear toggle to switch between Easy Mode and full/advanced mode without losing saved settings.
+  - [x] Automatically enable a minimal beginner-friendly feature set via feature toggles (hiding advanced features like Scripts, MIDI, Controls, etc. until enabled).
+  - [x] Auto-configure two default routing tracks on first launch:
+    - [x] **Input track**: Microphone -> Computer (USB capture)
+    - [x] **Output track**: Computer (USB playback) -> Headphones
+  - [x] Replace the node graph in Easy Mode with a simple role-based device picker (choose which device is mic, headphones, etc.) and ordered linear effect-chain lists for each track.
+  - [x] Allow users to add new simple input -> output chains and group inputs/outputs (e.g., routing all Bluetooth inputs together into Headphones).
+  - [x] Compile Easy Mode tracks and groups into the existing routing graph under the hood so the audio engine stays unified and switching to the full routing graph remains seamless.
 
 ## Things that require extra licensing or budget
 - [ ] Add Windows desktop companion support, including independent stereo virtual audio endpoints, native installation/signing, and hardware validation. (Needs licensing and LLC to get a proper Windows driver signed)

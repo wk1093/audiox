@@ -1907,6 +1907,29 @@ details > summary:focus-visible {
 }
 
 /* MIDI page */
+.easy-mode-panel { display: grid; gap: 14px; flex: 1; min-width: 0; align-content: start; }
+.easy-mode-panel[hidden], .graph-shell[hidden] { display: none; }
+.easy-mode-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.easy-mode-header h2 { margin: 0 0 4px; }
+.easy-mode-toolbar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.easy-mode-config-box { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.easy-track-card { display: grid; gap: 12px; }
+.easy-track-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.easy-track-title { font-weight: 600; font-size: 1rem; flex: 1; min-width: 0; }
+.easy-track-flow { display: grid; gap: 14px; }
+@media (min-width: 960px) {
+  .easy-track-flow { grid-template-columns: 1fr 1.4fr 1fr; align-items: start; }
+}
+.easy-track-section { display: grid; gap: 8px; }
+.easy-section-label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; }
+.easy-device-row { display: flex; gap: 8px; align-items: center; }
+.easy-device-row select { flex: 1; min-width: 0; }
+.easy-inline-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.easy-effects-chain { display: grid; gap: 6px; }
+.easy-effect-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.easy-effect-name { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.easy-effect-actions { display: flex; gap: 4px; flex-shrink: 0; }
+
 .feature-hidden { display: none !important; }
 .feature-tree { display: grid; gap: 10px; }
 .feature-group { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: grid; gap: 8px; }

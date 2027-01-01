@@ -150,6 +150,7 @@ struct ConfigData {
     uint8_t updateNotificationsOff;
     uint8_t updateChannel;
     uint8_t hatV1Confirmed;
+    uint8_t easyMode;
     uint32_t schemaVersion;
     HatFanCurve hatFanCurve;
     audiox::features::FeatureFlags features;

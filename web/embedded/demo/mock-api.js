@@ -1121,6 +1121,24 @@
     else return fail('expected enabled=0|1');
     return reply(demoFeaturesJson(true));
   });
+  const demoEasyModeDisabled = new Set([
+    'routing.scenes', 'routing.helpers', 'effects.plugins', 'effects.synths', 'effects.looper',
+    'soundboard', 'soundboard.midi_clips', 'soundboard.grid', 'controls', 'controls.framebuffer',
+    'midi', 'midi.devices', 'midi.actions', 'midi.sampler', 'midi.lighting', 'midi.tuning', 'midi.forwarding',
+    'bluetooth.media', 'scripts', 'scripts.usb_keyboard', 'desktop', 'system.telemetry',
+  ]);
+  on('GET', '/api/easy_mode', () => reply({ easy_mode: Boolean(S.easyMode), ...demoFeaturesJson(false) }));
+  on('POST', '/api/easy_mode', ({ body }) => {
+    const f = form(body);
+    if (f.enabled !== '0' && f.enabled !== '1' && f.enabled !== 'true' && f.enabled !== 'false') {
+      return fail('expected enabled=0|1');
+    }
+    S.easyMode = f.enabled === '1' || f.enabled === 'true';
+    if (f.apply_preset === '1' || f.apply_preset === 'true') {
+      S.featuresDisabled = S.easyMode ? new Set(demoEasyModeDisabled) : new Set();
+    }
+    return reply({ ok: true, easy_mode: Boolean(S.easyMode), ...demoFeaturesJson(false) });
+  });
   on('GET', '/api/midi/sampler_mode', () => reply({ active: S.samplerActive, active_instrument: S.activeInstrument || '' }));
   on('GET', '/api/midi/passthrough_only', () => reply({ active: !!S.passthroughOnly }));
   on('POST', '/api/midi/passthrough_only', () => {

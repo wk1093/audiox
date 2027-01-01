@@ -158,19 +158,22 @@ async function loadPassthroughOnly(toggle = false) {
   if (passthroughRequestPending) return;
   passthroughRequestPending = true;
   const button = document.getElementById('btn-passthrough-only');
-  button.disabled = true;
+  if (toggle) button.disabled = true;
   try {
     const response = await apiFetch('/api/midi/passthrough_only', { method: toggle ? 'POST' : 'GET' });
     const text = await response.text();
     if (!response.ok) throw new Error(`${response.status} ${text.trim()}`);
     const { active } = JSON.parse(text);
-    button.setAttribute('aria-pressed', String(active));
-    button.textContent = active ? 'Restore MIDI Controls' : 'Enable Passthrough Only';
-    document.getElementById('btn-assign-passthrough-toggle').disabled = !!active;
+    const pressed = String(!!active);
+    const label = active ? 'Restore MIDI Controls' : 'Enable Passthrough Only';
+    if (button.getAttribute?.('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
+    if (button.textContent !== label) button.textContent = label;
+    const assignButton = document.getElementById('btn-assign-passthrough-toggle');
+    if (assignButton && assignButton.disabled !== !!active) assignButton.disabled = !!active;
   } catch (error) {
     setStatus(`Passthrough-only mode: ${error}`, 'warn', 'midi-passthrough');
   } finally {
-    button.disabled = false;
+    if (toggle) button.disabled = false;
     passthroughRequestPending = false;
   }
 }
@@ -507,12 +510,14 @@ async function loadSustainState(toggle = false) {
     const text = await response.text();
     if (!response.ok) throw new Error(`${response.status} ${text.trim()}`);
     const { active } = JSON.parse(text);
-    button.setAttribute('aria-pressed', String(!!active));
-    button.textContent = active ? 'Sustain: On' : 'Sustain: Off';
+    const pressed = String(!!active);
+    const label = active ? 'Sustain: On' : 'Sustain: Off';
+    if (button.getAttribute?.('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
+    if (button.textContent !== label) button.textContent = label;
   } catch (error) {
     if (toggle) setStatus(`Sustain toggle failed: ${error}`, 'warn');
   } finally {
-    button.disabled = false;
+    if (toggle) button.disabled = false;
     sustainRequestPending = false;
   }
 }
@@ -605,11 +610,11 @@ async function requestLightDim(dimmed) {
 async function loadLightDim() {
   if (lightDimBusy) return;
   lightDimBusy = true;
-  lightDimButton.disabled = true;
   try {
     await requestLightDim();
     AudioxUI.resolve('midi-light-dim');
   } catch (err) {
+    lightDimButton.disabled = true;
     setStatus(`MIDI lights load failed: ${err}`, 'warn', 'midi-light-dim');
   } finally {
     lightDimBusy = false;

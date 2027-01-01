@@ -1,6 +1,127 @@
 .downloads-app {
+  display: block;
+  min-height: auto;
+  width: 95%;
   max-width: 1120px;
   margin: 32px auto;
+}
+
+.downloads-app > .app-header {
+  position: static;
+  align-self: auto;
+  height: auto;
+  overflow-y: visible;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px 20px;
+  padding: 12px 18px;
+  border-right: none;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(12, 31, 44, 0.93), rgba(10, 28, 40, 0.78));
+}
+
+.downloads-app .brand {
+  flex-direction: row;
+  align-items: center;
+  gap: 14px;
+  padding: 0;
+  border-bottom: none;
+  color: inherit;
+  text-decoration: none;
+}
+
+.downloads-app .logo-img {
+  width: 120px;
+  max-width: 45vw;
+}
+
+.downloads-app .site-tabs {
+  flex-direction: row;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.downloads-app .site-tabs .tab-btn {
+  width: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid #335f79;
+  border-radius: 8px;
+  background: #112b3c;
+  color: var(--text);
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-decoration: none;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.downloads-app .site-tabs .tab-btn:hover {
+  background: rgba(127, 209, 255, 0.12);
+  border-color: rgba(127, 209, 255, 0.35);
+}
+
+.downloads-app .site-tabs .tab-btn.active {
+  border-color: #7fb2ce;
+  background: linear-gradient(180deg, #1f4a62, #193f53);
+  box-shadow: 0 0 0 1px rgba(127, 178, 206, 0.28) inset;
+}
+
+.downloads-app .download-nav {
+  align-items: center;
+  gap: 8px;
+}
+
+.downloads-app .nav-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border: 1px solid rgba(51, 95, 121, 0.72);
+  border-radius: 8px;
+  background: rgba(16, 43, 59, 0.65);
+  color: #c7dceb;
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.downloads-app .nav-link-btn:hover {
+  background: rgba(127, 209, 255, 0.1);
+  border-color: rgba(127, 209, 255, 0.36);
+  color: var(--text);
+}
+
+.downloads-app .nav-link-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.downloads-app .nav-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.88;
+}
+
+.downloads-app .tab-btn.active .nav-icon {
+  color: var(--accent);
+  opacity: 1;
 }
 
 a {

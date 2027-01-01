@@ -19,54 +19,69 @@
         <div class="brand-meta">
           <h1 class="brand-title">audiox routing desk</h1>
           <div class="version" id="app-version">version unknown</div>
-          <a class="docs-link" href="https://axdsp.com/docs/guide/web-interface" target="_blank" rel="noopener noreferrer" title="Open the device manual in a new tab (requires internet).">Manual</a>
         </div>
       </div>
 
-      <section id="boot-failure-banner" class="boot-failure-banner" hidden>
-        <div class="boot-failure-text">
-          <strong id="boot-failure-title">Last update failed to boot and was reverted.</strong>
-          <span id="boot-failure-summary"></span>
-        </div>
-        <div class="boot-failure-actions">
-          <button id="btn-boot-failure-view" class="flat">View report</button>
-          <button id="btn-boot-failure-dismiss" class="warn">Dismiss</button>
-        </div>
-        <pre id="boot-failure-report" class="logs-view" hidden></pre>
-      </section>
-
-      <section id="update-banner" class="update-banner" role="status" hidden>
-        <strong id="update-banner-text">A firmware update is available.</strong>
-        <div class="update-banner-actions">
-          <button id="btn-update-banner-view" class="flat">View update</button>
-          <button id="btn-update-banner-dismiss" class="flat">Dismiss</button>
-        </div>
-      </section>
-
-      <section id="audio-worker-warning" class="boot-failure-banner" role="alert" hidden>
-        <div class="boot-failure-text">
-          <strong>Audio recovery: all plugins have been bypassed.</strong>
-          <span>Audio repeatedly crashed or stopped responding. Your routing and effect settings are preserved. Remove or update faulty plugins before trying them again.</span>
-        </div>
-        <div class="boot-failure-actions">
-          <button id="btn-audio-retry-plugins" class="warn">Retry audio with plugins</button>
-        </div>
-      </section>
-
       <nav class="tabs" id="tabs" aria-label="Main navigation">
-        <button class="tab-btn active" data-tab="routing">Routing</button>
-        <button class="tab-btn" data-tab="bluetooth">Bluetooth</button>
-        <button class="tab-btn" data-tab="effects">Effects</button>
-        <button class="tab-btn" data-tab="volume">Volume</button>
-        <button class="tab-btn" data-tab="soundboard">Soundboard</button>
-        <button class="tab-btn" data-tab="controls">Controls</button>
-        <button class="tab-btn" data-tab="midi">MIDI</button>
-        <button class="tab-btn" data-tab="scripts">Scripts</button>
-        <button class="tab-btn" data-tab="config">Config</button>
-        <button class="tab-btn" data-tab="system">System</button>
-        <button class="tab-btn" data-tab="desktop" id="desktop-tab" hidden>Desktop</button>
+        <div class="nav-group">
+          <div class="nav-group-label" aria-hidden="true">Audio</div>
+          <button class="tab-btn active" data-tab="routing"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="4" r="2"/><circle cx="3" cy="12" r="2"/><circle cx="13" cy="8" r="2"/><path d="M5 4h3v4h3M5 12h3V8"/></svg><span>Routing</span></button>
+          <button class="tab-btn" data-tab="volume"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13V6M8 13V3M13 13V8"/><circle cx="3" cy="5" r="1.5"/><circle cx="8" cy="3" r="1.5"/><circle cx="13" cy="7" r="1.5"/></svg><span>Volume</span></button>
+          <button class="tab-btn" data-tab="effects"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8h2l1.8-4.5 2.4 9 2-6L11.5 8h3"/></svg><span>Effects</span></button>
+          <button class="tab-btn" data-tab="bluetooth"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.8l7 6.4L8 14V2l3.5 2.8-7 6.4"/></svg><span>Bluetooth</span></button>
+        </div>
+        <div class="nav-group">
+          <div class="nav-group-label" aria-hidden="true">Perform</div>
+          <button class="tab-btn" data-tab="soundboard"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg><span>Soundboard</span></button>
+          <button class="tab-btn" data-tab="controls"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 8l3-3"/></svg><span>Controls</span></button>
+          <button class="tab-btn" data-tab="midi"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="1.5"/><path d="M5 3v6M8 3v6M11 3v6"/></svg><span>MIDI</span></button>
+          <button class="tab-btn" data-tab="scripts"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4L2 8l3.5 4M10.5 4L14 8l-3.5 4M9 3l-2 10"/></svg><span>Scripts</span></button>
+        </div>
+        <div class="nav-group">
+          <div class="nav-group-label" aria-hidden="true">Device</div>
+          <button class="tab-btn" data-tab="config"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12"/><circle cx="5" cy="4" r="1.5" fill="currentColor"/><circle cx="11" cy="8" r="1.5" fill="currentColor"/><circle cx="7" cy="12" r="1.5" fill="currentColor"/></svg><span>Config</span></button>
+          <button class="tab-btn" data-tab="system"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2"/><rect x="6" y="6" width="4" height="4" rx="0.5"/></svg><span>System</span></button>
+          <button class="tab-btn" data-tab="desktop" id="desktop-tab" hidden><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="9" rx="1.5"/><path d="M5 13.5h6M8 11.5v2"/></svg><span>Desktop</span></button>
+        </div>
       </nav>
+
+      <div class="header-footer">
+        <a class="docs-link" href="https://axdsp.com/docs/guide/web-interface" target="_blank" rel="noopener noreferrer" title="Open the device manual in a new tab (requires internet).">Manual</a>
+      </div>
     </header>
+
+    <div class="app-body">
+      <div class="app-banners">
+        <section id="boot-failure-banner" class="boot-failure-banner" hidden>
+          <div class="boot-failure-text">
+            <strong id="boot-failure-title">Last update failed to boot and was reverted.</strong>
+            <span id="boot-failure-summary"></span>
+          </div>
+          <div class="boot-failure-actions">
+            <button id="btn-boot-failure-view" class="flat">View report</button>
+            <button id="btn-boot-failure-dismiss" class="warn">Dismiss</button>
+          </div>
+          <pre id="boot-failure-report" class="logs-view" hidden></pre>
+        </section>
+
+        <section id="update-banner" class="update-banner" role="status" hidden>
+          <strong id="update-banner-text">A firmware update is available.</strong>
+          <div class="update-banner-actions">
+            <button id="btn-update-banner-view" class="flat">View update</button>
+            <button id="btn-update-banner-dismiss" class="flat">Dismiss</button>
+          </div>
+        </section>
+
+        <section id="audio-worker-warning" class="boot-failure-banner" role="alert" hidden>
+          <div class="boot-failure-text">
+            <strong>Audio recovery: all plugins have been bypassed.</strong>
+            <span>Audio repeatedly crashed or stopped responding. Your routing and effect settings are preserved. Remove or update faulty plugins before trying them again.</span>
+          </div>
+          <div class="boot-failure-actions">
+            <button id="btn-audio-retry-plugins" class="warn">Retry audio with plugins</button>
+          </div>
+        </section>
+      </div>
 
     <section class="page active" data-page="routing">
       <div class="routing-grid">
@@ -124,6 +139,10 @@
     </section>
 
     <section class="page" data-page="desktop">
+      <div class="page-header">
+        <h2 class="page-title">Desktop</h2>
+        <p class="page-subtitle">Manage the connected companion computer and automatic app routing rules.</p>
+      </div>
       <section class="card">
         <h2>Desktop companion</h2>
         <p>Connected host: <strong id="desktop-host"></strong></p>
@@ -175,6 +194,10 @@
     </section>
 
     <section class="page" data-page="bluetooth">
+      <div class="page-header">
+        <h2 class="page-title">Bluetooth</h2>
+        <p class="page-subtitle">Pair, connect, and manage wireless audio inputs and speakers.</p>
+      </div>
       <div class="bluetooth-layout">
         <section class="card bluetooth-header">
           <div>
@@ -194,6 +217,10 @@
     </section>
 
     <section class="page" data-page="effects">
+      <div class="page-header">
+        <h2 class="page-title">Effects</h2>
+        <p class="page-subtitle">Tune active audio effects and manage installed native plugins.</p>
+      </div>
       <div class="effects-layout">
         <section class="card plugin-manager" data-feature="effects.plugins">
           <h2>Plugins</h2>
@@ -219,6 +246,10 @@
 
     <!-- Volume page -->
     <section class="page" data-page="controls">
+      <div class="page-header">
+        <h2 class="page-title">Controls</h2>
+        <p class="page-subtitle">Build custom buttons, knobs, and sliders shared with the device touchscreen.</p>
+      </div>
       <div class="row wrap">
         <h2>Virtual controls</h2>
         <label>Page <select id="controls-page" aria-label="Control page"></select></label>
@@ -242,6 +273,10 @@
     </section>
 
     <section class="page" data-page="volume">
+      <div class="page-header">
+        <h2 class="page-title">Volume</h2>
+        <p class="page-subtitle">Adjust outgoing gain, check live levels, and assign hardware CC faders.</p>
+      </div>
       <div class="vol-layout">
         <div class="vol-header card">
           <div class="vol-header-left">
@@ -261,6 +296,10 @@
 
     <!-- Soundboard page (cleaned up) -->
     <section class="page" data-page="soundboard">
+      <div class="page-header">
+        <h2 class="page-title">Soundboard</h2>
+        <p class="page-subtitle">Trigger audio and MIDI clips, arrange pads, and configure MIDI mappings.</p>
+      </div>
       <div class="soundboard-layout play-mode" id="soundboard-layout">
         <div class="sb-topbar card">
           <div class="mode-switch" role="group" aria-label="Soundboard mode">
@@ -351,6 +390,10 @@
 
     <!-- Scripts page -->
     <section class="page" data-page="scripts">
+      <div class="page-header">
+        <h2 class="page-title">Scripts</h2>
+        <p class="page-subtitle">Write Lua automations triggered by MIDI, audio events, or manual runs.</p>
+      </div>
       <div class="macros-layout">
         <section class="card stack">
           <h2>Scripts</h2>
@@ -438,6 +481,10 @@ end)
 
     <!-- MIDI page -->
     <section class="page" data-page="midi">
+      <div class="page-header">
+        <h2 class="page-title">MIDI</h2>
+        <p class="page-subtitle">Configure controllers, actions, sampler, LED feedback, and global tuning.</p>
+      </div>
       <div class="midi-layout">
         <section class="card stack" data-feature="midi.devices">
           <h2>MIDI Devices</h2>
@@ -612,6 +659,10 @@ end)
     </section>
 
     <section class="page" data-page="config">
+      <div class="page-header">
+        <h2 class="page-title">Config</h2>
+        <p class="page-subtitle">Switch modes, toggle features, adjust USB audio settings, and manage backups.</p>
+      </div>
       <div class="config-layout">
         <div class="cfg-wrap card">
           <h2>USB Config</h2>
@@ -685,6 +736,10 @@ end)
     </section>
 
     <section class="page" data-page="system">
+      <div class="page-header">
+        <h2 class="page-title">System</h2>
+        <p class="page-subtitle">Monitor hardware health, install updates, inspect logs, and restart the device.</p>
+      </div>
       <div class="system-layout">
         <section class="card system-info">
           <h2>Device Info</h2>
@@ -884,6 +939,7 @@ end)
 
       </div>
     </section>
+    </div>
   </main>
 
   <div id="notifications" class="notifications" aria-label="Notifications"></div>

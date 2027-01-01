@@ -49,7 +49,7 @@ test('each WebUI page has a device guide', () => {
 
 test('public site links to documentation instead of README setup instructions', () => {
   const html = readFileSync(path.join(root, 'web/public/index.html'), 'utf8');
-  assert.match(html, /href="\.\/docs\/">Documentation<\/a>/);
+  assert.match(html, /href="\.\/docs\/">(?:<svg[^>]*>[\s\S]*?<\/svg>)?Documentation<\/a>/);
   assert.match(html, /href="\.\/docs\/guide\/getting-started">Setup instructions<\/a>/);
   assert.doesNotMatch(html, /href="[^"]*#readme"/i);
   assert.ok(resolvePage('/guide/getting-started'));

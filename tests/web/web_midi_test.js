@@ -94,6 +94,7 @@ test('passthrough-only status, binding and toggle use the MIDI API and surface e
   assert.equal(elements.get('passthrough-toggle-midi').textContent, 'channel 9, note 120');
   await context.loadPassthroughOnly();
   assert.equal(elements.get('btn-passthrough-only')['aria-pressed'], 'false');
+  assert.equal(Boolean(elements.get('btn-passthrough-only').disabled), false);
   await context.loadPassthroughOnly(true);
   assert.equal(elements.get('btn-passthrough-only')['aria-pressed'], 'true');
   assert.equal(calls.at(-1).method, 'POST');
@@ -316,7 +317,7 @@ test('activity saves require acknowledgment, cancellation does not save, dynamic
 
 test('Scripts is callback-only with no sequence, shortcut recorder or subscription controls', () => {
   const html = fs.readFileSync(require.resolve('../../web/embedded/index.html'), 'utf8');
-  assert.match(html, /data-tab="scripts">Scripts/);
+  assert.match(html, /data-tab="scripts">(?:<svg[^>]*>[\s\S]*?<\/svg><span>)?Scripts/);
   assert.match(html, /data-page="scripts"/);
   assert.match(html, />Save Script</);
   assert.doesNotMatch(html, /id="(?:chord-mode|chord-keys|btn-chord-record|macro-event-options)"/);

@@ -336,6 +336,15 @@ function rebuildRoutingGraph() {
     node.size = [260, 60];
     const isEffect = isEffectThingId(thing.id);
     const isHelper = isRoutingHelperId(thing.id);
+    const isInputOnly = !isEffect && !isHelper && thing.outputs > 0 && thing.inputs === 0;
+    const isOutputOnly = !isEffect && !isHelper && thing.inputs > 0 && thing.outputs === 0;
+    node.shape = window.LiteGraph.ROUND_SHAPE;
+    node.bgcolor = '#102431';
+    node.color = isEffect ? '#244052'
+      : isHelper ? '#2b3452'
+      : isInputOnly ? '#193b4f'
+      : isOutputOnly ? '#1a473f'
+      : '#1f4a62';
     node.properties = {
       thingId: thing.id,
       nodeKind: isEffect ? 'effect' : (isHelper ? 'routing_helper' : 'device'),

@@ -173,10 +173,12 @@ function ensureRoutingGraph() {
     window.LiteGraph.registerNodeType(`effects/${type}`, AdvancedEffectNode);
   }
   state.graphCanvas.background_image = null;
-  window.LiteGraph.NODE_DEFAULT_COLOR = '#1f4a62';
-  window.LiteGraph.NODE_DEFAULT_BGCOLOR = '#102635';
-  window.LiteGraph.NODE_DEFAULT_BOXCOLOR = '#7fd1ff';
-  window.LiteGraph.NODE_TEXT_COLOR = '#eaf5ff';
+  window.LiteGraph.NODE_DEFAULT_COLOR = '#193b4f';
+  window.LiteGraph.NODE_DEFAULT_BGCOLOR = '#102431';
+  window.LiteGraph.NODE_DEFAULT_BOXCOLOR = '#2c4f63';
+  window.LiteGraph.NODE_TEXT_COLOR = '#e6f1f7';
+  window.LiteGraph.NODE_TITLE_TEXT_COLOR = '#e6f1f7';
+  window.LiteGraph.NODE_DEFAULT_SHAPE = window.LiteGraph.ROUND_SHAPE;
   window.LiteGraph.LINK_COLOR = '#79c8ff';
   window.LiteGraph.EVENT_LINK_COLOR = '#79c8ff';
   state.graphCanvas.default_link_color = '#79c8ff';
@@ -199,21 +201,36 @@ function ensureRoutingGraph() {
   state.graphCanvas.default_connection_color_byType = { ...ROUTING_WIRE_COLORS };
   state.graphCanvas.default_connection_color_byTypeOff = { stereo: '#6f5f99', mono: '#47718f' };
   state.graphCanvas.clear_background = false;
-  state.graphCanvas.canvas.style.background = '#0d1e2a';
+  state.graphCanvas.canvas.style.background = '#0b1924';
   if (state.graphCanvas.bgcanvas) {
-    state.graphCanvas.bgcanvas.style.background = '#0d1e2a';
+    state.graphCanvas.bgcanvas.style.background = '#0b1924';
   }
   state.graphCanvas.onDrawBackground = (ctx, visibleArea) => {
-    const x = Array.isArray(visibleArea) ? visibleArea[0] - 4096 : -4096;
-    const y = Array.isArray(visibleArea) ? visibleArea[1] - 4096 : -4096;
-    const w = Array.isArray(visibleArea) ? visibleArea[2] + 8192 : 8192;
-    const h = Array.isArray(visibleArea) ? visibleArea[3] + 8192 : 8192;
-    ctx.fillStyle = '#0d1e2a';
+    const x = Array.isArray(visibleArea) ? visibleArea[0] - 64 : -4096;
+    const y = Array.isArray(visibleArea) ? visibleArea[1] - 64 : -4096;
+    const w = Array.isArray(visibleArea) ? visibleArea[2] + 128 : 8192;
+    const h = Array.isArray(visibleArea) ? visibleArea[3] + 128 : 8192;
+    ctx.fillStyle = '#0b1924';
     ctx.fillRect(x, y, w, h);
+    const step = 32;
+    ctx.strokeStyle = 'rgba(127, 209, 255, 0.05)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    const startX = Math.floor(x / step) * step;
+    const startY = Math.floor(y / step) * step;
+    for (let gx = startX; gx <= x + w; gx += step) {
+      ctx.moveTo(gx, y);
+      ctx.lineTo(gx, y + h);
+    }
+    for (let gy = startY; gy <= y + h; gy += step) {
+      ctx.moveTo(x, gy);
+      ctx.lineTo(x + w, gy);
+    }
+    ctx.stroke();
   };
   state.graphCanvas.allow_searchbox = false;
   state.graphCanvas.filter = 'audiox';
-  state.graphCanvas.render_shadows = true;
+  state.graphCanvas.render_shadows = false;
   state.graphCanvas.render_curved_connections = true;
   state.graphCanvas.connections_width = 3;
   state.graphCanvas.getNodeMenuOptions = (node) => {

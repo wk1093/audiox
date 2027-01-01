@@ -58,15 +58,20 @@ function site(hash = '', status = 200, catalog = {}) {
   };
 }
 
-test('site opens on Home and recognizes a Download deep link on load or refresh', () => {
-  for (const hash of ['', '#home', '#unknown', '#download']) {
+test('site opens on Home and recognizes Specs and Download deep links on load or refresh', () => {
+  for (const hash of ['', '#home', '#unknown', '#specs', '#download']) {
     const ui = site(hash);
-    const download = hash === '#download';
-    assert.equal(ui.elements.get('page-home').hidden, download);
-    assert.equal(ui.elements.get('page-download').hidden, !download);
-    assert.equal(ui.document.title, download ? 'AudioX Downloads' : 'AudioX - Open-Source Raspberry Pi Audio Workstation & DSP');
-    assert.equal(ui.elements.get(download ? 'nav-download' : 'nav-home').attributes['aria-current'], 'page');
-    assert.equal(ui.elements.get(download ? 'nav-home' : 'nav-download').attributes['aria-current'], undefined);
+    const expected = hash === '#download' ? 'download' : hash === '#specs' ? 'specs' : 'home';
+    for (const name of ['home', 'specs', 'download']) {
+      assert.equal(ui.elements.get(`page-${name}`).hidden, name !== expected);
+      assert.equal(ui.elements.get(`nav-${name}`).attributes['aria-current'], name === expected ? 'page' : undefined);
+    }
+    const title = expected === 'download'
+      ? 'AudioX Downloads'
+      : expected === 'specs'
+        ? 'AudioX Technical Specs'
+        : 'AudioX - Raspberry Pi Audio Desk, Soundboard & Touch Deck';
+    assert.equal(ui.document.title, title);
   }
 });
 
@@ -76,12 +81,13 @@ test('hash navigation updates visibility, title and active links without resetti
   ui.navigate('#download');
   ui.elements.get('channel-nightly').listeners.click();
   assert.equal(ui.elements.get('channel-nightly').attributes['aria-pressed'], 'true');
-  for (const hash of ['#home', '#download', '#home', '#download']) {
+  for (const hash of ['#home', '#specs', '#download', '#home', '#download']) {
     ui.navigate(hash);
-    const download = hash === '#download';
-    assert.equal(ui.elements.get('page-download').hidden, !download);
-    assert.equal(ui.elements.get('nav-download').classes.has('active'), download);
-    assert.equal(ui.document.title, download ? 'AudioX Downloads' : 'AudioX - Open-Source Raspberry Pi Audio Workstation & DSP');
+    const expected = hash === '#download' ? 'download' : hash === '#specs' ? 'specs' : 'home';
+    assert.equal(ui.elements.get('page-download').hidden, expected !== 'download');
+    assert.equal(ui.elements.get('page-specs').hidden, expected !== 'specs');
+    assert.equal(ui.elements.get('nav-download').classes.has('active'), expected === 'download');
+    assert.equal(ui.elements.get('nav-specs').classes.has('active'), expected === 'specs');
   }
   assert.equal(ui.elements.get('channel-nightly').attributes['aria-pressed'], 'true');
 });

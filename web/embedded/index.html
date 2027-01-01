@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>audiox web</title>
+  <title>AudioX</title>
   <link rel="icon" type="image/svg+xml" href="/logo_small.svg">
   <link rel="icon" type="image/png" sizes="512x512" href="/logo_small.png">
   <link rel="apple-touch-icon" href="/logo_small.png">
@@ -824,7 +824,14 @@ end)
           <label><input id="update-notifications" type="checkbox" checked> Notify me when an update is available</label>
           <button id="btn-update-check" class="flat">Check GitHub Releases</button>
           <div id="update-release" class="small" aria-live="polite">Select a release channel, then check for updates.</div>
-          <a id="update-download" class="small" target="_blank" rel="noopener noreferrer" hidden>Download matching AXU manually</a>
+          <div class="update-release-links">
+            <button id="btn-update-notes" class="flat" type="button" aria-expanded="false" aria-controls="update-notes-panel" hidden>View release notes</button>
+            <a id="update-download" class="small" target="_blank" rel="noopener noreferrer" hidden>Download matching AXU manually</a>
+          </div>
+          <div id="update-notes-panel" class="stack" hidden>
+            <pre id="update-notes" class="logs-view" style="max-height: 16rem; margin: 0;"></pre>
+            <a id="update-notes-link" class="small" target="_blank" rel="noopener noreferrer" hidden>Open release on GitHub</a>
+          </div>
           <button id="btn-update-online" class="warn" disabled>Download and Install Release</button>
           <div class="cfg-row" style="margin-top: 0;">
             <label for="update_file">Update Image</label>

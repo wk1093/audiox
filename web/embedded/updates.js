@@ -239,6 +239,10 @@
     const status = element('update-status');
     const summary = element('update-release');
     const link = element('update-download');
+    const notesButton = element('btn-update-notes');
+    const notesPanel = element('update-notes-panel');
+    const notesText = element('update-notes');
+    const notesLink = element('update-notes-link');
     let selected = null;
     let busy = false;
 
@@ -255,12 +259,34 @@
       }
       online.disabled = locked || !selected || selected.installed || !selected.mirrorUrl;
     }
+    function hideNotes() {
+      if (notesPanel) notesPanel.hidden = true;
+      if (notesButton) {
+        notesButton.textContent = 'View release notes';
+        notesButton.setAttribute('aria-expanded', 'false');
+      }
+    }
     function invalidate() {
       selected = null;
       online.disabled = true;
       link.hidden = true;
       link.removeAttribute('href');
+      if (notesButton) notesButton.hidden = true;
+      if (notesText) notesText.textContent = '';
+      if (notesLink) {
+        notesLink.hidden = true;
+        notesLink.removeAttribute('href');
+      }
+      hideNotes();
       summary.textContent = 'No release checked yet.';
+    }
+    if (notesButton && notesPanel) {
+      notesButton.addEventListener('click', () => {
+        const opening = notesPanel.hidden;
+        notesPanel.hidden = !opening;
+        notesButton.textContent = opening ? 'Hide release notes' : 'View release notes';
+        notesButton.setAttribute('aria-expanded', String(opening));
+      });
     }
     async function systemInfo() {
       const response = await apiFetch('/api/system/info', { cache: 'no-store' });
@@ -447,6 +473,16 @@
           summary.textContent = `Current: ${info.version} (${info.board}). Selected: ${release.tag_name}${releaseVersion(release) ? ` (${releaseVersion(release)})` : ''}, ${(asset.size / 1048576).toFixed(1)} MiB.${fallback}${installed ? ' Already installed.' : ''}`;
           link.href = `https://github.com/${repository}/releases/download/${encodeURIComponent(release.tag_name)}/${asset.name}`;
           link.hidden = false;
+          if (notesButton && notesText) {
+            const notes = String(release.body || '').trim();
+            notesText.textContent = notes || 'No release notes were provided for this release.';
+            if (notesLink) {
+              notesLink.href = release.html_url || `https://github.com/${repository}/releases/tag/${encodeURIComponent(release.tag_name)}`;
+              notesLink.hidden = false;
+            }
+            notesButton.hidden = false;
+            hideNotes();
+          }
           if (!installed) selected.mirrorUrl = await mirrorArchive(channel.value, release, info.board, asset);
           message(installed ? 'This release is already installed.' : 'Release found. Download and install when ready.', 'ok');
         });

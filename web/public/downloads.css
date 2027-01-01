@@ -210,6 +210,200 @@ a:hover {
   border-bottom: none;
 }
 
+.spec-panel-footer {
+  padding-top: 10px;
+  border-top: 1px solid rgba(40, 83, 107, 0.55);
+  margin-top: 4px;
+}
+
+.home-hero-full {
+  max-width: none;
+  padding: 52px 32px 28px;
+}
+
+.home-hero-full h1 {
+  max-width: none;
+}
+
+.home-hero-full .hero-lead {
+  max-width: 70ch;
+}
+
+.highlight-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid rgba(40, 83, 107, 0.55);
+}
+
+.highlight-item {
+  display: grid;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid rgba(40, 83, 107, 0.65);
+  border-radius: 10px;
+  background: rgba(12, 27, 38, 0.62);
+}
+
+.highlight-item strong {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.highlight-item span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.highlight-specs-link {
+  margin: 12px 0 0;
+}
+
+/* Technical datasheet layout for #page-specs */
+.specs-banner {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 18px;
+  padding: 36px 32px 20px;
+  border-bottom: 1px solid rgba(40, 83, 107, 0.55);
+}
+
+.specs-banner h1 {
+  margin: 6px 0 8px;
+  font-size: clamp(1.6rem, 3vw, 2.2rem);
+  letter-spacing: -0.02em;
+}
+
+.specs-lead {
+  margin: 0;
+  max-width: 66ch;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.specs-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.specs-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  padding: 20px 32px 0;
+}
+
+.specs-kpi {
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(10, 26, 37, 0.85);
+}
+
+.specs-kpi-value {
+  font: 700 1.45rem/1.15 ui-monospace, SFMono-Regular, Consolas, monospace;
+  color: var(--accent);
+}
+
+.specs-kpi-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.specs-sheet-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  padding: 20px 32px 24px;
+}
+
+.specs-section h2 {
+  margin: 0 0 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(40, 83, 107, 0.65);
+  color: var(--accent);
+  font-size: 12px;
+  letter-spacing: 0.1em;
+}
+
+.specs-table {
+  margin: 0;
+  display: grid;
+}
+
+.specs-table > div {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.72fr) minmax(0, 1.28fr);
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid rgba(40, 83, 107, 0.42);
+  font-size: 13px;
+  line-height: 1.45;
+  align-items: start;
+}
+
+.specs-table > div:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.specs-table dt {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.specs-table dd {
+  margin: 0;
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+}
+
+@media (max-width: 860px) {
+  .highlight-strip,
+  .specs-kpi-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .specs-sheet-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .home-hero-full,
+  .specs-banner {
+    padding: 28px 20px 20px;
+  }
+
+  .specs-kpi-row,
+  .specs-sheet-grid {
+    padding-left: 20px;
+    padding-right: 20px;
+  }
+
+  .highlight-strip,
+  .specs-kpi-row {
+    grid-template-columns: 1fr;
+  }
+
+  .specs-table > div {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+}
+
 .spec-label {
   color: var(--muted);
   text-transform: uppercase;
@@ -295,12 +489,13 @@ a:hover {
 
 .graph-wire {
   fill: none;
-  stroke: #5ea8cc;
+  stroke: #79c8ff;
   stroke-width: 2;
 }
 
 .graph-wire.accent {
-  stroke: var(--accent-2);
+  stroke: #c3a6ff;
+  stroke-width: 2.5;
 }
 
 .graph-node {
@@ -335,11 +530,11 @@ a:hover {
 }
 
 .graph-pin {
-  fill: #5ea8cc;
+  fill: #79c8ff;
 }
 
 .graph-pin.accent {
-  fill: var(--accent-2);
+  fill: #c3a6ff;
 }
 
 .eyebrow {

@@ -23,6 +23,7 @@
       </a>
       <nav class="tabs site-tabs" aria-label="Main navigation">
         <a id="nav-home" class="tab-btn active" href="#home" aria-controls="page-home" aria-current="page"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 7.5L8 2.5l6 5M3.5 6.5V13a1 1 0 001 1h7a1 1 0 001-1V6.5"/></svg>Home</a>
+        <a id="nav-specs" class="tab-btn" href="#specs" aria-controls="page-specs"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3"/></svg>Specs</a>
         <a id="nav-download" class="tab-btn" href="#download" aria-controls="page-download"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8M5 7.5l3 3 3-3M2.5 13h11"/></svg>Download</a>
       </nav>
       <nav class="download-nav" aria-label="Project links">
@@ -34,47 +35,29 @@
     </header>
 
     <section id="page-home" class="site-page" aria-labelledby="home-heading">
-      <div class="hero-split">
-        <div class="download-hero hero-main">
-          <span class="eyebrow">Pi 4 &amp; Pi 5 · Custom Initramfs · Open Source</span>
-          <h1 id="home-heading">Low-latency audio DSP for Raspberry Pi</h1>
-          <p class="hero-lead">Turn a Raspberry Pi into a dedicated USB audio interface, signal router, and effects processor. No Raspberry Pi OS, no PipeWire, no desktop overhead—just a static C++ engine booting straight from initramfs.</p>
-          <div class="home-actions">
-            <a class="download-primary" href="#download">Download Image</a>
-            <a class="download-secondary" href="./demo/">Launch Live Demo</a>
-            <a class="download-secondary" href="./docs/guide/getting-started">Setup instructions</a>
-          </div>
+      <div class="download-hero home-hero-full">
+        <span class="eyebrow">Raspberry Pi 4 &amp; 5 · Free &amp; Open Source</span>
+        <h1 id="home-heading">Take control of your sound.</h1>
+        <p class="hero-lead">Turn a Raspberry Pi into a plug-and-play soundboard, touchscreen macro pad, and audio mixer. Plug it into your computer over USB-C and shape your mic, headphones, effects, and built-in synths right from your browser—no complicated setup or extra apps required.</p>
+        <div class="home-actions">
+          <a class="download-primary" href="#download">Download Image</a>
+          <a class="download-secondary" href="./demo/">Launch Live Demo</a>
+          <a class="download-secondary" href="./docs/guide/getting-started">Setup instructions</a>
         </div>
-
-        <aside class="spec-panel" aria-label="Engine specifications">
-          <div class="spec-row">
-            <span class="spec-label">DSP Block</span>
-            <span class="spec-value">48 kHz · 128 samples <strong>(2.67 ms)</strong></span>
-          </div>
-          <div class="spec-row">
-            <span class="spec-label">OS Footprint</span>
-            <span class="spec-value">Zero OS bloat · 2-stage initramfs</span>
-          </div>
-          <div class="spec-row">
-            <span class="spec-label">Audio I/O</span>
-            <span class="spec-value">ALSA MMAP · USB UAC2 · Bluetooth</span>
-          </div>
-          <div class="spec-row">
-            <span class="spec-label">DSP Engine</span>
-            <span class="spec-value">LLVM-compiled graph · <code>mlockall</code></span>
-          </div>
-          <div class="spec-row">
-            <span class="spec-label">Control</span>
-            <span class="spec-value">WebUI · MIDI · Touch · Lua scripts</span>
-          </div>
-        </aside>
+        <div class="highlight-strip" aria-label="AudioX highlights">
+          <div class="highlight-item"><strong>Touch Macro Pad</strong><span>Buttons, knobs &amp; sliders</span></div>
+          <div class="highlight-item"><strong>Soundboard</strong><span>One-tap audio &amp; MIDI clips</span></div>
+          <div class="highlight-item"><strong>Built-In Synths</strong><span>Piano, Harp, FM &amp; SoundFont</span></div>
+          <div class="highlight-item"><strong>Easy Mode</strong><span>Simple tracks, ready to grow</span></div>
+        </div>
+        <p class="small highlight-specs-link">Curious how it works under the hood? <a href="#specs">View technical specs &rarr;</a></p>
       </div>
 
       <section class="demo-showcase" aria-labelledby="demo-heading">
         <div class="demo-copy">
-          <span class="eyebrow">Browser Control Desk</span>
-          <h2 id="demo-heading">Full node-graph UI over USB—try it live</h2>
-          <p>Plug the Pi into your computer over USB-C and open <code>http://audiox.local/</code>. Wire inputs, effects, and outputs on a LiteGraph canvas, watch per-channel meters and the live spectrum analyzer, or recall saved scenes—no host drivers required.</p>
+          <span class="eyebrow">Simple Browser Controls</span>
+          <h2 id="demo-heading">See it in action before you install</h2>
+          <p>Start in Easy Mode with straightforward Input and Output tracks, or switch to the full visual routing canvas whenever you want more control. Open the interactive demo right now—no Raspberry Pi needed.</p>
           <div class="demo-links">
             <a class="download-primary" href="./demo/">Open Live Demo</a>
             <a class="download-secondary" href="./docs/guide/web-interface">Tour the WebUI</a>
@@ -136,32 +119,128 @@
 
       <div class="download-guide home-features">
         <article class="card">
-          <span class="eyebrow">Zero OS Bloat</span>
-          <h2>Boots straight into DSP</h2>
-          <p>A two-stage initramfs launches a static C++ runtime directly—no systemd, no X11, and no background distro services competing for CPU or memory.</p>
+          <span class="eyebrow">Touchscreen Macro Pad</span>
+          <h2>Your touchscreen control deck</h2>
+          <p>Turn a Pi touchscreen (or any phone or tablet) into pages of custom buttons, knobs, and sliders. Mute your mic, trigger effects, play clips, or fire computer shortcuts with a single tap.</p>
         </article>
         <article class="card">
-          <span class="eyebrow">Real-Time Engine</span>
-          <h2>Engineered for low latency</h2>
-          <p>Direct ALSA MMAP transfers, <code>mlockall</code>-pinned audio memory, and an LLVM-compiled native DSP graph running in a supervised worker process.</p>
+          <span class="eyebrow">Soundboard &amp; Effects</span>
+          <h2>Sound clips and clean audio</h2>
+          <p>Play sound effects on cue from the touchscreen, browser, or a MIDI pad controller. Clean up your microphone and shape your sound with EQ, noise reduction, compression, and reverb.</p>
         </article>
         <article class="card">
-          <span class="eyebrow">Built-In &amp; Extensible DSP</span>
-          <h2>Effects, plugins, and scenes</h2>
-          <p>32-band EQ (Equalizer APO import), Compressor, Limiter, Pitch, Reverb, Noise Reduction, Bass Enhancer, Crossfeed, Maximizer, and sandboxed <code>.axm</code> plugins.</p>
+          <span class="eyebrow">Built-In Synths</span>
+          <h2>Play music out of the box</h2>
+          <p>Plug in a MIDI keyboard to play built-in Piano, Harp, FM, Primitive, and SoundFont synths, trigger pitched samples, or explore alternate tunings like Just Intonation and custom Scala scales.</p>
         </article>
         <article class="card">
-          <span class="eyebrow">Hardware &amp; Automation</span>
-          <h2>MIDI, soundboard, and Lua</h2>
-          <p>Map MIDI knobs and pad lighting, trigger polyphonic clips from hardware or a touchscreen, pair Bluetooth audio, and automate routing with sandboxed Lua scripts.</p>
+          <span class="eyebrow">Easy to Start</span>
+          <h2>Simple mode, ready to grow</h2>
+          <p>New setups start in Easy Mode with simple Input and Output tracks and only the essentials turned on. Connect Bluetooth headphones or phones, and enable advanced tools like Lua scripts and full routing whenever you want them.</p>
         </article>
       </div>
 
       <div class="download-content">
         <aside class="download-notice">
-          <strong>Hardware targets &amp; recovery:</strong>
-          Built for Raspberry Pi 4 Model B and Raspberry Pi 5 with atomic configuration storage,
-          <code>.axb</code> backups, and automatic trial-boot rollback. Back up your settings before updating.
+          <strong>Made for Raspberry Pi 4 &amp; Pi 5:</strong>
+          Easy backups and automatic rollback keep updates safe if anything goes wrong.
+          Want the engineering breakdown? <a href="#specs">View technical specs</a> or
+          <a href="https://github.com/wk1093/audiox">browse the source on GitHub.</a>
+        </aside>
+      </div>
+    </section>
+
+    <section id="page-specs" class="site-page" aria-labelledby="specs-heading" hidden>
+      <div class="specs-banner">
+        <div>
+          <span class="eyebrow">Technical Datasheet</span>
+          <h1 id="specs-heading">System &amp; Engine Specifications</h1>
+          <p class="specs-lead">Static C++ audio runtime booting from a two-stage initramfs directly into low-latency DSP—no systemd, X11, or PipeWire.</p>
+        </div>
+        <div class="specs-banner-actions">
+          <a class="download-primary" href="#download">Download</a>
+          <a class="download-secondary" href="./docs/">Docs</a>
+          <a class="download-secondary" href="https://github.com/wk1093/audiox">GitHub</a>
+        </div>
+      </div>
+
+      <div class="specs-kpi-row" aria-label="Key metrics">
+        <div class="specs-kpi">
+          <span class="specs-kpi-value">48 kHz</span>
+          <span class="specs-kpi-label">Engine sample rate</span>
+        </div>
+        <div class="specs-kpi">
+          <span class="specs-kpi-value">2.67 ms</span>
+          <span class="specs-kpi-label">DSP block (128 frames)</span>
+        </div>
+        <div class="specs-kpi">
+          <span class="specs-kpi-value">22</span>
+          <span class="specs-kpi-label">Built-in effects &amp; synths</span>
+        </div>
+        <div class="specs-kpi">
+          <span class="specs-kpi-value">64 slots</span>
+          <span class="specs-kpi-label">Soundboard (up to 8 s ea.)</span>
+        </div>
+      </div>
+
+      <div class="specs-sheet-grid">
+        <section class="card specs-section" aria-labelledby="spec-audio-heading">
+          <h2 id="spec-audio-heading">Audio Engine &amp; I/O</h2>
+          <dl class="specs-table">
+            <div><dt>Sample rate</dt><dd>48 kHz (engine build rate)</dd></div>
+            <div><dt>Block size</dt><dd>128 samples (2.67 ms)</dd></div>
+            <div><dt>Audio backend</dt><dd>ALSA MMAP, USB UAC2 gadget</dd></div>
+            <div><dt>USB audio format</dt><dd>1–16 channels, 1–4 bytes/sample</dd></div>
+            <div><dt>DSP compilation</dt><dd>LLVM-compiled native graph</dd></div>
+            <div><dt>Real-time memory</dt><dd><code>mlockall</code> in supervised worker</dd></div>
+            <div><dt>Bluetooth audio</dt><dd>A2DP, up to 32 devices</dd></div>
+          </dl>
+        </section>
+
+        <section class="card specs-section" aria-labelledby="spec-dsp-heading">
+          <h2 id="spec-dsp-heading">DSP, Synths &amp; Tuning</h2>
+          <dl class="specs-table">
+            <div><dt>Built-in effects</dt><dd>Gain, Distortion, Pitch, Reverb, Gate, Cut, Compressor, Limiter, EQ, Multiband, Noise Reduction, 32-band EQ, Bass Enhancer, Crossfeed, Maximizer, Delay, Looper</dd></div>
+            <div><dt>EQ import</dt><dd>Equalizer APO (32-band EQ)</dd></div>
+            <div><dt>Built-in synths</dt><dd>Harp, Piano, Primitive, FM, SoundFont</dd></div>
+            <div><dt>Global tuning</dt><dd>EDO 1–999, 5 Just Intonation presets, Scala <code>.scl</code> (up to 128 degrees)</dd></div>
+            <div><dt>Custom plugins</dt><dd>Native <code>.axm</code> packages (up to 12 MiB)</dd></div>
+            <div><dt>Params per slot</dt><dd>Up to 130 float parameters</dd></div>
+          </dl>
+        </section>
+
+        <section class="card specs-section" aria-labelledby="spec-midi-heading">
+          <h2 id="spec-midi-heading">MIDI, Controls &amp; Scripting</h2>
+          <dl class="specs-table">
+            <div><dt>Soundboard clips</dt><dd>64 slots, up to 8 s PCM / MIDI clip</dd></div>
+            <div><dt>MIDI routing</dt><dd>Multi-device input, pad LED feedback, USB forwarding &amp; passthrough-only</dd></div>
+            <div><dt>USB HID output</dt><dd>Combined keyboard &amp; Consumer Control media keys</dd></div>
+            <div><dt>Scripting engine</dt><dd>Sandboxed Lua, up to 16 scripts</dd></div>
+            <div><dt>Script budgets</dt><dd>17,408 B source · 128 actions · 32 hooks · 100,000 instructions · 1 MiB RAM · 60 s</dd></div>
+            <div><dt>Script storage</dt><dd>32 files, 4 KiB/file, 64 KiB total</dd></div>
+            <div><dt>Script config I/O</dt><dd>64 KiB read · 4 KiB write (8 KiB plan)</dd></div>
+          </dl>
+        </section>
+
+        <section class="card specs-section" aria-labelledby="spec-platform-heading">
+          <h2 id="spec-platform-heading">Platform, API &amp; Recovery</h2>
+          <dl class="specs-table">
+            <div><dt>Target hardware</dt><dd>64-bit Raspberry Pi 4 Model B &amp; Pi 5</dd></div>
+            <div><dt>Boot architecture</dt><dd>2-stage custom initramfs, static C++</dd></div>
+            <div><dt>Control interface</dt><dd>Local HTTP + WebSocket (<code>audiox.v1</code>)</dd></div>
+            <div><dt>Config storage</dt><dd>Atomic schema-versioned <code>/audiox/config/</code></dd></div>
+            <div><dt>Backup archives</dt><dd>Streaming <code>.axb</code> (up to 4 GiB)</dd></div>
+            <div><dt>Firmware updates</dt><dd><code>.axu</code> with automatic trial-boot rollback</dd></div>
+            <div><dt>Fault recovery</dt><dd>Worker crash recovery &amp; plugin bypass</dd></div>
+            <div><dt>Thermal control</dt><dd>Pi 5 PWM fan curve</dd></div>
+          </dl>
+        </section>
+      </div>
+
+      <div class="download-content">
+        <aside class="download-notice">
+          <strong>Local-only control &amp; open source:</strong>
+          The HTTP/WebSocket API binds to the configured USB/NCM interface with origin checks and no cloud dependency.
           <a href="https://github.com/wk1093/audiox">Browse the source on GitHub.</a>
         </aside>
       </div>

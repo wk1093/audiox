@@ -1708,6 +1708,13 @@ details > summary:focus-visible {
   gap: 8px;
 }
 
+.update-release-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
 .logs-toolbar {
   display: flex;
   gap: 8px;

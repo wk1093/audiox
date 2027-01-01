@@ -278,7 +278,7 @@ end)
 
   function create() {
     return {
-      version: '1.14.1',
+      version: '2.4.0',
       bootAt: Date.now() - (3 * 86400 + 7 * 3600 + 42 * 60) * 1000,
       devices: devices.map((d) => ({ ...d })),
       effects: copyEffects(effectList),

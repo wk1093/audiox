@@ -467,7 +467,8 @@ test('controller loads the device channel before checking notices and persists t
   });
   for (const id of ['btn-update-check', 'btn-update-online', 'btn-update-upload', 'update_file',
     'update-progress', 'update-status', 'update-release', 'update-download', 'update-banner',
-    'update-banner-text', 'btn-update-banner-view', 'btn-update-banner-dismiss', 'update-notifications']) make(id);
+    'update-banner-text', 'btn-update-banner-view', 'btn-update-banner-dismiss', 'update-notifications',
+    'btn-update-notes', 'update-notes-panel', 'update-notes', 'update-notes-link']) make(id, { setAttribute(name, value) { this[name] = value; } });
   make('update-channel', { value: 'stable' });
   global.document = { getElementById: (id) => elements.get(id) };
   const storage = memoryStorage();
@@ -505,6 +506,15 @@ test('controller loads the device channel before checking notices and persists t
   await elements.get('btn-update-banner-view').click();
   assert.equal(shown, 1);
   await flush();
+  assert.equal(elements.get('btn-update-notes').hidden, false);
+  assert.equal(elements.get('update-notes-panel').hidden, true);
+  elements.get('btn-update-notes').click();
+  assert.equal(elements.get('update-notes-panel').hidden, false);
+  assert.equal(elements.get('btn-update-notes').textContent, 'Hide release notes');
+  assert.equal(elements.get('update-notes-link').hidden, false);
+  assert.ok(elements.get('update-notes').textContent.length > 0);
+  elements.get('btn-update-notes').click();
+  assert.equal(elements.get('update-notes-panel').hidden, true);
 
   elements.get('btn-update-banner-dismiss').click();
   assert.equal(banner.hidden, true);
@@ -523,5 +533,7 @@ test('controller loads the device channel before checking notices and persists t
   elements.get('update-channel').value = 'stable';
   await elements.get('update-channel').listeners.change();
   assert.equal(deviceChannel, 'stable');
+  assert.equal(elements.get('btn-update-notes').hidden, true);
+  assert.equal(elements.get('update-notes-panel').hidden, true);
   await flush();
 });

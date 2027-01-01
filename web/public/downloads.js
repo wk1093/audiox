@@ -89,8 +89,9 @@ async function loadDownloads() {
 }
 
 function showSitePage() {
-  const selected = window.location.hash === '#download' ? 'download' : 'home';
-  for (const name of ['home', 'download']) {
+  const hash = window.location.hash;
+  const selected = hash === '#download' ? 'download' : hash === '#specs' ? 'specs' : 'home';
+  for (const name of ['home', 'specs', 'download']) {
     const active = name === selected;
     document.getElementById(`page-${name}`).hidden = !active;
     const link = document.getElementById(`nav-${name}`);
@@ -98,7 +99,11 @@ function showSitePage() {
     if (active) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  document.title = selected === 'download' ? 'AudioX Downloads' : 'AudioX - Open-Source Raspberry Pi Audio Workstation & DSP';
+  document.title = selected === 'download'
+    ? 'AudioX Downloads'
+    : selected === 'specs'
+      ? 'AudioX Technical Specs'
+      : 'AudioX - Raspberry Pi Audio Desk, Soundboard & Touch Deck';
 }
 
 window.addEventListener('hashchange', showSitePage);

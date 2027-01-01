@@ -320,6 +320,7 @@ int main() {
     mainContext.hatDetection = detectAudioxHat(audioxDetectBoard());
     mainContext.hatConfirmed.store(bootConfig.hatV1Confirmed != 0, std::memory_order_release);
     mainContext.hatFanCurve = bootConfig.hatFanCurve;
+    mainContext.featuresDisabledBits.store(bootConfig.features.disabledBits, std::memory_order_release);
     HatActivation hat;
     HatStreamGate hatGate;
     mainContext.hatController = &hat;
@@ -374,11 +375,24 @@ int main() {
     audiox::audioHealth.ignoreUntil(audiox::healthMonotonicMs() + audiox::AudioHealth::kBootIgnoreMs);
     HANDLE_ERROR(audio.setupThreads());
 
-    fb.bootStatus("Starting bluetooth thread...");
-    HANDLE_ERROR(bluetooth.start());
+    using audiox::features::Feature;
+    uint32_t appliedDisabled = mainContext.featuresDisabledBits.load(std::memory_order_acquire);
+    const auto featOn = [](uint32_t disabled, Feature f) {
+        return audiox::features::isEffective(disabled, f);
+    };
+    if (featOn(appliedDisabled, Feature::Bluetooth)) {
+        fb.bootStatus("Starting bluetooth thread...");
+        HANDLE_ERROR(bluetooth.start());
+    } else {
+        printf("[FEATURES] Bluetooth disabled; skipping Bluetooth worker startup\n");
+    }
 
     // Keyboard notes reach the synth from this thread instead of waiting for the main loop.
-    if (!midi.startInputThread()) printf("[MIDI] [WARN] input thread unavailable; reading MIDI on the main loop\n");
+    if (featOn(appliedDisabled, Feature::Midi)) {
+        if (!midi.startInputThread()) printf("[MIDI] [WARN] input thread unavailable; reading MIDI on the main loop\n");
+    } else {
+        printf("[FEATURES] MIDI disabled; skipping MIDI input thread startup\n");
+    }
 
     HANDLE_ERROR(http.startSocket());
     audiox::mdns::Responder mdns(USB_NET_IFACE, AUDIOX_MDNS_HOSTNAME);
@@ -397,8 +411,66 @@ int main() {
     bool poweroffFailed = false;
     MainLoopTimer loopTimer{mainContext};
     while (1) {
+        const uint32_t desiredDisabled = mainContext.featuresDisabledBits.load(std::memory_order_acquire);
+        if (desiredDisabled != appliedDisabled) {
+            const uint32_t prev = appliedDisabled;
+            appliedDisabled = desiredDisabled;
+            auto changed = [&](Feature f) {
+                return featOn(prev, f) != featOn(desiredDisabled, f);
+            };
+            if (changed(Feature::Bluetooth)) {
+                if (featOn(desiredDisabled, Feature::Bluetooth)) {
+                    printf("[FEATURES] Enabling Bluetooth\n");
+                    (void)bluetooth.start();
+                } else {
+                    printf("[FEATURES] Disabling Bluetooth; stopping worker\n");
+                    bluetooth.stop();
+                }
+            }
+            if (changed(Feature::Midi)) {
+                if (featOn(desiredDisabled, Feature::Midi)) {
+                    printf("[FEATURES] Enabling MIDI\n");
+                    if (!midi.startInputThread())
+                        printf("[MIDI] [WARN] input thread unavailable; reading MIDI on the main loop\n");
+                } else {
+                    printf("[FEATURES] Disabling MIDI; disconnecting inputs and stopping thread\n");
+                    midi.stopInputThread();
+                    midi.disconnect();
+                    audio.setActiveInstrumentTarget("");
+                    audio.stopAllSfx();
+                }
+            }
+            if (changed(Feature::MidiTuning)) {
+                if (featOn(desiredDisabled, Feature::MidiTuning)) {
+                    audio.setTuningConfig(config.readMidiMapFile().tuning);
+                } else {
+                    audio.setTuningConfig(audiox::tuning::defaultTuningConfig());
+                }
+            }
+            if (changed(Feature::MidiForwarding) && !featOn(desiredDisabled, Feature::MidiForwarding)) {
+                if (midi.passthroughOnly) (void)midi.setPassthroughOnly(false);
+            }
+            if (changed(Feature::MidiLighting)) {
+                if (featOn(desiredDisabled, Feature::MidiLighting)) {
+                    midi.refreshLightingFromState();
+                } else if (midi.connected) {
+                    for (uint8_t note = 0; note < 128; ++note)
+                        midi.sendRawMidi(0x80u | (midi.cachedMidiMap.globalLight.channel & 0x0Fu), note, 0);
+                }
+            }
+            if (changed(Feature::Soundboard) && !featOn(desiredDisabled, Feature::Soundboard)) {
+                audio.stopAllSfx();
+            }
+            if (changed(Feature::MidiSampler) && !featOn(desiredDisabled, Feature::MidiSampler)) {
+                audio.stopAllSfx();
+            }
+            if (changed(Feature::Scripts) && !featOn(desiredDisabled, Feature::Scripts) && mainContext.scripts) {
+                mainContext.scripts->stopMacros();
+            }
+        }
         // Keep the control-loop pause while still handling MIDI input as soon as it arrives.
-        midi.serviceInputWhileIdle(10);
+        if (featOn(appliedDisabled, Feature::Midi)) midi.serviceInputWhileIdle(10);
+        else usleep(10000);
         loopTimer.begin();
         const uint64_t nowMs = monotonicMs();
         loopTimer.step("logs");
@@ -428,7 +500,8 @@ int main() {
         loopTimer.step("history");
         audiox::system::pollSystemHistory(nowMs);
         loopTimer.step("telemetry");
-        audiox::telemetry::poll(mainContext, nowMs);
+        if (featOn(appliedDisabled, Feature::SystemTelemetry))
+            audiox::telemetry::poll(mainContext, nowMs);
         loopTimer.step("fan");
         if (mainContext.fan) mainContext.fan->tick(nowMs);
         loopTimer.step("http");
@@ -458,9 +531,10 @@ int main() {
         loopTimer.step("audio");
         audio.poll(); // no audio processing, only hotplug/talking to config for device/routing settings.
         loopTimer.step("midi");
-        midi.poll();
+        if (featOn(appliedDisabled, Feature::Midi)) midi.poll();
         loopTimer.step("scripts");
-        mainContext.scripts->pollScriptLifecycle(nowMs, bootStartupStable());
+        if (featOn(appliedDisabled, Feature::Scripts))
+            mainContext.scripts->pollScriptLifecycle(nowMs, bootStartupStable());
         loopTimer.end();
         if (poweroffPending) {
             int rebootError = 0;

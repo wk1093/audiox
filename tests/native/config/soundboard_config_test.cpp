@@ -3866,6 +3866,8 @@ static void testSoundboardConfiguration() {
                 assert(handleMidiTuning(&sbHttp, socks[0], method, static_cast<const char *>(body), len) == 0);
             } else if (strcmp(path, HTTP_MIDI_TUNING_SCALA_PATH) == 0) {
                 assert(handleMidiTuningScala(&sbHttp, socks[0], method, static_cast<const char *>(body), len) == 0);
+            } else if (strcmp(path, HTTP_FEATURES_PATH) == 0) {
+                assert(handleFeatures(&sbHttp, socks[0], method, static_cast<const char *>(body), len) == 0);
             } else if (strcmp(method, "DELETE") == 0) {
                 assert(handleApiDeleteRootfs(&sbHttp, socks[0], path) == 0);
             } else if (strcmp(path, HTTP_SOUNDBOARD_SYNTHS_PATH) == 0) {
@@ -4048,6 +4050,43 @@ static void testSoundboardConfiguration() {
         const MidiMapData sclCleared = sbConfig.readMidiMapFile();
         assert(sclCleared.tuning.mode == audiox::tuning::TUNING_EDO);
         assert(sclCleared.tuning.scalaDegreeCount == 0U);
+
+        // Feature toggles HTTP API, hierarchy, validation, and persistence in config.txt.
+        const std::string featDefault = sendReq("GET", "/api/features");
+        assert(featDefault.find("200 OK") != std::string::npos);
+        assert(featDefault.find("\"id\":\"midi\",\"parent\":null") != std::string::npos);
+        assert(featDefault.find("\"id\":\"midi.tuning\",\"parent\":\"midi\"") != std::string::npos);
+        assert(featDefault.find("\"enabled\":false") == std::string::npos);
+
+        const std::string featBad = "id=does.not.exist&enabled=0";
+        assert(sendReq("POST", "/api/features", featBad.data(), featBad.size()).find("400 Bad Request") != std::string::npos);
+
+        const std::string featOffMidi = "id=midi&enabled=0";
+        const std::string featOffResp = sendReq("POST", "/api/features", featOffMidi.data(), featOffMidi.size());
+        assert(featOffResp.find("200 OK") != std::string::npos);
+        assert(sbApp.featureEnabled(audiox::features::Feature::Midi) == false);
+        assert(sbApp.featureEnabled(audiox::features::Feature::MidiTuning) == false);
+        const ConfigData featCfg = sbConfig.readConfigFile();
+        assert(!featCfg.features.rawEnabled(audiox::features::Feature::Midi));
+        // Child raw flag stays enabled so re-enabling parent restores it.
+        assert(featCfg.features.rawEnabled(audiox::features::Feature::MidiTuning));
+        assert(!featCfg.features.enabled(audiox::features::Feature::MidiTuning));
+
+        const std::string featOnMidi = "id=midi&enabled=1";
+        assert(sendReq("POST", "/api/features", featOnMidi.data(), featOnMidi.size()).find("200 OK") != std::string::npos);
+        assert(sbApp.featureEnabled(audiox::features::Feature::Midi) == true);
+        assert(sbApp.featureEnabled(audiox::features::Feature::MidiTuning) == true);
+
+        const std::string featBatch = "disabled=bluetooth,midi.tuning";
+        assert(sendReq("POST", "/api/features", featBatch.data(), featBatch.size()).find("200 OK") != std::string::npos);
+        assert(!sbApp.featureEnabled(audiox::features::Feature::Bluetooth));
+        assert(!sbApp.featureEnabled(audiox::features::Feature::BluetoothMedia));
+        assert(!sbApp.featureEnabled(audiox::features::Feature::MidiTuning));
+        assert(sbApp.featureEnabled(audiox::features::Feature::Midi));
+
+        const std::string featReset = "reset=1";
+        assert(sendReq("POST", "/api/features", featReset.data(), featReset.size()).find("200 OK") != std::string::npos);
+        assert(sbApp.featuresDisabledBits.load() == 0U);
     }
 
     {

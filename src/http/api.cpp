@@ -107,6 +107,7 @@
 #define HTTP_MIDI_SAMPLER_CONFIG_PATH HTTP_API_PREFIX "midi/sampler_config"
 #define HTTP_MIDI_TUNING_PATH HTTP_API_PREFIX "midi/tuning"
 #define HTTP_MIDI_TUNING_SCALA_PATH HTTP_API_PREFIX "midi/tuning/scala"
+#define HTTP_FEATURES_PATH HTTP_API_PREFIX "features"
 #define HTTP_MIDI_SAMPLER_MODE_PATH HTTP_API_PREFIX "midi/sampler_mode"
 #define HTTP_MIDI_PASSTHROUGH_ONLY_PATH HTTP_API_PREFIX "midi/passthrough_only"
 #define HTTP_MIDI_SUSTAIN_PATH HTTP_API_PREFIX "midi/sustain"
@@ -2927,6 +2928,93 @@ static int handleMidiTuning(HttpServer *server,
 	}
 
 	const std::string out = buildMidiTuningJson(data.tuning, true);
+	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out.c_str(), out.size());
+}
+
+static int handleFeatures(HttpServer *server,
+						  int cfd,
+						  const char *method,
+						  const char *body,
+						  size_t body_len) {
+	if (!server || !server->app || !server->app->config || !method) {
+		return -1;
+	}
+	if (strcmp(method, "GET") == 0) {
+		ConfigData cfg = server->app->config->readConfigFile();
+		cfg.features.normalize();
+		const std::string out = audiox::features::buildJson(cfg.features, false);
+		return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out.c_str(), out.size());
+	}
+	if (strcmp(method, "POST") != 0 && strcmp(method, "PUT") != 0) {
+		return sendMethodNotAllowed(server, cfd);
+	}
+	if (!body) {
+		static const char bad[] = "missing body\n";
+		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+	}
+
+	ConfigData cfg = server->app->config->readConfigFile();
+	cfg.features.normalize();
+
+	char idBuf[64];
+	char enabledBuf[16];
+	char disabledBuf[1024];
+	if (bodyHasKey(body, body_len, "disabled")) {
+		disabledBuf[0] = '\0';
+		(void)body_get_value(body, body_len, "disabled", disabledBuf, sizeof(disabledBuf));
+		// Validate every key before applying.
+		audiox::features::FeatureFlags next{};
+		const char *p = disabledBuf;
+		while (*p) {
+			while (*p == ' ' || *p == '\t' || *p == ',') ++p;
+			if (!*p) break;
+			const char *start = p;
+			while (*p && *p != ',' && *p != ' ' && *p != '\t') ++p;
+			const size_t len = static_cast<size_t>(p - start);
+			if (len == 0 || len >= 64) {
+				static const char bad[] = "invalid feature key\n";
+				return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+			}
+			char key[64];
+			memcpy(key, start, len);
+			key[len] = '\0';
+			audiox::features::Feature f{};
+			if (!audiox::features::fromKey(key, f)) {
+				std::string msg = std::string("unknown feature: ") + key + "\n";
+				return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", msg.c_str(), msg.size());
+			}
+			next.set(f, false);
+		}
+		cfg.features = next;
+	} else if (body_get_value(body, body_len, "id", idBuf, sizeof(idBuf)) &&
+			   body_get_value(body, body_len, "enabled", enabledBuf, sizeof(enabledBuf))) {
+		audiox::features::Feature f{};
+		if (!audiox::features::fromKey(idBuf, f)) {
+			std::string msg = std::string("unknown feature: ") + idBuf + "\n";
+			return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", msg.c_str(), msg.size());
+		}
+		if (strcmp(enabledBuf, "1") != 0 && strcmp(enabledBuf, "0") != 0 &&
+			strcmp(enabledBuf, "true") != 0 && strcmp(enabledBuf, "false") != 0) {
+			static const char bad[] = "expected enabled=0|1\n";
+			return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+		}
+		const bool on = strcmp(enabledBuf, "1") == 0 || strcmp(enabledBuf, "true") == 0;
+		cfg.features.set(f, on);
+	} else if (body_get_value(body, body_len, "reset", enabledBuf, sizeof(enabledBuf)) &&
+			   (strcmp(enabledBuf, "1") == 0 || strcmp(enabledBuf, "true") == 0)) {
+		cfg.features = {};
+	} else {
+		static const char bad[] = "expected id+enabled, disabled=<csv>, or reset=1\n";
+		return server->sendResponse(cfd, "400 Bad Request", "text/plain; charset=utf-8", bad, sizeof(bad) - 1);
+	}
+
+	if (server->app->config->writeConfigFile(&cfg) != RET_OK) {
+		static const char err[] = "failed to write config\n";
+		return server->sendResponse(cfd, "500 Internal Server Error", "text/plain; charset=utf-8", err, sizeof(err) - 1);
+	}
+	server->app->featuresDisabledBits.store(cfg.features.disabledBits, std::memory_order_release);
+
+	const std::string out = audiox::features::buildJson(cfg.features, true);
 	return server->sendResponse(cfd, "200 OK", "application/json; charset=utf-8", out.c_str(), out.size());
 }
 
@@ -7841,6 +7929,9 @@ int handleApiRequest(HttpServer *server,
 
 	if (strcmp(path, HTTP_MIDI_SAMPLER_CONFIG_PATH) == 0) {
 		return handleMidiSamplerConfig(server, cfd, method, path, body, body_len);
+	}
+	if (strcmp(path, HTTP_FEATURES_PATH) == 0) {
+		return handleFeatures(server, cfd, method, body, body_len);
 	}
 	if (strcmp(path, HTTP_MIDI_TUNING_PATH) == 0) {
 		return handleMidiTuning(server, cfd, method, body, body_len);

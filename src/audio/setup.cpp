@@ -361,6 +361,11 @@ static int queueSfxByPath(AudioContext *ctx, const char *sfxPath, int holdStart,
     bool useSampler = false;
     uint16_t midiEdo = MIDI_EDO_DEFAULT;
     if (slotIsMidi) {
+        if (ctx->app && !ctx->app->featureEnabled(audiox::features::Feature::SoundboardMidiClips)) {
+            printf("[AUDIO] [WARN] MIDI clip playback feature is disabled: %s\n", basename);
+            ctx->sfxSlotRefs[(uint32_t)slotIndex].fetch_sub(1U, std::memory_order_acq_rel);
+            return RET_WARN;
+        }
         bool targetEnabled = false;
         if (!ctx->resolveMidiSoundTarget(sfxPath, targetId, sizeof(targetId), &targetEnabled,
                                          &followActive, &useSampler)) {
@@ -658,7 +663,11 @@ void AudioContext::syncSoundSynths(const MidiMapData &map) {
             }
         }
     }
-    setTuningConfig(map.tuning);
+    if (!app || app->featureEnabled(audiox::features::Feature::MidiTuning)) {
+        setTuningConfig(map.tuning);
+    } else {
+        setTuningConfig(audiox::tuning::defaultTuningConfig());
+    }
 }
 
 void AudioContext::setTuningConfig(const audiox::tuning::TuningConfig &cfg, uint32_t explicitSeq) {

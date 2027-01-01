@@ -58,6 +58,7 @@ static inline void normalizeConfig(ConfigData *cfg) {
     cfg->keyboardMacros = cfg->keyboardMacros ? 1 : 0;
     cfg->updateNotificationsOff = cfg->updateNotificationsOff ? 1 : 0;
     cfg->hatV1Confirmed = cfg->hatV1Confirmed ? 1 : 0;
+    cfg->features.normalize();
     if (cfg->updateChannel != UPDATE_CHANNEL_STABLE && cfg->updateChannel != UPDATE_CHANNEL_NIGHTLY) {
         cfg->updateChannel = UPDATE_CHANNEL_STABLE;
 #if defined(AUDIOX_VERSION_STRING)
@@ -115,7 +116,7 @@ static int readConfigPath(const char *path, ConfigData *out, int warnIfMissing) 
         return (errno == ENOENT) ? RET_WARN : RET_ERR;
     }
 
-    char line[256];
+    char line[1024];
     uint32_t sourceVersion = 0;
     bool sawVersion = false;
     bool invalidVersion = false;
@@ -171,6 +172,8 @@ static int readConfigPath(const char *path, ConfigData *out, int warnIfMissing) 
             if (strcmp(value, "stable") == 0) cfg.updateChannel = UPDATE_CHANNEL_STABLE;
             else if (strcmp(value, "nightly") == 0) cfg.updateChannel = UPDATE_CHANNEL_NIGHTLY;
             else printf("[CONFIG] [WARN] invalid update_channel: %s\n", value);
+        } else if (strcmp(key, "features_disabled") == 0) {
+            audiox::features::parseDisabledList(value, cfg.features);
         } else if (strcmp(key, "config_version") == 0) {
             if (sawVersion || !*value || *value == '-') {
                 invalidVersion = true;
@@ -468,10 +471,12 @@ int ConfigStore::writeConfigFile(ConfigData *cfg) {
         printf("[CONFIG] [WARN] failed to open %s for writing: %s\n", CONFIG_REAL_FILE_PATH, strerror(errno));
         return -1;
     }
+    const std::string disabledFeatures = audiox::features::formatDisabledList(cfg->features);
     int n = dprintf(fd, "config_version=%u\nusb_sample_rate=%u\nusb_playback_channels=%u\nusb_capture_channels=%u\n"
                    "usb_sample_size=%u\nsoundboard_mode=%s\nframebuffer_view=%s\n"
                    "midi_passthrough=%s\nkeyboard_macros=%u\nupdate_notifications=%u\nupdate_channel=%s\nhat_v1_confirmed=%u\n"
-                   "hat_v1_fan=%d %d %d %d %d %d %d %d %d %d\n",
+                   "hat_v1_fan=%d %d %d %d %d %d %d %d %d %d\n"
+                   "%s%s%s",
                    cfg->schemaVersion, cfg->sampleRate, cfg->playbackChannels, cfg->captureChannels, cfg->sampleSize,
                    soundboardModeToString(cfg->soundboardMode), cfg->framebufferSoundboard ? "soundboard" : "meters",
                    cfg->midiPassthrough == 1 ? "unmapped" : cfg->midiPassthrough == 2 ? "all" : "off",
@@ -479,7 +484,10 @@ int ConfigStore::writeConfigFile(ConfigData *cfg) {
                    cfg->updateChannel == UPDATE_CHANNEL_NIGHTLY ? "nightly" : "stable",
                    cfg->hatV1Confirmed, fan.enabled, fan.temperatures[0], fan.temperatures[1],
                    fan.temperatures[2], fan.temperatures[3], fan.speeds[0], fan.speeds[1],
-                   fan.speeds[2], fan.speeds[3], fan.hysteresis);
+                   fan.speeds[2], fan.speeds[3], fan.hysteresis,
+                   disabledFeatures.empty() ? "" : "features_disabled=",
+                   disabledFeatures.c_str(),
+                   disabledFeatures.empty() ? "" : "\n");
     bool ok = n >= 0 && fsync(fd) == 0;
     int error = errno;
     if (close(fd) < 0 && ok) { ok = false; error = errno; }
@@ -587,7 +595,7 @@ int ConfigStore::readVolumesFile(VolumeEntry *out, uint32_t *count_out, uint32_t
         return RET_ERR;
     }
 
-    char line[256];
+    char line[1024];
     while (fgets(line, sizeof(line), fp) && *count_out < cap) {
         char *eq = strchr(line, '=');
         if (!eq) {

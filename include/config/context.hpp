@@ -1,5 +1,6 @@
 #pragma once
 #include "config/controls.hpp"
+#include "config/features.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -151,6 +152,7 @@ struct ConfigData {
     uint8_t hatV1Confirmed;
     uint32_t schemaVersion;
     HatFanCurve hatFanCurve;
+    audiox::features::FeatureFlags features;
 };
 
 bool applyScriptSetting(ConfigData &config, const char *key, const ScriptStateEntry &value);

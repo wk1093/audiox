@@ -424,13 +424,13 @@ end)
     <!-- MIDI page -->
     <section class="page" data-page="midi">
       <div class="midi-layout">
-        <section class="card stack">
+        <section class="card stack" data-feature="midi.devices">
           <h2>MIDI Devices</h2>
           <p class="small">Normal uses soundboard, actions, and channel-based keyboard controls. Synth / Keyboard sends every channel to the selected sampler or active instrument without triggering soundboard controls. USB computer appears when USB MIDI is enabled and connected; its mode is saved independently. Other assignments are saved per device connection/USB port.</p>
           <button id="btn-midi-devices-refresh">Refresh Devices</button>
           <div id="midi-devices" class="stack" aria-live="polite"></div>
         </section>
-        <section class="card stack">
+        <section class="card stack" data-feature="midi.actions">
           <h2>Actions</h2>
           <p class="small" style="margin:0 0 8px;">Assign MIDI notes to global actions.</p>
           <div class="midi-action-row">
@@ -454,7 +454,7 @@ end)
             </div>
           </div>
           <span class="small" id="midi-action-capture-status"></span>
-          <div class="midi-action-row">
+          <div class="midi-action-row" data-feature="midi.forwarding">
             <div class="midi-action-info">
               <span class="midi-action-label">Passthrough Only</span>
               <span class="small" id="passthrough-toggle-midi">unassigned</span>
@@ -464,11 +464,11 @@ end)
               <button id="btn-clear-passthrough-toggle" class="flat">Clear</button>
             </div>
           </div>
-          <button id="btn-passthrough-only" aria-pressed="false">Enable Passthrough Only</button>
+          <button id="btn-passthrough-only" aria-pressed="false" data-feature="midi.forwarding">Enable Passthrough Only</button>
           <p class="small">Temporary: clears lights and pauses scripts and Normal-mode MIDI controls. Controller messages on every channel go to the USB host except this toggle; computer input is not echoed. Synth / Keyboard devices keep playing locally. Enable USB MIDI in Config and restart first. Toggle again to restore controls.</p>
         </section>
 
-        <section class="card stack">
+        <section class="card stack" data-feature="midi.sampler">
           <h2>Sampler &amp; Instruments</h2>
           <p class="small" style="margin:0 0 8px;">Set a keyboard channel for pitched sampler playback or MIDI-hooked synths, and the root note for no pitch shift.</p>
           <div class="cfg-row">
@@ -509,7 +509,7 @@ end)
           <button id="btn-sustain-toggle" aria-pressed="false">Sustain: Off</button>
         </section>
 
-        <section class="card stack">
+        <section class="card stack" data-feature="midi.lighting">
           <h2>Lighting</h2>
           <p class="small" style="margin:0 0 8px;">Controller LED velocities by playback state. 0 = off.</p>
           <div class="cfg-row">
@@ -536,7 +536,7 @@ end)
           <p class="small" style="margin:0;">Dim Lights turns LEDs off without affecting audio or saved colors. Restore here or reboot.</p>
         </section>
 
-        <section class="card stack" id="midi-tuning-card">
+        <section class="card stack" id="midi-tuning-card" data-feature="midi.tuning">
           <h2>Tuning</h2>
           <p class="small" style="margin:0 0 8px;">Global tuning applied to all synths and pitched sampler playback.</p>
           <div class="cfg-row">
@@ -653,6 +653,15 @@ end)
           <div id="backup-status" class="small" role="status" aria-live="polite">Ready.</div>
           <button id="btn-config-restore" class="warn">Restore Configuration</button>
         </section>
+        <section class="card stack" id="features-card">
+          <h2>Features</h2>
+          <p class="small" style="margin:0 0 8px;">Enable or disable pages and sub-features. Disabling a feature hides its UI and stops its background work. Config and System stay accessible for recovery.</p>
+          <div id="features-list" class="feature-tree" aria-live="polite"></div>
+          <div class="grid-2">
+            <button id="btn-features-reload" class="flat">Reload</button>
+            <button id="btn-features-reset" class="flat">Enable All</button>
+          </div>
+        </section>
       </div>
     </section>
 
@@ -680,7 +689,7 @@ end)
             <div class="metric">
               <div class="metric-heading">
                 <div class="label">CPU Temperature</div>
-                <button id="btn-pi5-fan-open" class="flat metric-action" type="button" aria-haspopup="dialog" aria-controls="pi5-fan-dialog">Fan curve</button>
+                <button id="btn-pi5-fan-open" class="flat metric-action" type="button" aria-haspopup="dialog" aria-controls="pi5-fan-dialog" data-feature="system.fan">Fan curve</button>
               </div>
               <div class="value" id="sysinfo-temperature">—</div>
               <div id="sysinfo-temperature-meter" class="resource-meter resource-meter--temperature" role="meter" aria-label="CPU temperature" aria-valuemin="0" aria-valuemax="90" hidden></div>
@@ -720,7 +729,7 @@ end)
           <button id="btn-system-shutdown" class="warn">Shutdown Device</button>
         </section>
 
-        <section class="card stack">
+        <section class="card stack" data-feature="system.telemetry">
           <h2>Optional development telemetry</h2>
           <p id="telemetry-description" class="small"></p>
           <label><input id="telemetry-enabled" type="checkbox"> Enable telemetry</label>
@@ -729,7 +738,7 @@ end)
           <pre id="telemetry-preview" style="max-height: 20rem; overflow: auto; white-space: pre-wrap;"></pre>
         </section>
 
-        <section id="update-card" class="card stack">
+        <section id="update-card" class="card stack" data-feature="system.updates">
           <h2>Firmware Update</h2>
           <div class="cfg-row">
             <label for="update-channel">Release Channel</label>
@@ -752,7 +761,7 @@ end)
           <button id="btn-update-upload" class="warn">Install Update</button>
         </section>
 
-        <details id="system-advanced" class="card system-advanced">
+        <details id="system-advanced" class="card system-advanced" data-feature="system.logs">
           <summary>Health and Logs</summary>
           <div class="system-health-layout">
         <section class="stack" id="system-hardware-health">
@@ -767,7 +776,7 @@ end)
               <div class="small" id="sysinfo-hat" role="status">Waiting for hardware.</div>
               <div class="small" id="sysinfo-hat-fan" hidden></div>
               <button id="btn-hat-recheck" class="flat" type="button" disabled>Recheck hardware</button>
-              <button id="btn-hat-fan-open" class="flat" type="button" aria-haspopup="dialog" aria-controls="pi5-fan-dialog" hidden>HAT fan curve</button>
+              <button id="btn-hat-fan-open" class="flat" type="button" aria-haspopup="dialog" aria-controls="pi5-fan-dialog" data-feature="system.fan" hidden>HAT fan curve</button>
               <button id="btn-hat-forget" class="flat" type="button" hidden>Forget HAT confirmation</button>
             </div>
           </div>
@@ -1009,6 +1018,7 @@ end)
   <script src="/lua-editor.js"></script>
   <script src="/desktop.js"></script>
   <script src="/app/state.js"></script>
+  <script src="/app/features.js"></script>
   <script src="/app/bluetooth.js"></script>
   <script src="/app/config.js"></script>
   <script src="/app/routing-model.js"></script>

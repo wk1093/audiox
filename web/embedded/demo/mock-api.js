@@ -1056,6 +1056,71 @@
     if (t.mode === 'scala') t.mode = 'edo';
     return ok(t);
   });
+  const demoFeatureDefs = [
+    ['routing', null, 'Routing', 'Audio routing graph and track configuration', 'routing'],
+    ['routing.scenes', 'routing', 'Scenes', 'Save and recall routing/effect snapshots', null],
+    ['routing.helpers', 'routing', 'Mixer / Helper Nodes', 'Intermediate stereo mixer nodes in the routing graph', null],
+    ['routing.meters', 'routing', 'Live Meters & Spectrum', 'Per-node level meters and spectrum analyzer', null],
+    ['effects', null, 'Effects', 'Audio effect slots and management page', 'effects'],
+    ['effects.plugins', 'effects', 'Custom Plugins (.axm)', 'Load and run native custom audio plugins', null],
+    ['effects.synths', 'effects', 'Built-in Synths', 'Harp, Piano, Primitive, FM, and SoundFont synths', null],
+    ['effects.looper', 'effects', 'Looper Pedal', 'Built-in MIDI-controlled audio looper effect', null],
+    ['volume', null, 'Volume', 'Dedicated per-device volume mixer page', 'volume'],
+    ['soundboard', null, 'Soundboard', 'Clip playback and soundboard page', 'soundboard'],
+    ['soundboard.midi_clips', 'soundboard', 'MIDI Clip Playback', 'Play .mid/.midi clips through synths or sampler', null],
+    ['soundboard.grid', 'soundboard', 'Grid Layout', 'Pad grid layout calibration and view', null],
+    ['controls', null, 'Virtual Controls', 'Mappable WebUI buttons, knobs, and sliders', 'controls'],
+    ['controls.framebuffer', 'controls', 'Touchscreen Controls', 'Show virtual controls on the Pi display/touchscreen', null],
+    ['midi', null, 'MIDI', 'MIDI input devices, thread, and MIDI page', 'midi'],
+    ['midi.devices', 'midi', 'Device Modes', 'Per-device Normal vs Synth / Keyboard mode', null],
+    ['midi.actions', 'midi', 'Global Actions', 'MIDI note mappings for Stop All and toggles', null],
+    ['midi.sampler', 'midi', 'Sampler & Instruments', 'Pitched sampler channel, root note, and active target', null],
+    ['midi.lighting', 'midi', 'LED Lighting', 'MIDI controller LED velocity feedback', null],
+    ['midi.tuning', 'midi', 'Microtonal Tuning', 'EDO, Just Intonation, and custom Scala (.scl) tuning', null],
+    ['midi.forwarding', 'midi', 'USB Forwarding & Passthrough', 'Forward controller MIDI to USB host and Passthrough Only mode', null],
+    ['bluetooth', null, 'Bluetooth', 'Bluetooth A2DP audio worker, pairing, and page', 'bluetooth'],
+    ['bluetooth.media', 'bluetooth', 'Media Controls (AVRCP)', 'Play/pause/skip controls and media events', null],
+    ['scripts', null, 'Scripts', 'Lua automation scripts and Scripts page', 'scripts'],
+    ['scripts.usb_keyboard', 'scripts', 'USB Keyboard Macros', 'Allow scripts to emit USB keyboard events', null],
+    ['desktop', null, 'Desktop Companion', 'Desktop companion pairing and app routing page', 'desktop'],
+    ['system.telemetry', null, 'Usage Telemetry', 'Optional anonymous usage telemetry polling', null],
+    ['system.logs', null, 'Diagnostics & Logs', 'Live logs viewer in the System page', null],
+    ['system.fan', null, 'Fan Curve Controls', 'Custom fan curve controls (safety failsafe remains active)', null],
+    ['system.updates', null, 'Update Checks', 'Firmware update panel on the System page', null],
+  ];
+  const demoDisabled = () => (S.featuresDisabled ||= new Set());
+  const demoFeaturesJson = (includeOk = false) => {
+    const dis = demoDisabled();
+    const features = demoFeatureDefs.map(([id, parent, label, description, page]) => {
+      const enabled = !dis.has(id);
+      const effective = enabled && (!parent || !dis.has(parent));
+      return { id, parent, label, description, page, enabled, effective };
+    });
+    return includeOk ? { ok: true, features } : { features };
+  };
+  on('GET', '/api/features', () => reply(demoFeaturesJson(false)));
+  on('POST', '/api/features', ({ body }) => {
+    const f = form(body);
+    const dis = demoDisabled();
+    if (f.reset === '1' || f.reset === 'true') {
+      dis.clear();
+      return reply(demoFeaturesJson(true));
+    }
+    if (f.disabled !== undefined) {
+      const next = new Set();
+      for (const raw of f.disabled.split(',').map((s) => s.trim()).filter(Boolean)) {
+        if (!demoFeatureDefs.some(([id]) => id === raw)) return fail(`unknown feature: ${raw}`);
+        next.add(raw);
+      }
+      S.featuresDisabled = next;
+      return reply(demoFeaturesJson(true));
+    }
+    if (!demoFeatureDefs.some(([id]) => id === f.id)) return fail(`unknown feature: ${f.id}`);
+    if (f.enabled === '1' || f.enabled === 'true') dis.delete(f.id);
+    else if (f.enabled === '0' || f.enabled === 'false') dis.add(f.id);
+    else return fail('expected enabled=0|1');
+    return reply(demoFeaturesJson(true));
+  });
   on('GET', '/api/midi/sampler_mode', () => reply({ active: S.samplerActive, active_instrument: S.activeInstrument || '' }));
   on('GET', '/api/midi/passthrough_only', () => reply({ active: !!S.passthroughOnly }));
   on('POST', '/api/midi/passthrough_only', () => {

@@ -22,22 +22,22 @@ Maybe replace this with using github issues eventually, this works for now since
 - [ ] Add desktop companion keyboard shortcuts that trigger actions on the Pi through an API.
   - [ ] Expose controller-event injection through the same shared mapping/action system as local keyboards and MIDI, with release cleanup on connection loss.
   - [ ] Allow scripts to trigger desktop actions and respond to desktop shortcut events.
-- [ ] Feature toggles (hierarchical on/off controls for pages, features, and sub-features, with runtime shutdown when disabled for performance and simplicity).
-  - [ ] Add a central, persisted feature toggle config (e.g., on Config or a dedicated Features panel) backed by an API, with safe defaults and backup support.
-  - [ ] Hide disabled feature pages/tabs and sub-feature controls in the WebUI (and redirect away if the active page is disabled).
-  - [ ] Stop background threads, polling, MIDI/event processing, and UI updates for disabled features so disabling a feature actually saves CPU/RAM (keep Config/System always accessible as recovery pages).
-  - [ ] Support parent/child hierarchies where sub-features are only shown and active when their parent feature is enabled. Initial toggle tree:
-    - [ ] **Routing**: graph editor (or Easy Mode tracks), scenes, mixer/helper nodes, live meters/spectrum
-    - [ ] **Effects**: built-in effects, custom `.axm` plugins, built-in synths (Harp, Piano, Primitive, FM, SoundFont), Looper
-    - [ ] **Volume**: dedicated volume page
-    - [ ] **Soundboard**: WAV playback, MIDI clip playback, grid layout, hold/trigger modes
-    - [ ] **Controls**: virtual buttons/knobs/sliders on WebUI and framebuffer/touchscreen
-    - [ ] **MIDI**: device modes (Normal / Synth & Keyboard), global actions, sampler & instruments, lighting/LED feedback, microtonal tuning (EDO / Just Intonation / Scala `.scl`), USB MIDI forwarding/passthrough & Passthrough Only mode
-    - [ ] **Bluetooth**: A2DP source/sink, device pairing/discovery, media controls (future: phone calls)
-    - [ ] **Scripts**: Lua script execution, MIDI/keyboard/button/activity hooks, USB keyboard macro output
-    - [ ] **Desktop**: companion integration & auto-routing
-    - [ ] **System extras**: telemetry, diagnostics/logs, fan curve controls, update checks
-  - [ ] Make disabling a feature clean up active state gracefully (e.g., stop soundboard playback, release held MIDI notes, disconnect/silence streams) and handle dependencies clearly (e.g., MIDI-dependent sub-features).
+- [x] Feature toggles (hierarchical on/off controls for pages, features, and sub-features, with runtime shutdown when disabled for performance and simplicity).
+  - [x] Add a central, persisted feature toggle config (`features_disabled` in `config.txt`) backed by `/api/features`, with safe all-enabled defaults and backup support.
+  - [x] Hide disabled feature pages/tabs and sub-feature controls in the WebUI (and redirect away if the active page is disabled).
+  - [x] Stop background threads, polling, MIDI/event processing, and UI updates for disabled features so disabling a feature actually saves CPU/RAM (keep Config/System always accessible as recovery pages).
+  - [x] Support parent/child hierarchies where sub-features are only shown and active when their parent feature is enabled. Initial toggle tree:
+    - [x] **Routing**: graph editor, scenes, mixer/helper nodes, live meters/spectrum
+    - [x] **Effects**: built-in effects, custom `.axm` plugins, built-in synths (Harp, Piano, Primitive, FM, SoundFont), Looper
+    - [x] **Volume**: dedicated volume page
+    - [x] **Soundboard**: WAV playback, MIDI clip playback, grid layout
+    - [x] **Controls**: virtual buttons/knobs/sliders on WebUI and framebuffer/touchscreen
+    - [x] **MIDI**: device modes (Normal / Synth & Keyboard), global actions, sampler & instruments, lighting/LED feedback, microtonal tuning (EDO / Just Intonation / Scala `.scl`), USB MIDI forwarding/passthrough & Passthrough Only mode
+    - [x] **Bluetooth**: A2DP source/sink, device pairing/discovery, media controls (future: phone calls)
+    - [x] **Scripts**: Lua script execution, MIDI/keyboard/button/activity hooks, USB keyboard macro output
+    - [x] **Desktop**: companion integration & auto-routing
+    - [x] **System extras**: telemetry, diagnostics/logs, fan curve controls, update checks
+  - [x] Make disabling a feature clean up active state gracefully (e.g., stop soundboard playback, release held MIDI notes, disconnect/silence streams) and handle dependencies clearly (e.g., MIDI-dependent sub-features).
 - [ ] Easy Mode (simplified first-launch experience built on top of feature toggles and auto-routing).
   - [ ] Default new setups (fresh install / no existing config) to Easy Mode, with a clear toggle to switch between Easy Mode and full/advanced mode without losing saved settings.
   - [ ] Automatically enable a minimal beginner-friendly feature set via feature toggles (hiding advanced features like Scripts, MIDI, Controls, etc. until enabled).

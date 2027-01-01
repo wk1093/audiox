@@ -373,6 +373,7 @@ async function initializeGraphFromConfig() {
   ensureRoutingGraph();
   await loadConfig();
   await loadLegacyConfigStatus();
+  await loadFeatureToggles();
   await loadFramebufferView();
   await loadSoundboardModes();
   await loadSoundboardSynths();
@@ -878,3 +879,4 @@ loadLightConfig();
 loadLightDim();
 loadSamplerConfig();
 loadTuningConfig();
+loadFeatureToggles();

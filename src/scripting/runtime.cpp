@@ -139,6 +139,7 @@ bool ScriptContext::queueMacroEvent(unsigned index, ScriptEvent event) {
 
 void ScriptContext::dispatchMacroEvent(ScriptEvent event) {
   if (midi.passthroughOnly) return;
+  if (midi.app && !midi.app->featureEnabled(audiox::features::Feature::Scripts)) return;
   const unsigned kind = static_cast<unsigned>(event.kind);
   if (kind >= SCRIPT_EVENT_COUNT) {
     printf("[SCRIPT] [WARN] Invalid macro event kind %u\n", kind);
@@ -176,6 +177,7 @@ void ScriptContext::pollBluetoothMediaEvents() {
     }
     ScriptEvent event{};
     event.kind = ScriptEventKind::BluetoothMediaKey;
+    if (midi.app && !midi.app->featureEnabled(audiox::features::Feature::BluetoothMedia)) continue;
     event.pressed = media.key.pressed;
     bt::formatAddress(media.address, event.device, sizeof(event.device));
     snprintf(event.key, sizeof(event.key), "%s", key);
@@ -300,6 +302,7 @@ void ScriptContext::pollDeviceActivity(uint64_t now) {
 
 void ScriptContext::pollScriptLifecycle(uint64_t now, bool startupStable) {
   if (midi.passthroughOnly) return;
+  if (midi.app && !midi.app->featureEnabled(audiox::features::Feature::Scripts)) return;
   if (!startupStable)
     return;
   if (!bootHooksDispatched) {

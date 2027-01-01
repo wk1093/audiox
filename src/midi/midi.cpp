@@ -738,6 +738,9 @@ void MidiContext::sendLightNote(uint8_t note, uint8_t channel, uint8_t velocity)
     if (fd < 0 || !connected) {
         return;
     }
+    if (app && !app->featureEnabled(audiox::features::Feature::MidiLighting)) {
+        return;
+    }
     uint8_t ch = channel & 0x0Fu;
     // Note-on with velocity > 0 lights button; velocity=0 is equivalent to note-off.
     sendRawMidi((uint8_t)(0x90u | ch), note & 0x7Fu, velocity & 0x7Fu);
@@ -992,6 +995,9 @@ void MidiContext::refreshLightingFromState() {
     if (fd < 0 || !connected || passthroughOnly) {
         return;
     }
+    if (app && !app->featureEnabled(audiox::features::Feature::MidiLighting)) {
+        return;
+    }
 
     const MidiLightGlobal &gl = cachedMidiMap.globalLight;
     uint8_t desired[128];
@@ -1106,7 +1112,7 @@ void MidiContext::poll() {
     }
 
     uint64_t now = monotonicMillis();
-    pollVirtualControls(now);
+    if (app->featureEnabled(audiox::features::Feature::Controls)) pollVirtualControls(now);
     if (now >= nextUsbConfigMs) {
         ConfigData cfg = app->config->readConfigFile();
         passthroughMode = cfg.midiPassthrough;
@@ -1391,7 +1397,8 @@ void MidiContext::consumeInput(MidiInput &input, const uint8_t *buf, size_t n, u
                     }
                 }
             }
-            if (!input.host) scripts.usb.forward(message, length, mapped);
+            if (!input.host && (!app || app->featureEnabled(audiox::features::Feature::MidiForwarding)))
+                scripts.usb.forward(message, length, mapped);
         });
         uint8_t status = 0;
         uint8_t d0 = 0;
@@ -1425,7 +1432,8 @@ void MidiContext::consumeInput(MidiInput &input, const uint8_t *buf, size_t n, u
             }
             if (!synthDispatched && isInstrumentMidi(kind))
                 dispatchKeyboardMidi(status, d0, d1);
-            if (isNoteOn && !activeInstrumentId[0] && samplerSelectedValid && app->audio) {
+            if (isNoteOn && !activeInstrumentId[0] && samplerSelectedValid && app->audio &&
+                app->featureEnabled(audiox::features::Feature::MidiSampler)) {
                 char path[256];
                 if (buildAbsoluteSfxPath(samplerSelectedSfx, path, sizeof(path)) != RET_OK ||
                     app->audio->triggerSfxPitch(
@@ -1570,7 +1578,7 @@ void MidiContext::consumeInput(MidiInput &input, const uint8_t *buf, size_t n, u
                        activeInstrumentId);
                 continue;
             }
-            if (samplerSelectedValid) {
+            if (samplerSelectedValid && app->featureEnabled(audiox::features::Feature::MidiSampler)) {
                 char samplerSfxPath[256];
                 if (buildAbsoluteSfxPath(samplerSelectedSfx, samplerSfxPath, sizeof(samplerSfxPath)) == RET_OK) {
                     float pitchRatio = app->audio->notePitchRatio(d0, samplerRootNote);

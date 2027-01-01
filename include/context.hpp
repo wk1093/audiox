@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include "config/features.hpp"
 #include "hardware_hat.hpp"
 
 struct AudioContext;
@@ -33,6 +34,10 @@ struct Audiox {
     std::mutex hatControlMutex;
     HatActivation *hatController{nullptr};
     HatFanCurve hatFanCurve;
+    std::atomic<uint32_t> featuresDisabledBits{0};
+    bool featureEnabled(audiox::features::Feature feature) const {
+        return audiox::features::isEffective(featuresDisabledBits.load(std::memory_order_acquire), feature);
+    }
     // Pi 5 only; null elsewhere. Used on the main thread only.
     audiox::fan::Controller *fan{nullptr};
     bool ready;
